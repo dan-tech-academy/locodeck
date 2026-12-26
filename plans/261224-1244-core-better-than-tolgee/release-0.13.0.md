@@ -1,8 +1,8 @@
 # 0.13.0: a stronger model for AI translation
 
-Status: merged to main on 2026-12-25 at the owner's word, not released. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google. Part of [plan.md](plan.md), point 2.
+Status: being released on 2026-12-26. The owner loaded the credits and asked for the three makers to be turned on. The 70% of [plan.md](plan.md), point 2, was not reached with them (68.7%), and whether to go on tuning is for the owner to decide. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google.
 
-On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account has none, so none of them could be called.
+On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account had none until the evening of that day, so the first table is that of stand-ins.
 
 ## What was measured
 

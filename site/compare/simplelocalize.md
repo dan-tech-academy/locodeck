@@ -4,7 +4,7 @@ description: QA checks, glossary and translation memory are on locodeck's free p
 heading: Open source, and nothing held back.
 label: locodeck vs SimpleLocalize
 summary: Checks, glossary and memory for free.
-updated: 2026-12-25
+updated: 2026-12-26
 rival: SimpleLocalize
 checked: 2026-12-23
 cost: 5 people, 10,000 short strings in 2 languages, a month
@@ -52,7 +52,7 @@ Bulk actions have an undo for 24 hours, and deleted strings wait 30 days in the 
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Team |
 | In-context editing | [React package](/docs/react) or a script, in any browser | Chrome extension; an older script still works |
 | MCP server | 37 tools, sign in or use a key | Every plan, sign in or use a key |
-| AI translation | Frontier models from Anthropic, OpenAI and Google, built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
+| AI translation | On locodeck.app, frontier models from Anthropic, OpenAI and Google on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
 | Open source | All of it, under MIT | Tools such as the CLI and the MCP server |
 | Self-hosting | On your Cloudflare account, for any number of people | None found in its docs |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://simplelocalize.statuspage.io/) |
@@ -92,4 +92,4 @@ Tools such as its CLI and its MCP server are, and the platform is not. locodeck 
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes, on every plan and without a key of your own. One of them has the last word on what Fill writes. You can also connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits.
+Yes, on locodeck.app you can, on every plan and without a key of your own. One of them has the last word on what Fill writes, up to a [daily limit](/docs/plans-and-limits#rate-limits). You can also connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits.

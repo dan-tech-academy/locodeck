@@ -712,7 +712,7 @@ const tags: Json[] = [
     name: "Import and export",
     description: "Bring translation files in and get them back, in the formats that FileFormat lists.",
   },
-  { name: "Machine translation", description: "Fill missing translations with Workers AI." },
+  { name: "Machine translation", description: "Fill missing translations with AI." },
   { name: "Screenshots", description: "Images attached to keys as context for translators." },
   {
     name: "Deliveries",

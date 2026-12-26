@@ -4,7 +4,7 @@ description: Deploy locodeck to your own Cloudflare account: database, address, 
 heading: Your own locodeck, on your Cloudflare account.
 label: Self-hosting
 summary: Deploy it, set it up, keep costs in check.
-updated: 2026-12-25
+updated: 2026-12-26
 next: /docs/cli, /docs/teams, /docs/plans-and-limits
 ---
 

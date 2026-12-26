@@ -1,15 +1,15 @@
 ---
 title: AI translation for app strings, ready to review
-description: Fill missing app strings with frontier models from Anthropic, OpenAI and Google that read your screenshots, notes and glossary. 1,000 credits to start.
+description: Frontier models from Anthropic, OpenAI and Google fill your missing strings on locodeck.app and know your screenshots and glossary. 1,000 credits to start.
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
-updated: 2026-12-25
+updated: 2026-12-26
 next: /docs/ai-translation, /features/mcp-server, /features/qa-checks
 art: fill
 ---
 
-AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. On locodeck.app, a frontier model from Anthropic, OpenAI or Google has the last word on each text, on every plan. It gets what your screenshots show, what you say about your app and the words of your glossary, and what it writes is a draft for someone to read. A text you approved before is filled from [the memory](/docs/translation-memory) instead, without credits.
+AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. On locodeck.app, a frontier model from Anthropic, OpenAI or Google has the last word, on every plan, up to a [daily limit](#what-it-costs). It gets what your screenshots show, what you say about your app and the words of your glossary, and what it writes is a draft for someone to read. A text you approved before is filled from [the memory](/docs/translation-memory) instead, without credits.
 
 ## One button, or three lines
 
@@ -46,7 +46,7 @@ The history of a text says which of these were read for it, and which model wrot
 - One way to speak to people in each language, such as "vous" in French, unless your note on the language names another.
 - The language of the region, such as `pt-BR` or `pt-PT`.
 
-In locodeck's own trial on 25 December 2026, 80 app texts that nobody had worked with before went into 4 languages, and 186 translations came out different from those of locodeck 0.7.0. Three AI models that did not know which was which preferred the new one in 69% of these pairs on average and the old one in 21%, and saw no difference in the rest.
+In locodeck's own trial on 25 December 2026, 80 app texts that nobody had worked with before went into 4 languages, with the last word of a frontier model on all of them. 186 translations came out different from those of an older version, locodeck 0.7.0. Three AI models that did not know which was which preferred the new one in 69% of these pairs on average and the old one in 21%, and saw no difference in the rest.
 
 ## What it does not know
 
@@ -67,13 +67,17 @@ One AI credit is one source word in one language. "Next bus" into five languages
 | Plus, $9 | 1,000 |
 | Pro, $29 | 10,000 |
 
-The hosted instance also has a [daily limit](/docs/plans-and-limits#rate-limits) of 3,000,000 characters for each account, and a frontier model has the last word on about 5,000 words of them. After those, the smaller model that writes the drafts goes on alone. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
+The hosted instance also has a [daily limit](/docs/plans-and-limits#rate-limits) of 3,000,000 characters for each account. The last word of a frontier model takes more of it, so you get it for up to about 5,000 words a day, each language counted. After those, the smaller model that writes the drafts goes on alone. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
 
 ## Questions
 
 ### Is AI translation good enough to publish?
 
 Not unread. Treat every text as a draft, and let a speaker of the language approve it before a release.
+
+### Where do my texts go?
+
+To Cloudflare, and on locodeck.app also to the company whose model has the last word: Anthropic, OpenAI or Google. None of them trains AI on your texts. [Privacy](/privacy) has the rest.
 
 ### Can new strings be translated on their own?
 

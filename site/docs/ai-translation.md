@@ -4,7 +4,7 @@ description: Fill what a language lacks with one press, one command or one API c
 heading: Mind the gaps. Then fill them.
 label: AI translation
 summary: Fill the gaps once, or on every change.
-updated: 2026-12-25
+updated: 2026-12-26
 next: /docs/translation-memory, /docs/glossary, /docs/review-and-qa
 ---
 
@@ -23,7 +23,7 @@ The command, the tool and the API fill one namespace at a time, and the dashboar
 
 A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Read it before you ship it. To take a whole run back within 24 hours, use [undo](/docs/bulk-actions#take-it-back).
 
-A small model writes a draft first. On locodeck.app, a frontier model from Anthropic, OpenAI or Google then has the last word on it, for about 5,000 words a day in each account. After those, or when it cannot be reached, the small one looks at its drafts itself. On an instance of your own, [you choose the models](/docs/self-hosting#give-a-frontier-model-the-last-word). They can change over time, so the [history](/docs/review-and-qa#history) of a text names the one that had the last word. None of them sees your code. An agent that you connect to the [MCP server](/docs/mcp) can.
+A small model writes a draft first. On locodeck.app, a frontier model from Anthropic, OpenAI or Google then has the last word on it, for [up to about 5,000 words a day](/docs/plans-and-limits#rate-limits) in each account, each language counted. After those, or when it cannot be reached, the small one looks at its drafts itself. On an instance of your own, [you choose the models](/docs/self-hosting#give-a-frontier-model-the-last-word). They can change over time, so the [history](/docs/review-and-qa#history) of a text names the one that had the last word. None of them sees your code. An agent that you connect to the [MCP server](/docs/mcp) can.
 
 - A plural gets a sentence for every form the language has, so an English text with `one` and `other` comes back in Polish with `few` and `many` too.
 - An answer that lost a placeholder, a tag or a plural form is asked for once more. If it is still wrong, nothing is stored and the text stays missing.
@@ -33,7 +33,7 @@ A small model writes a draft first. On locodeck.app, a frontier model from Anthr
 
 ## What AI reads
 
-With each text, the model gets what your project knows about it. There is nothing to turn on.
+With each text, the model gets what your project knows about it. There is nothing to turn on. It all goes to Cloudflare, and on locodeck.app also to the company whose model has the last word, which gets a description of the pictures in place of them. None of these companies trains AI on it: see [Privacy](/privacy).
 
 | It reads | What that is |
 |---|---|

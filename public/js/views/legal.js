@@ -8,9 +8,9 @@ import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 
 const TERMS_OF = "22 December 2026";
-const PRIVACY_OF = "25 December 2026";
+const PRIVACY_OF = "26 December 2026";
 // the day each was last changed, as the sitemap writes it
-export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-25" };
+export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-26" };
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, "contact email"));

@@ -4,7 +4,7 @@ description: In-context editing and webhooks start at $450 a month in Crowdin an
 heading: Edit in your app, from $0.
 label: locodeck vs Crowdin
 summary: Everything on, without the Team plan.
-updated: 2026-12-25
+updated: 2026-12-26
 rival: Crowdin
 checked: 2026-12-23
 cost: 5 people, 100,000 words, a month
@@ -53,7 +53,7 @@ The whole code is open under MIT and runs on your own Cloudflare account.
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Every plan |
 | Glossary | Every plan | Every plan |
 | MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
-| AI translation | Frontier models from Anthropic, OpenAI and Google, built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
+| AI translation | On locodeck.app, frontier models from Anthropic, OpenAI and Google on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
 | [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages; $9 a person, whatever the right | Managers are extra on Pro, 5 included on Team |
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.crowdin.com/) |
@@ -96,7 +96,7 @@ Both have it, at different prices: locodeck on every plan, the free one too, and
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes, on every plan and without a key of your own. One of them has the last word on what Fill writes. You can also connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits.
+Yes, on locodeck.app you can, on every plan and without a key of your own. One of them has the last word on what Fill writes, up to a [daily limit](/docs/plans-and-limits#rate-limits). You can also connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits.
 
 ### Can an open source project use locodeck for free?
 
