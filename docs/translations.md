@@ -1,6 +1,6 @@
 # Texts and languages
 
-Every text that somebody reads in the dashboard, its emails and its errors stands in `public/locales/`, in English and in each language of `public/js/languages.js`. No text stands in the code: `npm test -- texts` finds those that do.
+Every text that somebody reads in the dashboard, its emails, its errors and the public pages stands in `public/locales/`, in English and in each language of `public/js/languages.js`. No text stands in the code: `npm test -- texts` finds those that do.
 
 Whoever changes an English text changes it in the other languages in the same pull request. The same test fails while a language lacks a text, or has one with other placeholders than the English.
 
@@ -14,6 +14,8 @@ Whoever changes an English text changes it in the other languages in the same pu
 | `app` | The dashboard, and the pages in front of it such as the log-in |
 | `errors` | The sentences of the server: what the API refuses, what the checks find, and why a string of a file stays out. The API itself speaks English, and `public/js/errors.js` finds the text by its English |
 | `site` | The home page, the prices, the terms and the privacy policy, and what stands around the pages of `site/` |
+| `pages` | The titles, descriptions, headings and labels of the pages of `site/` |
+| `docs`, `formats`, `features`, `compare`, `blog` | What the pages of `site/` say, one text for each paragraph, heading, list item and cell |
 | `emails` | Emails, and the page that turns them off |
 
 A key stands in one namespace only, since a page has them all in one object. It begins with the part of the app it is in and says what the text is for: `glossary.empty.title`. Look in `common` first: `do.*` are buttons (`do.save`), `doing.*` the same while they work, `word.*` names of things.
@@ -34,10 +36,20 @@ rich("invite.sent", { name, b: (words) => html`<b>${words}</b>` }); // "Sent to 
 - Code, commands, prompts for agents, the API and its description stay English.
 - An apostrophe stands doubled only before a brace: `Project ''{slug}''`. Write `’` in sentences.
 
+## The pages of `site/`
+
+The English of these pages is written in `site/`, not in `public/locales/`. After a change there, `node scripts/site-texts.mjs` makes the English files anew and says how many texts each language lacks. The end of such a key comes from the English text, so a paragraph that changed has a new key and loses its translation, which was made for other words. The other paragraphs keep theirs.
+
+- These texts are Markdown as it stands in `site/`, not ICU MessageFormat: links, `code` and placeholders of the examples stay the way they are. Commands and code blocks are the same in every language and are not in the files.
+- A page has the same address in every language, below the tag of the language: `/vi/docs/cli`. A paragraph that has no translation yet shows in English there.
+- `node scripts/share-images.mjs vi` draws the images that a chat app shows beside a link.
+- The terms and the privacy policy say in every other language that the English text is the one that counts.
+
 ## A new language
 
 1. Add a line to `LANGUAGES` in `public/js/languages.js`.
 2. Add the language to the project of locodeck, translate it there, and pull the files. A text that is still missing shows in English.
+3. Draw its share images with `scripts/share-images.mjs`.
 
 ## Vietnamese
 

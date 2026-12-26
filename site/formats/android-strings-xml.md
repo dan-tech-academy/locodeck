@@ -50,7 +50,7 @@ In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {
 ## What stays as it is
 
 - Comments, order and spacing
-- Placeholders such as `%1$s`, tags such as `<b>`, and CDATA sections
+- Placeholders such as `%1$s`, tags such as `<b>…</b>`, and CDATA sections
 - Strings marked `translatable="false"` and references such as `@string/app_name`
 - `string-array` items, which become `days[0]`, `days[1]` and so on
 

@@ -71,7 +71,7 @@ The checks compare each translation with the text of the base language, and look
 | `malformed_text`, `brace_mismatch` | Braces, a plural or a `select` that no app can read, or braces that do not match those of the base text |
 | `missing_plural_form` | A plural form the language needs is not there, such as `few` in Polish |
 | `unknown_plural_form` | A plural form no language has, such as `eins` for `one` |
-| `missing_tag`, `extra_tag` | A tag such as `<b>`, or an inline element of [XLIFF](/formats/xliff), is gone or was added |
+| `missing_tag`, `extra_tag` | A tag such as `<b>…</b>`, or an inline element of [XLIFF](/formats/xliff), is gone or was added |
 | `broken_tag` | A tag that is not closed, not opened, or closed in the wrong order |
 | `too_long` | More characters than the [limit of the string](#a-limit-for-a-string) |
 
