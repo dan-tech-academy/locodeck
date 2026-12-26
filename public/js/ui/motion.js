@@ -72,7 +72,7 @@ export const fold = (el, to) => (el && !isStill() ? play(el, between(el, to).rev
 
 // ---------- going ----------
 
-const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
+export const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
 const layers = new Map();
 function layerIn(host, over) {
   const name = over ? "ghosts ghosts--over" : "ghosts";

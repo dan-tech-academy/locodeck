@@ -13,7 +13,7 @@ import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProje
 import { ask, isKept, isSince } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
-import { fold, play, unfold } from "./ui/motion.js";
+import { fold, isSeen, play, unfold } from "./ui/motion.js";
 import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
@@ -219,7 +219,6 @@ function sendOff(root, at) {
 // The things that the next page may show as well, and where they stand: a language in the card of a project, and
 // its tube on the page of that.
 const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, { x, at: x.getBoundingClientRect() }]));
-const isSeen = (at) => at.width > 0 && at.bottom > 0 && at.top < innerHeight;
 
 let entrance = Promise.resolve();
 function comeIn(root, places) {
