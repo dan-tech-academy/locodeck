@@ -3,7 +3,7 @@
 // requests of the previous view can never touch the new one.
 import { readPagesAhead, whenLikely } from "./ahead.js";
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, holdAddress, safeNext } from "./router.js";
-import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
+import { ApiError, getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
 import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, speaks, startLanguage, t, takeLanguage } from "./i18n.js";
 import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
@@ -11,15 +11,16 @@ import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
 import { installQuestions } from "./site-motion.js";
-import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
+import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, holdsWork, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
 import { ask, drawFrom, isGone, isKept, isNews, isSince } from "./store.js";
-import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
+import { installGlobalUi, errorState, emptyState, isSeatSuspended, setBusy } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { arrive, fold, isSeen, partWith, play, unfold } from "./ui/motion.js";
 import { toast } from "./ui/toast.js";
 import { HELD, el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
+import { PRESSED, hasPassed, isOutdated, isStoring, isThere, renew } from "./version.js";
 import { allSent, writing } from "./writes.js";
 
 const clean = withoutPolarToken(location.href);
@@ -31,7 +32,15 @@ const app = document.getElementById("app");
 const page = servedData()?.page || "";
 const pageTitle = document.title;
 
-const view = (name) => () => import(`./views/${name}.js`);
+// The code of a page that nobody opened yet comes from the version that is live then, so that is asked with it.
+const view = (name) => {
+  let late = null;
+  const load = () => {
+    late ??= isOutdated();
+    return import(`./views/${name}.js`);
+  };
+  return Object.assign(load, { isLate: () => late });
+};
 
 // Public pages. `site` ones are there only where the instance names who runs it, `billing` also
 // where it sells plans; anywhere else they lead to log in. Where they are there, each is a document of
@@ -172,6 +181,28 @@ async function settleLanguage() {
   keepLanguage(me.language, { told: true });
   // what somebody has begun by now is worth more: the next page has the language then
   if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
+}
+
+// ---------- another version ----------
+
+// Loads the app anew, unless that loses something: a change that is still to be sent, a text that only this tab
+// has, or a message on the screen, which can have the way back of an action.
+const startOver = () => !writing() && !holdsWork() && !hasMessage() && renew();
+const hasMessage = () => Boolean(document.querySelector(".toast:not(.is-leaving)"));
+
+// Try again. The browser keeps a module that does not fit the others, so drawing its page once more fails like
+// the first time.
+async function again(btn) {
+  const mine = seq;
+  if (current.isBroken && !holdsWork()) {
+    setBusy(btn, true);
+    // what is being stored goes on, and a message has its time
+    while (mine === seq && (writing() || isStoring() || hasMessage())) await new Promise((go) => setTimeout(go, 100));
+    const canLoad = await isThere(PRESSED);
+    if (mine !== seq) return;
+    if (canLoad && !writing() && !holdsWork()) return void location.reload();
+  }
+  await render();
 }
 
 // ---------- what a page is drawn from ----------
@@ -332,7 +363,14 @@ function openContext(root, { path, match, query, since, served = false }) {
     renew: null,
   };
   // retry buttons rendered by errorState()
-  root.addEventListener("click", (e) => e.target.closest?.('[data-action="retry"]') && render(), { signal: controller.signal });
+  root.addEventListener(
+    "click",
+    (e) => {
+      const btn = e.target.closest?.('[data-action="retry"]');
+      if (btn) again(btn);
+    },
+    { signal: controller.signal },
+  );
   return { controller, ctx };
 }
 
@@ -400,6 +438,8 @@ async function render() {
     letGo();
     return;
   }
+  // What is here is shown without waiting to hear which version is live: the answers to what is asked behind it say so.
+  const isPassed = (await route?.view.isLate()) || hasPassed();
   if (mySeq !== seq) return;
   holdAddress(false);
 
@@ -416,6 +456,8 @@ async function render() {
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
   current?.controller.abort();
+  // the next page would come from another version than what is here
+  if (isPassed && !saves && startOver()) return;
   let container;
   if (layout === "shell") {
     openShell().mount(app, leaves);
@@ -481,7 +523,13 @@ async function render() {
       shell.content.focus({ preventScroll: true });
     }
   } catch (e) {
-    if (mySeq === seq) failed(e, shown);
+    if (mySeq !== seq) return;
+    if (!(e instanceof ApiError) && !ctx.signal.aborted && e?.name !== "AbortError" && !ctx.served) {
+      shown.isBroken = true;
+      const isPassed = (await isThere()) && (await isOutdated());
+      if (mySeq !== seq || (isPassed && startOver())) return;
+    }
+    failed(e, shown);
   } finally {
     firstRender = false;
     if (mySeq === seq) letGo();

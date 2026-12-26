@@ -52,6 +52,7 @@ test("who hears of a comment, in which words, and each of them once", async () =
     thread: first.id,
     by: { type: "user", name: "Ben" },
     text: "@bell-owner too short?",
+    mentions: [{ user_id: owner.id, name: "bell-owner", start: 0, end: 11 }],
     created_at: first.thread.comments[0].created_at,
     read_at: null,
   });
@@ -207,6 +208,17 @@ test("a project somebody left, or that they want to hear nothing of, is not at t
   assert.deepEqual(await mine(), []);
   await q.ok("POST", `/operations/${operation}/undo`, {});
   assert.equal((await mine()).length, 1);
+});
+
+test("somebody who left is named by words of ours at the bell, which says where they stand", async () => {
+  const q = await newProject(owner, "bell-former");
+  await q.write({ "default/a": { en: "A" } });
+  const [lou, max] = [await join(owner, q, "Lou", "translate"), await join(owner, q, "Max", "translate")];
+  await q.ok("POST", "/comments", { key: "a", text: "Hi @Max and @Lou" });
+  await q.ok("DELETE", `/members/${max.id}`);
+  const [{ text, mentions }] = said(await bell(lou));
+  assert.equal(text, "Hi @Former member and @Lou");
+  assert.deepEqual(mentions, [{ user_id: null, name: "Former member", start: 3, end: 17 }, { user_id: lou.id, name: "Lou", start: 22, end: 26 }]);
 });
 
 test("the settings are the person's own, and a key has neither bell nor settings", async () => {

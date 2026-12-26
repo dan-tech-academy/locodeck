@@ -6,6 +6,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { pricesThere, startPolar, stopPolar } from "./polar-stand-in.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE;
 
@@ -21,6 +22,11 @@ async function launch() {
 const browser = await launch();
 const SKIP = !browser ? "needs Playwright and its Chromium (npm install --no-save playwright && npx playwright install chromium)" : !BASE && "needs the test server (run through npm test)";
 after(() => browser?.close());
+if (!SKIP) {
+  await startPolar();
+  after(stopPolar);
+  await pricesThere();
+}
 
 // A browser of its own at `path`. `errors` is what went wrong in its scripts, `asked` what it asked the server for.
 async function open(t, path, { motion = true, script, ...options } = {}) {

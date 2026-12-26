@@ -26,7 +26,7 @@ const VARS = {
 };
 
 // A second server runs with billing on (account plans, worker/plans.ts), on its own port and state,
-// with vars that configure Polar: its API points at a stand-in the billing and seats suites serve on
+// with vars that configure Polar: its API points at a stand-in that the suites serve on
 // POLAR_PORT (test/polar-stand-in.mjs), with fake products and a fixed webhook secret. Everything before it runs with billing
 // off, exactly as an instance without Polar does.
 const BILLING_PORT = Number(process.env.LOCODECK_TEST_BILLING_PORT || 8789);
@@ -153,7 +153,7 @@ const chosen = (groups) =>
 // auto-translate, checks-api, context-api, dashboard, error-texts, file-formats, formats, frontier, icu, kept-pages, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, react-package, status, texts, translate, turnstile.
 const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "error-texts", "file-formats", "format-routes", "formats", "frontier", "icu", "kept-pages", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-languages", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "texts", "translate", "trash", "turnstile"];
-const runs = chosen([parallel, ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"], ["limits"], ["writes"]]);
+const runs = chosen([parallel, ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"], ["limits"], ["writes"]]);
 let status = 0;
 for (const names of runs) {
   const dev = startServer({ port: PORT, state: STATE, vars: VARS });
@@ -176,7 +176,7 @@ for (const names of runs) {
 // which recounts every account's words; the billing and seats suites change plans and seats through
 // Polar's webhooks, each serving the Polar stand-in on the same port, and so does the suite that
 // deletes accounts that pay. The plan-page suite opens the dashboard in a browser, the public-pages
-// suite reads the pages that search engines read, and the public-motion suite goes from one of them to the
+// suite reads the pages that search engines read, with the prices that the stand-in has, and the public-motion suite goes from one of them to the
 // next. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
 const billingRuns = chosen([["plans"], ["billing"], ["seats"], ["account-billing"], ["plan-page"], ["public-pages"], ["public-motion"]]);
@@ -197,7 +197,7 @@ for (const names of billingRuns) {
   status ||= result;
 }
 if (billing) await stopped(billing);
-const known = [...parallel, "account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages", "public-motion"];
+const known = [...parallel, "account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages", "public-motion"];
 const unknown = wanted.filter((name) => !known.includes(name));
 if (unknown.length) {
   console.error(`no suite in test/run.mjs is called ${unknown.join(", ")}`);

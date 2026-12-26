@@ -3180,7 +3180,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   CommentNotification: {
     type: "object",
-    required: ["id", "kind", "project", "namespace", "key", "language", "thread", "by", "text", "created_at", "read_at"],
+    required: ["id", "kind", "project", "namespace", "key", "language", "thread", "by", "text", "mentions", "created_at", "read_at"],
     properties: {
       id: { ...UUID, description: "The id of the comment." },
       kind: {
@@ -3194,7 +3194,8 @@ const schemas: Record<SchemaName, JsonObject> = {
       language: { type: ["string", "null"] },
       thread: UUID,
       by: schemaRef("DoneBy"),
-      text: { type: "string" },
+      text: { type: "string", description: "The text of the comment, with the names that people have now." },
+      mentions: arrayOf(schemaRef("Mention")),
       created_at: TIMESTAMP,
       read_at: NULLABLE_TIMESTAMP,
     },
@@ -8070,6 +8071,7 @@ const paths: JsonObject = {
               thread: COMMENT_ID,
               by: { type: "user", name: "Ben" },
               text: "@Ana, is this a verb?",
+              mentions: [{ user_id: USER_ID, name: "Ana", start: 0, end: 4 }],
               created_at: T1,
               read_at: null,
             },

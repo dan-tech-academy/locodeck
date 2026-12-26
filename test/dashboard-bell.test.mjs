@@ -83,6 +83,23 @@ test("the bell has the number of what is unread, and a line opens its thread and
   await s.close();
 });
 
+test("somebody who left the project is named in the language of whoever reads", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const [linh, max] = [await world.join("Linh", "translate", ["vi"]), await world.join("Max", "translate", ["vi"])];
+  const { data: people } = await world.project.ok("GET", "/members");
+  const names = [max, linh].map(({ id }) => `@${people.find((p) => p.user_id === id).name}`);
+  const text = `${names[0]} & ${names[1]}: https://example.com/a <b>`;
+  await say(world, world.owner, { namespace: "default", key: "home.seat", language: "vi", text, mentions: [max.id, linh.id] });
+  await world.project.ok("DELETE", `/members/${max.id}`);
+  const s = await open(linh, world.slug, "/translations?langs=vi", { language: "vi-VN" });
+  await bell(s).click();
+  const said = s.page.locator(".news__text");
+  await said.waitFor();
+  assert.equal(await said.innerText(), text.replace(names[0], "@Thành viên cũ"));
+  assert.equal(await said.locator("a").count(), 0);
+  await s.close();
+});
+
 test("one line or all of them are marked as read, and a mark that fails comes off again", { skip: SKIP, timeout: 60_000 }, async () => {
   const { world, linh } = await told();
   let broken = false;

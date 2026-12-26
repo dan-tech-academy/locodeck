@@ -1042,6 +1042,8 @@ export async function render(ctx) {
   const openCell = async (row, tag, { top = boxOf(row, tag)?.getBoundingClientRect().top, part = "text", thread = "" } = {}) => {
     if (open?.row === row && open.tag === tag) return;
     const mine = ++presses;
+    // a text that cannot be stored is kept for whoever typed it
+    me ??= await getMe().catch(() => null);
     if (!(await settle()) || ctx.signal.aborted || mine !== presses) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
