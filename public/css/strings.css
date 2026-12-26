@@ -43,6 +43,16 @@
 .src__say > .flawed { color: var(--on-surface-variant); }
 .src__say > .flawed--error { color: var(--on-error-container); }
 
+/* a text that was typed and is not stored, and what went wrong under it */
+.cell.is-unsaved, .unsaved { background: var(--error-container); color: var(--on-error-container); }
+.unsaved { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 4px; padding: 8px 8px 8px 14px; border-radius: 12px; }
+.unsaved > .oops { flex: 1 1 150px; min-width: 0; padding: 0; font-size: 0.875rem; font-weight: 600; line-height: 1.35; }
+.unsaved > .oops > .icon { width: 16px; height: 16px; }
+.unsaved > .btn { margin-inline-start: auto; }
+.srow > .slot:last-child > .cell.is-unsaved { border-end-end-radius: 12px; }
+.srow > .slot:last-child > .unsaved { border-end-end-radius: 30px; }
+.src__say > .unsaved { width: 100%; }
+
 /* under one that is open: they keep their place while somebody types, only paler, and still to be read */
 .flaws { display: grid; gap: 4px; transition: opacity 0.2s var(--fade); }
 .flaws:empty { display: none; }

@@ -4,18 +4,15 @@
 // approving it takes one more.
 import { api, enc, projectPath } from "../api.js";
 import { t } from "../i18n.js";
-import { isPlanLimit } from "../plans.js";
-import { navigate } from "../router.js";
-import { dropText, keepText, keptText } from "../session.js";
 import { nameSaid } from "../team.js";
 import { el, html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
-import { toast, toastError } from "../ui/toast.js";
-import { announce, bones, chip, copyText, errorBox, setBusy, share, showErrorBox } from "../ui/widgets.js";
+import { toastError } from "../ui/toast.js";
+import { announce, bones, chip, errorBox, setBusy, share, showErrorBox } from "../ui/widgets.js";
 import { findingList, lengthShown } from "./findings.js";
 import { matchList } from "./matches.js";
-import { placeholdersOf, stringsHref } from "./shared.js";
+import { placeholdersOf } from "./shared.js";
 
 // Letters get smaller as a text gets longer.
 const sizeOf = (text) => (text.length > 240 ? "s" : text.length > 70 ? "m" : "");
@@ -164,6 +161,8 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
     learn() {},
     check,
     renew() {},
+    sent() {},
+    refused() {},
   };
 }
 
@@ -172,14 +171,17 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
 // `data` is what the server holds: { text, state, mt }. A base text's state is not in the list, so it
 // comes with `unknown` and is asked for with `look()`. `words` are those of the glossary in the source
 // text, and `slips` what the checks found in the stored one. Without `mayWrite` the cell is only to read, and
-// without `mayReview` nothing is approved. The callbacks answer with the new data: `save` (text), `review`
-// (approve or not), `fill` (the machine's text) and `fix` (the text without this finding, and whether that was
-// found in the text as it is stored). `ignore` takes a finding out of sight, and `recall` answers with what the
+// without `mayReview` nothing is approved. `store` takes { text, approved, held } and sends it behind the cell, which
+// is closed by then; `approved` is null when only the text counts. What does not get through comes back: `typed` is
+// { text, err } of a text that was typed here and could not be stored, and `kept` one of those in whose place
+// another one was stored meanwhile, which is only offered. The other callbacks answer with the new data: `save`
+// (text) once it is stored, `fill` (the machine's text) and `fix` (the text without this finding, and whether that
+// was found in the text as it is stored). `ignore` takes a finding out of sight, and `recall` answers with what the
 // memory has. `talk` holds the comments (comments.js). `onDone(how)` is called once, when the cell can close:
 // "cancel", "leave", "save" or "approve".
 export function stringEditor(options) {
   if (!options.mayWrite) return stringReader(options);
-  const { slug, row, tag, base, name, said, isBase, mayReview, me, signal, save, review, fill, fix, ignore, recall, look, talk, onDone } = options;
+  const { slug, row, tag, base, name, said, isBase, mayReview, me, signal, typed, kept, store, save, fill, fix, ignore, recall, look, talk, onDone } = options;
   let { data: held, slips, words } = options;
   let busy = null;
   let over = false;
@@ -218,15 +220,8 @@ export function stringEditor(options) {
   talk.join(box);
   // what is stored is what the field begins with, so the page can tell what was typed and not saved
   area.defaultValue = held.text || "";
-  // What was typed here before and could not be stored is in the field again. Once another text was stored
-  // meanwhile it is only offered, as leaving the field would put it in the place of that one.
-  const place = [me?.id, slug, row.key_id, tag];
-  const kept = keptText(place);
-  const isBack = kept !== null && kept.over === (held.text || "");
-  if (isBack) {
-    area.value = kept.text;
-    dropText(place);
-  }
+  // what could not be stored is in the field again
+  if (typed) area.value = typed.text;
   // the text to translate stands where the translation will
   if (!isBase && row.base_text) area.placeholder = row.base_text;
 
@@ -268,7 +263,7 @@ export function stringEditor(options) {
   let matches = [];
   let before = null;
   const offer = (found) => {
-    matches = [...(kept && !isBack ? [{ text: kept.text, typed: true }] : []), ...found];
+    matches = [...(kept === null ? [] : [{ text: kept, typed: true }]), ...found];
     if (!matches.length) return;
     setHtml($("[data-matches]"), matchList(matches, { slug, row, tag, base }));
     $("[data-matches]").hidden = false;
@@ -335,25 +330,19 @@ export function stringEditor(options) {
     if (err) area.setAttribute("aria-invalid", "true");
     else area.removeAttribute("aria-invalid");
   };
+  // What went wrong with a text that is not stored. It counts as typed (app.js).
+  const say = (err) => {
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    fail(err);
+  };
   const isHere = () => box.contains(document.activeElement);
   const show = (data) => {
     held = data;
     area.value = held.text || "";
     area.defaultValue = area.value;
   };
-  // The page is gone and its text is not stored: it waits in the string, and the message leads there. Whoever
-  // may not write it any more, or finds no string there, takes it along instead.
-  const leftBehind = (err) => {
-    const text = area.value;
-    keepText(place, { text, over: held.text || "" });
-    const action =
-      err?.status === 403 || err?.status === 404
-        ? { label: t("editor.copyText"), onClick: async () => ((await copyText(text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) }
-        : { label: t("do.open"), onClick: () => navigate(stringsHref(slug, { langs: tag, q: row.key, open: row.namespace })) };
-    toast(t("oops.save"), { type: "error", detail: err?.message, error: err, duration: 15_000, action: isPlanLimit(err) ? null : action });
-  };
-  // One request at a time; the text cannot change under it. A button that waits cannot keep the
-  // focus, so the text takes it.
+  // What the machine writes or puts right has to be waited for, and the text cannot change under it. A button
+  // that waits cannot keep the focus, so the text takes it.
   const work = async (btn, fn) => {
     fail(null);
     area.readOnly = true;
@@ -364,9 +353,8 @@ export function stringEditor(options) {
       held = await fn();
       return true;
     } catch (err) {
-      // the page may be gone by now, and the text with it
+      // the page may be gone by now
       if (box.isConnected) fail(err);
-      else if (changed()) leftBehind(err);
       else toastError(err, t("oops.save"));
       return false;
     } finally {
@@ -383,29 +371,16 @@ export function stringEditor(options) {
     onDone(how);
   };
 
-  // Stores what changed, approves it when asked to, and closes. False when that did not work: the
-  // cell stays open then, with what went wrong.
+  // Stores what changed, approves it when asked to, and closes. That is sent behind it. False while the machine
+  // is at the text and could not do its part.
   const commit = (how) => {
     if (over) return Promise.resolve(true);
     if (busy) return busy;
-    const approve = how === "approve" && held.state !== "reviewed";
-    if (!changed() && !approve) {
-      finish(how);
-      return Promise.resolve(true);
-    }
-    busy = work(how === "approve" ? approveBtn : saveBtn, async () => {
-      if (changed()) {
-        held = await save(area.value);
-        area.defaultValue = area.value;
-        dropText(place);
-      }
-      return how === "approve" && held.text ? review(true) : held;
-    }).then((ok) => {
-      busy = null;
-      if (ok) finish(how);
-      return ok;
-    });
-    return busy;
+    const approves = how === "approve";
+    if (changed()) store({ text: area.value, approved: approves && area.value ? true : null, held });
+    else if (approves && held.state !== "reviewed") store({ text: held.text, approved: true, held });
+    finish(how);
+    return Promise.resolve(true);
   };
   const cancel = () => {
     if (busy) return;
@@ -451,7 +426,7 @@ export function stringEditor(options) {
         const asFound = !changed();
         busy = work(btn, async () => {
           if (changed()) {
-            held = await save(area.value);
+            held = await save(area.value, held);
             area.defaultValue = area.value;
           }
           return fix(finding, asFound);
@@ -496,10 +471,7 @@ export function stringEditor(options) {
       case "approve":
         // pressed once more, an approval is taken back
         if (btn.getAttribute("aria-pressed") === "true") {
-          busy = work(btn, () => review(false)).then((ok) => {
-            busy = null;
-            return ok;
-          });
+          store({ text: held.text, approved: false, held });
         } else commit("approve");
         break;
       default:
@@ -576,8 +548,7 @@ export function stringEditor(options) {
     start(part = "text") {
       showWords();
       sync();
-      // it counts as typed (app.js), as it is not stored
-      if (isBack) area.dispatchEvent(new Event("input", { bubbles: true }));
+      if (typed) say(typed.err);
       offer([]);
       recall?.(away.signal).then(
         (found) => over || offer(found),
@@ -625,9 +596,28 @@ export function stringEditor(options) {
     },
     // The text as the server has it now, after it was taken back for example. What is typed stays.
     renew(data) {
-      if (over || busy || changed() || held.unknown || data.text === held.text) return;
-      show(data);
+      if (over || busy || changed() || held.unknown) return;
+      if (data.text === held.text) held = { ...held, state: data.state, mt: data.mt };
+      else show(data);
       sync();
+    },
+    // The text as it will be is on its way. What was typed since stays.
+    sent(data) {
+      if (over) return;
+      held = { ...held, ...data };
+      area.defaultValue = held.text || "";
+      fail(null);
+      if (!busy) sync();
+    },
+    // What was stored here a moment ago did not get through, and it was opened again meanwhile. `stored` is what
+    // the server has. Answers with whether the text that was refused is what stands here.
+    refused({ stored, wanted, err }) {
+      if (over || busy) return false;
+      held = { ...held, ...stored };
+      area.defaultValue = held.text || "";
+      sync();
+      say(err);
+      return area.value === wanted.text;
     },
   };
 }

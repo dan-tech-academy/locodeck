@@ -2,10 +2,11 @@
 // and in full color once someone approved it. It opens where it stands to be written.
 import { api, enc, projectPath } from "../api.js";
 import { rich, t } from "../i18n.js";
-import { setQuery } from "../router.js";
+import { navigate, setQuery } from "../router.js";
 import { baseLanguage, getMe, invalidateProject, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
 import { isKept, isWrong, patch, read } from "../store.js";
-import { writing } from "../writes.js";
+import { letGo, sendAgain, showTexts, storeText, textAt, textsOf } from "../texts.js";
+import { allSent, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
@@ -15,7 +16,7 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
 import { isPlanLimit, parseWholeNumber } from "../plans.js";
 import { may, mayWrite, writable } from "../rights.js";
-import { addString, composing, fillAllMarkup, fillAllState, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, patiently, sameAsTag, swapControl, withHoles, wordsIn } from "./shared.js";
+import { addString, composing, fillAllMarkup, fillAllState, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, patiently, sameAsTag, stringsHref, swapControl, withHoles, wordsIn } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
 import { bulkBar } from "./bulk.js";
 import { chooser, paintTopBox, pickBox, topBox } from "./choose.js";
@@ -200,8 +201,32 @@ export const needs = async ({ params: { slug }, query }) => {
   return [...paths, first, ...(data.length ? [sourceFindings(slug, at.base, data)] : [])];
 };
 
+// A text could not be stored and its page is left: it waits in its string, and the message leads there. Whoever
+// may not write it any more, or finds no string there, takes it along instead. Where several are left, the last
+// one says it for all of them, as they wait on the same page.
+let told = { cell: null, dismiss: () => {} };
+const tellOf = (cell, title, options) => {
+  told.dismiss();
+  told = { cell, dismiss: toast(title, { type: "error", error: cell.err, ...options }) };
+};
+function leftBehind(cell) {
+  const { slug, tag, wanted, stored, err } = cell;
+  const isLost = err?.status === 403 || err?.status === 404;
+  cell.isGivenUp = isLost;
+  const action = isLost
+    ? { label: t("editor.copyText"), onClick: async () => ((await copyText(wanted.text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) }
+    : { label: t("do.open"), onClick: () => navigate(stringsHref(slug, { langs: tag, q: cell.key, open: cell.namespace })) };
+  tellOf(cell, notDone(cell), { detail: err?.message, duration: 15_000, action: isPlanLimit(err) ? null : action });
+}
+const notDone = ({ wanted, stored }) => t(wanted.text === stored.text ? "bulk.failed.approve" : "oops.save");
+
 export async function render(ctx) {
   const { slug } = ctx.params;
+  let me = null;
+  const isMe = getMe().then(
+    (user) => (me = user),
+    () => {},
+  );
   ctx.setTitle(t("word.strings"));
   // what is kept is there before anybody sees this
   if (!isKept(projectPath(slug))) setHtml(ctx.root, html`${pageBar({ title: t("word.strings") })}<div class="texts">${COMING}</div>`);
@@ -216,11 +241,6 @@ export async function render(ctx) {
   let { shown, ns, q, filter, only, sourceCounts, tagged } = at;
   const statsPath = () => statsOf(ns);
   ctx.setTitle(t("word.strings"), project.name);
-  let me = null;
-  getMe().then(
-    (user) => (me = user),
-    () => {},
-  );
 
   // ---------- languages ----------
 
@@ -299,6 +319,21 @@ export async function render(ctx) {
   const dataOf = (row, tag) =>
     tag === base.tag ? { text: textOf(row, tag), state: "translated", mt: 0, unknown: Boolean(row.base_text) } : row.translations[tag] || { text: "", state: "untranslated", mt: 0 };
   const keyPath = (row) => projectPath(slug, `/keys/${enc(row.key)}?namespace=${enc(row.namespace)}`);
+  // the text of a cell while it is on its way
+  const sentText = (row, tag) => {
+    const cell = textAt({ user: me?.id, slug, key_id: row.key_id, tag });
+    return cell?.err ? null : cell;
+  };
+  // One that could not be stored. Once somebody stored another text there, it is only offered to whoever opens it.
+  const lostText = (row, tag) => {
+    const cell = textAt({ user: me?.id, slug, key_id: row.key_id, tag });
+    return cell?.err ? cell : null;
+  };
+  const isOutdone = (cell, row) => (cell.stored.text ?? "") !== textOf(row, cell.tag);
+  const unsaved = (row, tag) => {
+    const cell = lostText(row, tag);
+    return cell && !isOutdone(cell, row) ? cell : null;
+  };
   // whether the figures on the page are about this string too
   const counted = (row) => !ns || row.namespace === ns;
   const noStrings = () => !stats.total_keys && !ns;
@@ -423,10 +458,13 @@ export async function render(ctx) {
   // when it is pressed. Without them, or in the one that is shown, there is nothing to say.
   let several = false;
   const nsLabel = (row) => (several && row.namespace !== ns ? row.namespace : "");
-  const sourceMarkup = (row, picture, tag, words, said) => html`${pickBox({ on: choice.has(row), label: row.key, attrs: html`data-nav="pick" data-action="pick" tabindex="-1"` })}<div class="src__say">
+  // What was typed and could not be stored, with the way to store it.
+  const unsavedLine = ({ err }) => html`<div class="unsaved">${errorBox({ err })}<button type="button" class="btn btn--sm" data-nav="again" data-action="save-again" tabindex="-1">${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button></div>`;
+  const sourceMarkup = (row, picture, tag, words, said, lost) => html`${pickBox({ on: choice.has(row), label: row.key, attrs: html`data-nav="pick" data-action="pick" tabindex="-1"` })}<div class="src__say">
       <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="${t("strings.onlyNamespace", { namespace: row.namespace })}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
       <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span class="${tag ? langClass(tag) : ""}" lang="${base.tag}" dir="auto">${withHoles(row.base_text, markWords(words, found))}</span>` : html`<span class="muted">${t("editor.noText")}</span>`}</button>
       ${findingLine(slipsFor(row, base.tag))}
+      ${lost ? unsavedLine(lost) : ""}
       ${row.description ? html`<span class="src__note">${row.description}</span>` : ""}
       ${tagChips(row.tags, { filter: tagged, all: unfolded.has(row.key_id) })}
     </div>
@@ -434,8 +472,16 @@ export async function render(ctx) {
     <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="${t("strings.moreFor", { key: row.key })}">${icon("more-horizontal")}</button>
     ${picture ? html`<button type="button" class="thumb" data-nav="picture" data-action="pictures" tabindex="-1" aria-label="${t("pictures.of", { key: row.key })}"><img src="${picture}" alt="" /></button>` : ""}`;
 
-  const cellMarkup = (row, tag, { state, slips, waiting, said, arrived }) => {
+  const cellMarkup = (row, tag, { state, slips, waiting, said, arrived }, lost) => {
     if (state === "loading") return html`<div class="cell bone"></div>`;
+    if (lost) {
+      const { text } = lost.wanted;
+      return html`<button type="button" class="cell ${langClass(tag)} is-unsaved${long(text)}" data-nav="${tag}" data-action="open" tabindex="-1">
+      <span class="sr-only">${languageName(tag)}, ${notDone(lost)}${text ? ": " : ""}</span>
+      <span class="cell__say"><span class="cell__text" lang="${tag}" dir="auto">${text ? withHoles(text, found) : t("editor.emptied")}</span></span>
+      <span class="cell__end">${talkMark(said)}<span aria-hidden="true">${tag.toUpperCase()}</span>${icon("alert-triangle")}</span>
+    </button>${unsavedLine(lost)}`;
+    }
     const text = textOf(row, tag);
     const look = state === "missing" ? " is-missing" : state === "reviewed" ? " is-done" : "";
     // what somebody else has to write opens for its comments
@@ -459,7 +505,7 @@ export async function render(ctx) {
     setHtml(box, markup());
     drawn.set(box, now);
     parts += 1;
-    if (focused) (box.querySelector(`[data-nav="${CSS.escape(focused)}"]`) || box.querySelector(FIRST))?.focus({ preventScroll: true });
+    if (focused) (box.querySelector(`[data-nav="${CSS.escape(focused)}"]`) || box.querySelector(FIRST) || box.querySelector("[data-nav]"))?.focus({ preventScroll: true });
   };
   // Whether a string is chosen is said on what is there, so the box can change its shape.
   const paintPick = (row, line = lines.get(row.key_id)) => {
@@ -499,7 +545,10 @@ export async function render(ctx) {
     const words = editing ? wordsFor(row, editing) : [];
     if (editing !== base.tag) {
       const said = talk.at(row, base.tag);
-      draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag), said], () => sourceMarkup(row, picture, editing, words, said));
+      const lost = unsaved(row, base.tag);
+      // the text that was typed stands there, also while it is not stored
+      const shown = lost ? { ...row, base_text: lost.wanted.text } : row;
+      draw(source, [nsLabel(row), row.key, shown.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag), said, lost?.err.message], () => sourceMarkup(shown, picture, editing, words, said, lost));
     }
     paintPick(row, line);
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
@@ -513,8 +562,9 @@ export async function render(ctx) {
       const state = stateOf(row, tag);
       const shows = { state, slips: slipsFor(row, tag), waiting: waits.has(row.key_id), said: talk.at(row, tag) };
       const arrived = state === "machine" && slot.dataset.state === "missing";
+      const lost = unsaved(row, tag);
       slot.dataset.state = state;
-      draw(slot, [shows, textOf(row, tag), q], () => cellMarkup(row, tag, { ...shows, arrived }));
+      draw(slot, [shows, textOf(row, tag), q, lost && [lost.wanted.text, lost.err.message]], () => cellMarkup(row, tag, { ...shows, arrived }, lost));
     }
     for (const slot of old.values()) slot.remove();
     return line;
@@ -771,7 +821,10 @@ export async function render(ctx) {
       paintMore();
     }
     try {
+      // what a list finds goes by what is stored
+      if (how === "new" && writing()) await allSent();
       do {
+        if (request.signal.aborted) return;
         const size = Math.min(200, Math.max(PAGE, want - got.length));
         // an action on many strings can use up what one may ask in ten seconds
         const page = await patiently(() => pageOf(size, next), { going: () => !request.signal.aborted });
@@ -823,10 +876,12 @@ export async function render(ctx) {
     const row = byId.get(r.key_id);
     if (!row) {
       byId.set(r.key_id, r);
+      // the page can have been left and opened again while a text is on its way
+      for (const tag of [base.tag, ...Object.keys(r.translations)]) if (sentText(r, tag)) put(r, tag, asWanted(sentText(r, tag)));
       return r;
     }
     const at = stored.get(row) || {};
-    const older = (what) => at[what] > askedAt;
+    const older = (what) => at[what] > askedAt || Boolean(sentText(row, what));
     for (const [tag, tr] of Object.entries(r.translations)) {
       if (older(tag)) continue;
       row.translations[tag] = tr;
@@ -842,7 +897,7 @@ export async function render(ctx) {
   };
   // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
   // would be gone without a word. For another list a form in which nothing was typed is let go.
-  const inUse = (how) => rows.filter((row) => open?.row === row || forms.get(row)?.typed() || (how !== "new" && forms.has(row)));
+  const inUse = (how) => rows.filter((row) => open?.row === row || forms.get(row)?.typed() || [base.tag, ...shown].some((tag) => unsaved(row, tag)) || (how !== "new" && forms.has(row)));
   const take = (got, how, askedAt) => {
     const now = got.map((r) => merge(r, askedAt));
     if (how === "more") {
@@ -928,13 +983,19 @@ export async function render(ctx) {
   const refreshStats = async () => {
     const of = ns;
     try {
+      const before = moves;
       const now = await patiently(() => read(projectPath(slug, statsPath()), { signal: ctx.signal, fresh: true }), { going: () => !ctx.signal.aborted });
       // figures of a namespace that is not the one shown any more
-      if (!ctx.signal.aborted && of === ns) takeStats(now);
+      if (ctx.signal.aborted || of !== ns) return;
+      // something was changed since, which they may not know of
+      if (before !== moves || textsOf(me?.id, slug).some((cell) => !cell.err)) refreshStatsSoon();
+      else takeStats(now);
     } catch {
       // the figures stay as they are
     }
   };
+  // how often the figures were moved along here
+  let moves = 0;
   const takeStats = (now) => {
     const stuck = new Set(stats.languages.filter((l) => l.stuck).map((l) => l.tag));
     stats = now;
@@ -953,14 +1014,18 @@ export async function render(ctx) {
   // text that somebody types in meanwhile, further down: the page scrolls along, and where it cannot, this
   // waits until that text is closed.
   const toDraw = new Set();
-  const drawFound = (row) => {
+  // `now` is for what cannot wait: the page gets longer until then.
+  const drawFound = (row, { now = false } = {}) => {
     const line = lines.get(row.key_id);
     if (!line) return;
     const typing = open && open.row !== row ? open.editor.el : null;
     const top = typing?.getBoundingClientRect().top;
     if (typing && line.getBoundingClientRect().top < top && document.documentElement.scrollHeight - innerHeight - scrollY < ROOM_TO_SCROLL) {
-      toDraw.add(row);
-      return;
+      if (!now) {
+        toDraw.add(row);
+        return;
+      }
+      ctx.root.style.paddingBottom = `${innerHeight / 2}px`;
     }
     paintRow(row);
     if (typing) window.scrollBy(0, typing.getBoundingClientRect().top - top);
@@ -969,6 +1034,7 @@ export async function render(ctx) {
   const drawWaiting = () => {
     for (const row of toDraw) if (lines.has(row.key_id)) paintRow(row);
     toDraw.clear();
+    ctx.root.style.removeProperty("padding-bottom");
   };
   // strings that were stored, each with the languages to ask the checks about
   const toCheck = new Map();
@@ -1016,39 +1082,132 @@ export async function render(ctx) {
   // ---------- changes ----------
 
   // Moves the figures along at once; the server's own follow a moment later.
-  const changed = (row, tag, was) => {
-    if (ctx.signal.aborted) return;
+  const moveFigures = (row, tag, was) => {
     const l = find(tag);
     const is = stateOf(row, tag);
+    if (ctx.signal.aborted || !l || is === was || !counted(row)) return;
     const move = (field, hits) => {
       l[field] = Math.max(0, (l[field] || 0) + hits(is) - hits(was));
     };
-    if (counted(row)) {
-      move("translated", (s) => s !== "missing");
-      move("reviewed", (s) => s === "reviewed");
-      move("machine", (s) => s === "machine");
-      paintCounts();
-    }
+    move("translated", (s) => s !== "missing");
+    move("reviewed", (s) => s === "reviewed");
+    move("machine", (s) => s === "machine");
+    moves += 1;
+    paintCounts();
+  };
+  const changed = (row, tag, was) => {
+    if (ctx.signal.aborted) return;
+    moveFigures(row, tag, was);
     refreshStatsSoon();
   };
 
-  const store = async (row, tag, text) => {
+  // A text as a cell shows it, stored or not.
+  const put = (row, tag, { text, state, mt, updated_at }) => {
     const was = stateOf(row, tag);
-    await api(projectPath(slug, "/translations"), { method: "PUT", body: { namespace: row.namespace, key: row.key, language: tag, text } });
-    const now = { text, state: text ? "translated" : "untranslated", mt: 0, updated_at: new Date().toISOString() };
-    markStored(row, tag);
-    if (tag === base.tag) {
-      row.base_text = text;
-      // a language the machine could not fill may have something to translate now
-      for (const l of stats.languages) l.stuck = false;
-    } else row.translations[tag] = now;
-    // what was found in the text before is not said of this one
-    row.issues = { ...row.issues, [tag]: [] };
-    changed(row, tag, was);
-    checkSoon(row, tag === base.tag ? [tag, ...shown] : [tag]);
-    if (tag === base.tag && text && (project.auto_mt || project.memory_fill) && targets().length) awaitFill(row);
-    return now;
+    if (tag === base.tag) row.base_text = text;
+    else row.translations[tag] = { text, state, mt, updated_at };
+    return was;
   };
+  const asWanted = ({ stored, wanted }) => {
+    if (wanted.text === (stored.text ?? "") && wanted.approved === null) return stored;
+    const state = !wanted.text ? "untranslated" : wanted.approved ? "reviewed" : "translated";
+    return { text: wanted.text, state, mt: wanted.text === stored.text ? stored.mt : 0, updated_at: new Date().toISOString() };
+  };
+  // Shows a text at once and sends it. Resolves to whether it is stored.
+  const store = (row, tag, { text, approved = null, held = dataOf(row, tag) }) => {
+    if (tag === base.tag && text) for (const l of stats.languages) l.stuck = false;
+    return storeText(
+      { user: me?.id, slug, key_id: row.key_id, tag },
+      { name: () => row, stored: { text: held.text || "", state: held.state, mt: held.mt, updated_at: held.updated_at }, wanted: { text, approved }, left: (cell) => leftBehind(Object.assign(cell, { key: row.key, namespace: row.namespace })) },
+    );
+  };
+  // The same for whoever goes on with it once it is stored, and says itself what went wrong.
+  const storeFirst = async (row, tag, text, held) => {
+    if (!(await store(row, tag, { text, held }))) {
+      const lost = lostText(row, tag);
+      letGo(lost);
+      throw lost.err;
+    }
+    return dataOf(row, tag);
+  };
+  showTexts(
+    {
+      slug,
+      user: () => me?.id,
+      sending(cell) {
+        const { key_id, tag, stored, wanted } = cell;
+        if (told.cell === cell) told.dismiss();
+        const row = byId.get(key_id);
+        if (!row) return;
+        const was = put(row, tag, asWanted(cell));
+        if (wanted.text !== stored.text) {
+          // what was found in the text before is not said of this one
+          cell.found ??= row.issues?.[tag];
+          row.issues = { ...row.issues, [tag]: [] };
+        }
+        markStored(row, tag);
+        moveFigures(row, tag, was);
+        if (open?.row === row && open.tag === tag) open.editor.sent(asWanted(cell));
+        drawFound(row);
+      },
+      stored(cell) {
+        const { key_id, tag, stored } = cell;
+        cell.found = undefined;
+        refreshStatsSoon();
+        const row = byId.get(key_id);
+        if (!row) return;
+        markStored(row, tag);
+        checkSoon(row, tag === base.tag ? [tag, ...shown] : [tag]);
+        if (tag === base.tag && stored.text && (project.auto_mt || project.memory_fill) && targets().length) awaitFill(row);
+      },
+      over({ key_id, tag, stored }) {
+        refreshStatsSoon();
+        const row = byId.get(key_id);
+        if (!row) return;
+        moveFigures(row, tag, put(row, tag, stored));
+        markStored(row, tag);
+        drawFound(row);
+        if (open?.row === row && open.tag === tag && tag !== base.tag) open.editor.renew(stored);
+      },
+      failed(cell) {
+        const { key_id, tag, stored, err } = cell;
+        const row = byId.get(key_id);
+        if (!row) return leftBehind(cell);
+        const was = put(row, tag, stored);
+        if (cell.found) row.issues = { ...row.issues, [tag]: cell.found };
+        cell.found = undefined;
+        markStored(row, tag);
+        moveFigures(row, tag, was);
+        if (open?.row === row && open.tag === tag) {
+          // closing the cell gives up what is in the field: another text than this one leaves this one there
+          if (open.editor.refused(cell)) open.typed = cell;
+          return;
+        }
+        const box = lines.has(row.key_id) ? boxOf(row, tag) : null;
+        const isStillThere = !open && box?.contains(document.activeElement);
+        drawFound(row, { now: true });
+        // whoever is still there goes on where it was: in the text, or at the button that sends it once more
+        if (isStillThere && cell.isAgain) box.querySelector('[data-nav="again"]').focus({ preventScroll: true });
+        else if (isStillThere) return openCell(row, tag);
+        const at = box?.getBoundingClientRect();
+        if (at && at.bottom > UNDER_TOOLS && at.top < innerHeight) return;
+        tellOf(cell, notDone(cell), { detail: `${row.key}: ${err.message}`, action: { label: t("do.open"), onClick: () => (ctx.signal.aborted ? leftBehind(cell) : openCell(row, tag, { top: innerHeight / 3 })) } });
+      },
+    },
+    { signal: ctx.signal },
+  );
+  // What could not be stored is tried once more when the page is left, and says it when that does not work either.
+  ctx.signal.addEventListener(
+    "abort",
+    () => {
+      for (const cell of textsOf(me?.id, slug)) {
+        if (!cell.err) continue;
+        if (cell.err.status === 403 || cell.err.status === 404) leftBehind(cell);
+        else sendAgain(cell);
+      }
+    },
+    { once: true },
+  );
 
   // A project can have every new text filled by itself, from the memory and by the machine, a moment after it
   // is stored. The machine has something for each gap, so they show that they are about to fill. What the
@@ -1072,17 +1231,6 @@ export async function render(ctx) {
     };
     later(2500, () => look(false));
     later(7000, () => waits.has(row.key_id) && look(true));
-  };
-
-  const decide = async (row, tag, approve) => {
-    const was = stateOf(row, tag);
-    const { state } = await api(projectPath(slug, "/translations/review"), { method: "POST", body: { namespace: row.namespace, key: row.key, language: tag, action: approve ? "approve" : "reject" } });
-    const updated_at = new Date().toISOString();
-    if (tag === base.tag) return { text: row.base_text, state, mt: 0, updated_at };
-    row.translations[tag] = { ...row.translations[tag], state, updated_at };
-    markStored(row, tag);
-    changed(row, tag, was);
-    return row.translations[tag];
   };
 
   const translateOne = async (row, tag) => {
@@ -1194,7 +1342,15 @@ export async function render(ctx) {
       leaving -= 1;
     }
   };
+  // The same for what goes by what is stored: false when something that was typed is not.
+  const settleAll = async () => {
+    if (!(await settle())) return false;
+    const mine = textsOf(me?.id, slug).filter((cell) => !cell.err);
+    await Promise.all(mine.map((cell) => cell.running));
+    return mine.every((cell) => !cell.err);
+  };
   const dropOpen = () => {
+    letGo(lostText(open.row, open.tag));
     open.editor.drop();
     open = null;
   };
@@ -1207,14 +1363,16 @@ export async function render(ctx) {
     const mended = filter === "fix" && flawed && how === "save";
     if (!filled && !approved && !mended) return null;
     const fits = mended ? (r) => slipsFor(r, tag).length > 0 : filled ? (r) => stateOf(r, tag) === "missing" && (tag === base.tag || r.base_text) : (r) => unreviewed(stateOf(r, tag));
-    return rows.slice(rows.indexOf(row) + 1).find(fits) || null;
+    return rows.slice(rows.indexOf(row) + 1).find((r) => fits(r) && !unsaved(r, tag)) || null;
   };
 
   const closed = (how) => {
-    const { row, tag, editor } = open;
+    const { row, tag, editor, typed } = open;
     const done = open;
     const { top } = editor.el.getBoundingClientRect();
     open = null;
+    // it was seen, and left without being stored
+    if (typed) letGo(unsaved(row, tag));
     if (ctx.signal.aborted) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
@@ -1243,6 +1401,7 @@ export async function render(ctx) {
     const line = lines.get(row.key_id);
     if (!box || stateOf(row, tag) === "loading") return;
     const isBase = tag === base.tag;
+    const typed = unsaved(row, tag);
     const editor = stringEditor({
       slug,
       row,
@@ -1258,8 +1417,10 @@ export async function render(ctx) {
       mayWrite: writes(tag),
       mayReview: writes(tag, "review"),
       signal: ctx.signal,
-      save: (text) => store(row, tag, text),
-      review: (approve) => decide(row, tag, approve),
+      typed: typed && { text: typed.wanted.text, err: typed.err },
+      kept: typed ? null : (lostText(row, tag)?.wanted.text ?? null),
+      store: (wanted) => store(row, tag, wanted),
+      save: (text, held) => storeFirst(row, tag, text, held),
       fill: isBase ? null : () => translateOne(row, tag),
       fix: (finding, asFound) => fixOne(row, tag, finding, asFound),
       ignore: (finding) => ignoreOne(row, tag, finding),
@@ -1278,7 +1439,7 @@ export async function render(ctx) {
       talk: talk.cell(row, tag, { thread }),
       onDone: closed,
     });
-    open = { row, tag, was: stateOf(row, tag), flawed: slipsFor(row, tag).length > 0, editor };
+    open = { row, tag, was: stateOf(row, tag), flawed: slipsFor(row, tag).length > 0, editor, typed };
     drawn.delete(box);
     box.replaceChildren(editor.el);
     box.classList.add("is-open");
@@ -1419,7 +1580,7 @@ export async function render(ctx) {
   };
   const storeSource = async (row, text) => {
     try {
-      await store(row, base.tag, text);
+      await storeFirst(row, base.tag, text);
     } catch (err) {
       throw Object.assign(new Error(t("strings.textNotSaved", { message: err.message })), { code: err.code, told: err.told, details: { ...err.details, field: "text" } });
     } finally {
@@ -1584,7 +1745,7 @@ export async function render(ctx) {
     choice,
     tags,
     list: { languages: () => stats.languages, shown: () => shown, source: () => list().fixesSource, rows: () => rows, filter: listFilter, paths: () => list().path, more: () => filter !== "fix" && Boolean(cursor), check: () => only },
-    settle: () => settle(),
+    settle: settleAll,
     onChoice: () => {
       paintChoice();
       // the bar is gone, and the keyboard with it
@@ -1883,6 +2044,12 @@ export async function render(ctx) {
         case "talk":
           openCell(row, base.tag, { part: "talk" });
           break;
+        case "save-again": {
+          const { tag } = btn.closest("[data-tag]").dataset;
+          sendAgain(unsaved(row, tag));
+          focusOn(row, tag === base.tag ? "text" : tag);
+          break;
+        }
         case "more":
           rowMenu(btn, row);
           break;
@@ -1997,6 +2164,8 @@ export async function render(ctx) {
   if (ctx.query.get("new") && !noStrings()) openNew();
   // a link that opens a string has its key as the search, spaces around it included, and its namespace here
   const namespace = ctx.query.get("open");
+  // whose texts there may be that are not stored
+  await isMe;
   // one from the bell or an email names a thread as well: in its language, or on the string as a whole
   const thread = ctx.query.get("thread") || "";
   await load("new", { kept: "any" });

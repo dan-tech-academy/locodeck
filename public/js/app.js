@@ -18,6 +18,7 @@ import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
+import { isAnyLeft, isAnyOpen } from "./texts.js";
 import { allSent, writing } from "./writes.js";
 
 const clean = withoutPolarToken(location.href);
@@ -505,8 +506,8 @@ document.addEventListener("pointerdown", (e) => {
 });
 document.addEventListener("focusin", (e) => e.target.matches?.(":focus-visible") && ahead(linkAt(e), 2 * REST));
 
-// What was changed and is not stored yet would be lost with the tab.
-addEventListener("beforeunload", (e) => writing() && e.preventDefault());
+// What was changed and is not stored yet would be lost with the tab, and a text that could not be stored as well.
+addEventListener("beforeunload", (e) => (writing() || isAnyLeft()) && e.preventDefault());
 
 let expiredNotice = false;
 onUnauthorized(() => {
@@ -532,6 +533,7 @@ onUnauthorized(() => {
 const typedIn = new WeakSet();
 document.addEventListener("input", (e) => typedIn.add(e.target), { capture: true });
 const holdsText = () =>
+  isAnyOpen() ||
   [...document.querySelectorAll('textarea, input:not([type="search"], [type="file"])')].some((field) => typedIn.has(field) && field.value !== field.defaultValue);
 
 async function drawAgain() {

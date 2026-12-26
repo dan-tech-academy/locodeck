@@ -137,3 +137,199 @@ test("another filter or language leaves the strings there until the new ones are
   assert.deepEqual([...missing, ...fix, ...back, ...added].filter((x) => x.bones), []);
   await s.close();
 });
+
+// Presses keys and answers with how long it took until another cell stood open with the keyboard in it.
+const timeOfNext = async (page, keys) => {
+  await page.evaluate(() => {
+    window.took = null;
+    const last = document.querySelector(".cell--open");
+    const pressed = (e) => {
+      if (e.key !== "Enter") return;
+      removeEventListener("keydown", pressed, true);
+      const look = () => {
+        const now = document.querySelector(".cell--open");
+        if (now && now !== last && now.contains(document.activeElement)) window.took = performance.now() - e.timeStamp;
+        else requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    };
+    addEventListener("keydown", pressed, true);
+  });
+  await page.keyboard.press(keys);
+  await page.waitForFunction(() => window.took !== null);
+  return page.evaluate(() => Math.round(window.took));
+};
+const cellOf = (s, key, tag = "vi") => s.row(key).locator(tag === "en" ? ".src" : `.slot[data-tag="${tag}"]`);
+const typed = (s) => s.page.locator(".cell--open textarea");
+const asksToStay = (page) => page.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })));
+// Lets every text that is stored fail as `answer` says, while there is one, and writes down what was sent.
+const refusing = async (page) => {
+  const state = { answer: null, sent: [] };
+  await page.route(/\/v1\/projects\/[^/]+\/translations(\/review)?$/, async (route) => {
+    const request = route.request();
+    if (!["PUT", "POST"].includes(request.method())) return route.fallback();
+    const { key, language, text, action } = request.postDataJSON();
+    state.sent.push(`${key} ${language} ${text ?? action}`);
+    const { answer } = state;
+    if (!answer) return route.fallback();
+    await new Promise((go) => setTimeout(go, LAG));
+    return answer === "gone" ? route.abort() : route.fulfill({ status: answer.status, json: { error: { code: answer.code || "internal", message: answer.message } } });
+  });
+  return state;
+};
+
+test("a text is stored behind its cell, and the next one is open at once", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ ...TRIP, "e.gate": { en: "Gate", vi: "Cổng" }, "f.map": { en: "Map" } });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, before: slowly });
+  const { page } = s;
+  const counts = () => s.texts('[data-filter="missing"], [data-filter="review"], [data-filter="done"]');
+  assert.deepEqual(await counts(), ["Missing 3", "Review 3", "Done 0"]);
+  await s.write("c.late", "vi");
+  await typed(s).fill("Trễ");
+  const saved = page.waitForResponse((r) => r.request().method() === "PUT");
+  const took = await timeOfNext(page, "Control+Enter");
+  assert.ok(took < 100, `the next one is open after ${took} ms`);
+  await page.keyboard.type("Ghế");
+  assert.deepEqual(await counts(), ["Missing 2", "Review 4", "Done 0"]);
+  assert.match(await cellOf(s, "c.late").innerText(), /Trễ/);
+  assert.deepEqual(await world.texts("vi"), { "a.buy": "Mua vé", "b.pay": "Trả tiền", "c.late": "", "d.seat": "", "e.gate": "Cổng", "f.map": "" }, "the server has not answered yet");
+  assert.equal((await saved).status(), 200);
+  assert.equal(await typed(s).inputValue(), "Ghế", "the answer takes nothing from what is typed meanwhile");
+
+  // an approval of what was just typed is the same press
+  await page.keyboard.press("Control+Shift+Enter");
+  assert.deepEqual(await counts(), ["Missing 1", "Review 4", "Done 1"]);
+  await page.keyboard.press("Escape");
+  // and taken back in the cell, which stays open
+  const box = await s.write("d.seat", "vi");
+  const mark = box.locator('[data-do="approve"]');
+  assert.equal(await mark.getAttribute("aria-pressed"), "true");
+  await mark.click();
+  assert.equal(await mark.getAttribute("aria-pressed"), "false");
+  assert.deepEqual(await counts(), ["Missing 1", "Review 5", "Done 0"]);
+
+  // several in a row: the last one counts, and an answer that comes late brings no older text back
+  for (const text of ["Một", "Hai", "Ba"]) {
+    await s.write("a.buy", "vi");
+    await typed(s).fill(text);
+    await page.keyboard.press("Control+Enter");
+  }
+  const seen = await page.evaluate(
+    () =>
+      new Promise((done) => {
+        const seen = new Set();
+        const start = performance.now();
+        const look = () => {
+          seen.add(document.querySelector('.srow [data-tag="vi"] .cell__text').textContent);
+          if (performance.now() - start > 2500) done([...seen]);
+          else requestAnimationFrame(look);
+        };
+        look();
+      }),
+  );
+  assert.deepEqual(seen, ["Ba"]);
+  const { "a.buy": last, "d.seat": seat } = await world.texts("vi");
+  assert.deepEqual([last, seat], ["Ba", "Ghế"]);
+  assert.deepEqual(await counts(), ["Missing 1", "Review 5", "Done 0"], "the figures of the server are the same");
+  await s.close();
+});
+
+test("a text that is not stored stays in its cell, with a way to store it", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ ...TRIP, "e.gate": { en: "Gate", vi: "Cổng" } });
+  let api;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await refusing(page))) });
+  const { page } = s;
+  const counts = () => s.texts('[data-filter="missing"], [data-filter="review"]');
+  assert.equal(await asksToStay(page), false);
+  api.answer = { status: 500, message: "Something went wrong" };
+  await s.write("c.late", "vi");
+  await typed(s).fill("Trễ");
+  await page.keyboard.press("Control+Enter");
+  await typed(s).fill("Đang gõ");
+  const lost = cellOf(s, "c.late");
+  await lost.locator(".unsaved").waitFor();
+  assert.match(await lost.innerText(), /Didn’t save[^]*Trễ[^]*Something went wrong[^]*Try again/);
+  assert.deepEqual(await counts(), ["Missing 2", "Review 3"], "nothing is counted that is not stored");
+  assert.equal(await typed(s).inputValue(), "Đang gõ", "and the cell that is open is left alone");
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), "TEXTAREA");
+  assert.equal(await asksToStay(page), true);
+
+  // refused once more, then taken
+  const again = lost.getByRole("button", { name: "Try again" });
+  api.answer = { status: 422, code: "validation_error", message: "The text is too long" };
+  await again.click();
+  await until(() => lost.locator(".unsaved").count(), (n) => n === 0);
+  await lost.locator(".unsaved").getByText("The text is too long").waitFor();
+  assert.equal(await s.focused(), "Try again", "and the keyboard is at the button again");
+  api.answer = null;
+  api.sent.length = 0;
+  await again.click();
+  assert.equal(await lost.locator(".unsaved").count(), 0);
+  await until(() => world.texts("vi"), (now) => now["c.late"] === "Trễ");
+  assert.ok(api.sent.includes("c.late vi Trễ"), api.sent.join(", "));
+
+  // opened again it holds the text and what went wrong, and saving it there sends it as well
+  await until(() => asksToStay(page), (is) => !is);
+  api.answer = { status: 500, message: "Something went wrong" };
+  await s.write("a.buy", "vi");
+  await typed(s).fill("Mua vé ngay");
+  await cellOf(s, "e.gate").locator(".cell").click();
+  await cellOf(s, "a.buy").locator(".unsaved").waitFor();
+  api.answer = null;
+  await cellOf(s, "a.buy").locator(".cell").click();
+  assert.equal(await typed(s).inputValue(), "Mua vé ngay");
+  assert.match(await page.locator(".cell--open .oops").innerText(), /Something went wrong/);
+  await page.keyboard.press("Control+Enter");
+  await until(() => world.texts("vi"), (now) => now["a.buy"] === "Mua vé ngay");
+
+  // closing it with Escape lets go of it
+  api.answer = { status: 500, message: "Something went wrong" };
+  await s.write("e.gate", "vi");
+  await typed(s).fill("Cửa");
+  await cellOf(s, "a.buy").locator(".cell").click();
+  await cellOf(s, "e.gate").locator(".unsaved").waitFor();
+  await cellOf(s, "e.gate").locator(".cell").click();
+  await page.keyboard.press("Escape");
+  assert.match(await cellOf(s, "e.gate").innerText(), /Cổng/);
+  assert.equal(await cellOf(s, "e.gate").locator(".unsaved").count(), 0);
+  await s.close();
+});
+
+test("texts that found no network are sent when it is back, and wait until then", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ ...TRIP, "e.gate": { en: "Gate", vi: "Cổng" } });
+  let api;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await refusing(page))) });
+  const { page } = s;
+  api.answer = "gone";
+  for (const [key, text] of [["a.buy", "Mua"], ["b.pay", "Trả"], ["e.gate", "Cửa"]]) {
+    await s.write(key, "vi");
+    await typed(s).fill(text);
+  }
+  await s.write("a.buy", "en");
+  await typed(s).fill("Buy a ticket now");
+  await cellOf(s, "c.late").locator(".cell").click();
+  await page.keyboard.type("Còn đang viết");
+  await until(() => page.locator(".unsaved").count(), (n) => n === 4);
+  assert.equal(await page.locator(".unsaved").getByRole("button", { name: "Try again" }).count(), 4);
+  assert.match(await cellOf(s, "a.buy", "en").innerText(), /Buy a ticket now[^]*Cannot reach the server/);
+  assert.equal(await asksToStay(page), true);
+  api.answer = null;
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+  await until(() => page.locator(".unsaved").count(), (n) => n === 0);
+  const now = await until(() => world.texts("vi"), (now) => now["e.gate"] === "Cửa");
+  assert.deepEqual([now["a.buy"], now["b.pay"], now["c.late"]], ["Mua", "Trả", ""]);
+  assert.equal(await typed(s).inputValue(), "Còn đang viết");
+
+  // left with a text that does not get through: it is said, and the message leads back to it
+  api.answer = "gone";
+  await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/trash`);
+  assert.match(await s.message("Didn’t save"), /Cannot reach the server.*Open/);
+  assert.equal(await asksToStay(page), true);
+  api.answer = null;
+  await page.locator(".toast:not(.is-leaving) [data-toast-action]").last().click();
+  assert.equal(await until(() => typed(s).inputValue(), (text) => text === "Còn đang viết"), "Còn đang viết");
+  await page.keyboard.press("Control+Enter");
+  await until(() => world.texts("vi"), (now) => now["c.late"] === "Còn đang viết");
+  await until(() => asksToStay(page), (is) => !is);
+  await s.close();
+});
