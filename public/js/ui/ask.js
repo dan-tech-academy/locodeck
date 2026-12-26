@@ -12,11 +12,11 @@ export function askPage({ palette, title, body = "", actions = "", foot = "", st
   return html`<div class="ask l-${palette}" data-frame="ask">
     <section class="tile ask__say" aria-labelledby="ask-title">
       ${brand({ href: home ? "#/" : "" })}
-      <div class="ask__q" data-fill><h1 class="t-hero" id="ask-title" tabindex="-1">${title}</h1>${body}</div>
-      ${actions ? html`<div class="row ask__do" data-fill>${actions}</div>` : ""}
+      <div class="ask__q" data-part><h1 class="t-hero" id="ask-title" tabindex="-1">${title}</h1>${body}</div>
+      ${actions ? html`<div class="row ask__do" data-part>${actions}</div>` : ""}
       ${foot}
     </section>
-    <section class="ask__stage ${stageClass}" aria-hidden="true" data-fill="${stageClass}">${stage}</section>
+    <section class="ask__stage ${stageClass}" aria-hidden="true" data-part="${stageClass}">${stage}</section>
   </div>`;
 }
 
@@ -31,7 +31,7 @@ export function ask(root, parts) {
   partWith(say, "fade");
   old.className = next.className;
   say.replaceWith(nextSay);
-  for (const part of nextSay.querySelectorAll("[data-fill]")) arrive(part);
+  for (const part of nextSay.querySelectorAll("[data-part]")) arrive(part);
   answerStage(root, "");
   if (stage.className !== nextStage.className) stage.replaceWith(nextStage);
   else if (stage.innerHTML !== nextStage.innerHTML) stage.innerHTML = nextStage.innerHTML;

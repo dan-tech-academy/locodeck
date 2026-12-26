@@ -103,7 +103,7 @@ function ghost(el, { at = el.getBoundingClientRect(), up = el.parentElement, dis
     if ("checked" in inner[i]) x.checked = inner[i].checked;
   });
   copy.removeAttribute("id");
-  copy.removeAttribute("open");
+  if (el.localName === "dialog") copy.removeAttribute("open");
   Object.assign(copy.style, {
     position: "fixed",
     inset: "auto",
@@ -169,6 +169,13 @@ export function replace(el, change) {
   arrive(el);
   return answer;
 }
+/** Another text in the same place, such as a price: the old one goes over it. False when it is the same. */
+export function retell(el, text) {
+  if (!el || el.textContent === text) return false;
+  partWith(el, "fade");
+  el.textContent = text;
+  return true;
+}
 /** Takes `el` out of the document at once and shows it going. */
 export function leave(el, how, options) {
   const over = partWith(el, how, options);
@@ -211,3 +218,22 @@ export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) =
 }
 /** What moves because of `change`, without anything coming or going by itself. */
 export const settle = (all, change) => flip(all, change, { fresh: "", gone: "" });
+
+/**
+ * Opens or closes `el`, a <details>, like a blind. What `after()` lists moves along with its edge, and `around`, the tile it
+ * stands on, grows or shrinks with it.
+ */
+export function fold(el, { around, after }) {
+  const picture = el.open ? ghost(el) : null;
+  const [was, wide] = [el, around].map((x) => x.getBoundingClientRect().height);
+  settle(after, () => (el.open = !el.open));
+  const more = el.getBoundingClientRect().height - was;
+  const cut = (x, by) => `inset(0px 0px ${by}px 0px round ${getComputedStyle(x).borderRadius})`;
+  const how = { time: "move", id: "fold" };
+  if (more > 0) play(el, [{ clipPath: cut(el, more) }, { clipPath: cut(el, 0) }], how);
+  else if (picture) play(picture.copy, [{ opacity: 1, clipPath: cut(el, 0) }, { opacity: 0, clipPath: cut(el, -more) }], { ...how, stay: true }).then(picture.gone);
+  const wider = around.getBoundingClientRect().height - wide;
+  // a tile that is smaller already shows as far down as what stands on it still is
+  const longer = wider < 0 ? { boxShadow: `0 ${-wider}px 0 0 ${getComputedStyle(around).backgroundColor}`, overflow: "visible" } : {};
+  play(around, [{ clipPath: cut(around, wider), ...longer }, { clipPath: cut(around, 0), ...longer }], how);
+}

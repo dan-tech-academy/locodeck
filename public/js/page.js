@@ -3,10 +3,13 @@
 import { readPagesAhead, whenLikely } from "./ahead.js";
 import { readTexts, readerLanguage, startLanguage, t } from "./i18n.js";
 import { installPageLanguages } from "./language-list.js";
+import { installQuestions, revealBelow } from "./site-motion.js";
 import { announce, copyText, installGlobalUi } from "./ui/widgets.js";
 
 installGlobalUi();
 installPageLanguages();
+installQuestions();
+revealBelow(document);
 readPagesAhead();
 
 // A link into the app opens another document, which needs less time for what this browser has already: the code of

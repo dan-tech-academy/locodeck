@@ -5,9 +5,11 @@ import { formatter, language, rich, t } from "../i18n.js";
 import { formatMoney, priceList, teamPrice } from "../plans.js";
 import { getAuthConfig } from "../session.js";
 import { REPO_URL, card, faqSection, siteFoot, siteTop } from "../site.js";
-import { html, on } from "../ui/dom.js";
+import { below, revealBelow } from "../site-motion.js";
+import { html, on, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langLook, langShape, wave } from "../ui/look.js";
+import { enter, partWith, retell, settle } from "../ui/motion.js";
 
 // The sample app: its strings are the same whatever language the page is in.
 const KEYS = {
@@ -259,6 +261,8 @@ export async function render(ctx) {
   const sheet = $(".sheet");
   const input = sheet.querySelector("input");
   const fill = $("[data-fill]");
+  sheet.inert = true;
+  revealBelow(root, signal);
 
   // Only what changed is touched, so colors, shapes and water move from one state to the next.
   function paint(fresh = "") {
@@ -266,7 +270,7 @@ export async function render(ctx) {
     hero.className = `hero l-${langLook(lang.tag).palette}`;
     hero.querySelector(".wave").style.setProperty("--level", share(lang.tag));
     const next = $("[data-next]");
-    next.textContent = lang.name;
+    retell(next, lang.name);
     next.lang = lang.tag;
     next.setAttribute("aria-label", nextLabel(lang));
     for (const b of root.querySelectorAll("[data-lang]")) {
@@ -280,7 +284,9 @@ export async function render(ctx) {
     for (const b of root.querySelectorAll("[data-str]")) {
       const key = b.dataset.str;
       const s = shown(lang, mine, key);
-      b.textContent = s.text;
+      // the one that was just written pops by itself (.is-new)
+      if (key === fresh) b.textContent = s.text;
+      else retell(b, s.text);
       b.lang = s.lang;
       b.setAttribute("aria-label", s.label);
       b.classList.toggle("is-missing", s.missing);
@@ -304,6 +310,7 @@ export async function render(ctx) {
     const held = sheet.contains(document.activeElement);
     editing = "";
     sheet.classList.remove("is-open");
+    sheet.inert = true;
     if (held) from.focus({ preventScroll: true });
   }
   function put(key, text) {
@@ -321,6 +328,7 @@ export async function render(ctx) {
     $("[data-into]").textContent = lang.name;
     input.value = texts[lang.tag][editing] ?? "";
     input.lang = lang.tag;
+    sheet.inert = false;
     sheet.classList.add("is-open");
     input.focus({ preventScroll: true });
   }, { signal });
@@ -350,24 +358,30 @@ export async function render(ctx) {
   const press = (attr, chosen) => {
     for (const b of root.querySelectorAll(`[data-${attr}]`)) b.setAttribute("aria-pressed", String(b === chosen));
   };
+  const isPressed = (b) => b.getAttribute("aria-pressed") === "true";
   on(root, "click", "[data-way]", (e, b) => {
+    if (isPressed(b)) return;
     press("way", b);
     const stage = $("[data-stage]");
+    partWith(stage, "fade");
+    settle(() => below(stage), () => setHtml(stage, WAYS[b.dataset.way]));
     stage.classList.toggle("stage--ink", b.dataset.way === "Terminal");
-    stage.innerHTML = String(WAYS[b.dataset.way]);
   }, { signal });
 
   on(root, "click", "[data-format]", (e, b) => {
+    if (isPressed(b)) return;
     press("format", b);
-    $("[data-format-name]").textContent = b.dataset.format;
-    $("[data-format-body]").textContent = formatBody(b.dataset.format);
+    retell($("[data-format-name]"), b.dataset.format);
+    const body = $("[data-format-body]");
+    settle(() => below(body), () => retell(body, formatBody(b.dataset.format)));
   }, { signal });
 
   on(root, "click", "[data-fix]", (e, b) => {
     const fixed = b.dataset.fix === "yes";
     const tile = $("[data-catch]");
+    partWith(tile, "fade");
     tile.classList.toggle("is-ok", fixed);
-    tile.innerHTML = String(catchTile(fixed));
+    enter(setHtml(tile, catchTile(fixed)).querySelector(".chip"), "pop");
     $("[data-fix]").focus({ preventScroll: true });
   }, { signal });
 }

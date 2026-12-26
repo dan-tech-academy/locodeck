@@ -395,3 +395,186 @@ test("with less motion the forms change at once and nothing moves", { skip: SKIP
   assert.deepEqual(await page.evaluate(() => [window.shaken, document.getAnimations().length]), [[], 0]);
   assert.deepEqual(errors, []);
 });
+
+// ---------- what comes in on scroll, and what answers a press ----------
+
+// Notes what an element is shown coming in with, and every shift of the layout.
+const countEntrances = () => {
+  window.entered = [];
+  window.shifted = 0;
+  const { animate } = Element.prototype;
+  Element.prototype.animate = function (frames, options) {
+    if (frames[0]?.opacity === 0 && this.matches("section, .tile")) window.entered.push([this.className, Math.round(this.getBoundingClientRect().top - innerHeight)]);
+    return animate.call(this, frames, options);
+  };
+  new PerformanceObserver((list) => {
+    for (const shift of list.getEntries()) if (!shift.hadRecentInput) window.shifted += shift.value;
+  }).observe({ type: "layout-shift", buffered: true });
+};
+const hiddenBelow = (page) => page.evaluate(() => [...document.querySelectorAll(".is-below")].map((x) => [getComputedStyle(x).opacity, x.getBoundingClientRect().top >= innerHeight]));
+
+test("sections come in as somebody scrolls to them, once, and never what is in sight", { skip: SKIP }, async (t) => {
+  for (const path of ["/", "/pricing", "/features/mcp-server", "/compare/tolgee"]) {
+    const { page, errors } = await open(t, path, { script: countEntrances });
+    const waiting = await hiddenBelow(page);
+    assert.ok(waiting.length > 0, path);
+    for (const [opacity, isBelow] of waiting) assert.deepEqual([opacity, isBelow], ["0", true], path);
+    assert.deepEqual(await page.evaluate(() => window.entered), [], `${path}: nothing moves when it opens`);
+    // on paper all of it is there
+    await page.emulateMedia({ media: "print" });
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll(".is-below")].filter((x) => getComputedStyle(x).opacity !== "1").length), 0, path);
+    await page.emulateMedia({ media: null });
+
+    await page.mouse.move(600, 400);
+    const down = async () => {
+      for (let i = 0; i < 60; i++) {
+        await page.mouse.wheel(0, 400);
+        await page.waitForTimeout(20);
+        if (await page.evaluate(() => scrollY + innerHeight >= document.documentElement.scrollHeight - 2)) break;
+      }
+      await page.waitForTimeout(200);
+    };
+    await down();
+    const entered = await page.evaluate(() => window.entered);
+    assert.equal(entered.length, waiting.length, path);
+    assert.deepEqual(await hiddenBelow(page), [], path);
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.waitForTimeout(100);
+    await down();
+    assert.equal((await page.evaluate(() => window.entered)).length, waiting.length, `${path}: once is enough`);
+    assert.equal(await page.evaluate(() => window.shifted), 0, path);
+    assert.deepEqual(errors, []);
+  }
+  // a jump arrives at what is there, and what it passed is there for who scrolls back
+  const { page } = await open(t, "/", { script: countEntrances });
+  const [inFirstFrame, entered] = await page.evaluate(
+    () =>
+      new Promise((done) => {
+        scrollTo(0, document.documentElement.scrollHeight);
+        requestAnimationFrame(() => done([document.querySelectorAll(".is-below").length, window.entered.length]));
+      }),
+  );
+  assert.deepEqual([inFirstFrame, entered], [0, 0]);
+});
+
+test("without JavaScript a page is whole, and its questions open", { skip: SKIP }, async (t) => {
+  for (const path of ["/", "/pricing", "/features/mcp-server", "/docs", "/terms"]) {
+    const { page } = await open(t, path, { javaScriptEnabled: false });
+    const unseen = await page.evaluate(() => [...document.querySelectorAll(".site section, .site .tile, .site h1, .site h2, .site p, .foot")].filter((x) => !x.closest(".sheet, details:not([open])") && !x.checkVisibility({ opacityProperty: true, visibilityProperty: true })).map((x) => x.className || x.localName));
+    assert.deepEqual(unseen, [], path);
+  }
+  const { page } = await open(t, "/pricing", { javaScriptEnabled: false });
+  await page.locator(".faq summary").nth(1).click();
+  assert.ok(await page.locator(".faq details").nth(1).evaluate((x) => x.open));
+});
+
+test("a question opens and closes both ways, and what stands under it can be pressed meanwhile", { skip: SKIP }, async (t) => {
+  for (const path of ["/pricing", "/features/mcp-server"]) {
+    const { page, errors } = await open(t, path);
+    await page.locator(".faqs").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(700);
+    const second = page.locator(".faq details").nth(1);
+    // the key does what the pointer does
+    await second.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    const now = () => second.evaluate((x) => [x.open, x.getAnimations().map((a) => a.id).filter(Boolean), document.querySelectorAll(".ghosts details").length]);
+    assert.deepEqual(await now(), [true, ["fold"], 0], path);
+    await page.waitForTimeout(700);
+
+    // everything runs slower here, so that the press on the next one comes while it moves
+    const { open: isOpen, pressed } = await second.evaluate((x) => {
+      const next = x.nextElementSibling;
+      x.querySelector("summary").click();
+      const moving = next.getAnimations()[0];
+      moving.pause();
+      moving.currentTime = 60;
+      const at = next.querySelector("summary").getBoundingClientRect();
+      return { open: x.open, pressed: document.elementFromPoint(at.left + 40, at.top + at.height / 2).closest("details") === next };
+    });
+    assert.deepEqual([isOpen, pressed], [false, true], path);
+    assert.equal(await page.locator(".ghosts details").count(), 1, "the answer goes");
+    await second.evaluate((x) => x.nextElementSibling.getAnimations().forEach((a) => a.finish()));
+    await page.waitForFunction(() => !document.querySelector(".ghosts details"));
+    assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => a.id === "fold" || a.id === "flip").length), 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test("only the prices that change move, and the page says at once what they are", { skip: SKIP }, async (t) => {
+  const { page, errors } = await open(t, "/pricing");
+  const press = (selector) =>
+    page.evaluate((selector) => {
+      document.querySelector(selector).click();
+      return [...document.querySelectorAll("#app [data-plan]")].map((card) => ({
+        amount: card.querySelector("[data-amount]").textContent,
+        moves: card.querySelector("[data-amount]").getAnimations().length > 0,
+        faces: card.querySelectorAll("[data-faces] .shape").length,
+      }));
+    }, selector);
+  await page.waitForTimeout(600);
+  const [free, plus, pro] = await press("[data-interval=month]");
+  assert.deepEqual([free, plus, pro].map((x) => x.moves), [false, true, true]);
+  assert.match(plus.amount, /^\$\d+$/);
+  await page.waitForTimeout(700);
+  const two = await press('[data-people="1"]');
+  assert.deepEqual(two.map((x) => x.faces), [1, 2, 2]);
+  assert.notEqual(two[1].amount, plus.amount);
+  // the one that was there does not come again
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#app [data-plan="plus"] [data-faces] .shape')].map((x) => x.getAnimations().some((a) => a.animationName === "pop"))), [false, true]);
+  await page.waitForTimeout(700);
+  assert.deepEqual((await press('[data-people="-1"]')).map((x) => x.faces), [1, 1, 1]);
+  assert.equal(await page.locator(".ghosts .faces .shape").count(), 2, "who goes is seen going");
+  await page.waitForFunction(() => !document.querySelector(".ghosts .shape"));
+  assert.deepEqual(errors, []);
+});
+
+test("the parts of the front page change both ways, and are never in the way", { skip: SKIP }, async (t) => {
+  const { page, errors } = await open(t, "/");
+  const sheet = page.locator(".sheet");
+  await page.locator(".phone").evaluate((x) => x.scrollIntoView({ block: "end" }));
+  assert.equal(await sheet.evaluate((x) => x.inert), true);
+  await page.click('[data-str="remind"]');
+  assert.deepEqual(await sheet.evaluate((x) => [x.inert, x.contains(document.activeElement)]), [false, true]);
+  await page.waitForTimeout(600);
+  // while the sheet goes, what it covered takes the next press
+  const under = await page.evaluate(() => {
+    const at = document.querySelector('[data-str="map"]').getBoundingClientRect();
+    document.querySelector("[data-close]").click();
+    return document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2).dataset.str;
+  });
+  assert.equal(under, "map");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.str), "remind");
+
+  await page.locator("[data-stage]").scrollIntoViewIfNeeded();
+  await page.click('[data-way="Terminal"]');
+  assert.equal(await page.locator(".ghosts [data-stage]").count(), 1);
+  assert.match(await page.locator("#app [data-stage]").innerText(), /locodeck push/);
+  await page.waitForTimeout(1500);
+  await page.click('[data-way="Terminal"]');
+  assert.equal(await page.locator("[data-stage]").evaluate((x) => x.getAnimations({ subtree: true }).filter((a) => a.playState === "running").length), 0, "what is there does not come again");
+  await page.click('[data-format="CSV"]');
+  assert.match(await page.locator("#app [data-format-body]").innerText(), /^key,text/);
+
+  // the languages at the foot
+  await page.locator(".tongues > summary").click();
+  await page.locator(".menu").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator(".menu:not(.ghosts .menu)").count(), 0);
+  assert.equal(await page.locator(".ghosts .menu").count(), 1);
+  await page.waitForFunction(() => !document.querySelector(".ghosts .menu"));
+  assert.deepEqual(errors, []);
+});
+
+test("with less motion nothing of a public page moves", { skip: SKIP }, async (t) => {
+  for (const path of ["/", "/pricing", "/privacy", "/features/mcp-server"]) {
+    const { page, errors } = await open(t, path, { motion: false });
+    assert.equal(await page.locator(".is-below").count(), 0, path);
+    for (const selector of ["[data-lang=ja]", "[data-way=Terminal]", "[data-format=CSV]", "[data-fix]", "[data-interval=month]", '[data-people="1"]', "[data-viewer=polar]", ".faq details:nth-child(2) summary", ".tongues > summary"]) {
+      const part = page.locator(selector);
+      if (!(await part.count())) continue;
+      await part.click();
+      assert.deepEqual(await page.evaluate(() => [document.getAnimations().filter((a) => a.effect.getComputedTiming().activeDuration > 1).length, document.querySelectorAll(".ghosts > *").length]), [0, 0], `${path} ${selector}`);
+    }
+    assert.deepEqual(errors, []);
+  }
+});

@@ -318,8 +318,8 @@ const HELLO = [
 // The two halves every account page has: the form, and what it does.
 export function gatePage({ foot = "", stage, stageClass = "gate__stage" }) {
   return html`<div class="gate" data-frame="gate">
-    <section class="tile gate__form">${brand()}<div data-auth data-fill></div><div class="gate__foot">${foot}</div></section>
-    <section class="${stageClass}" aria-hidden="true" data-fill="${stageClass}">${stage}</section>
+    <section class="tile gate__form">${brand()}<div data-auth data-part></div><div class="gate__foot">${foot}</div></section>
+    <section class="${stageClass}" aria-hidden="true" data-part="${stageClass}">${stage}</section>
   </div>`;
 }
 

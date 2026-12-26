@@ -10,6 +10,7 @@ import { installPageLanguages, languageFoot, openLanguages } from "./language-li
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
+import { installQuestions } from "./site-motion.js";
 import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
 import { ask, isKept, isSince } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
@@ -255,7 +256,7 @@ const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ??
 function movesIn(root, old) {
   const frame = root.querySelector("[data-frame]");
   if (!frame || frame.dataset.frame !== old?.querySelector("[data-frame]")?.dataset.frame) return [root];
-  return [...frame.querySelectorAll("[data-fill]")].filter((x) => !x.dataset.fill || !old.querySelector(`[data-fill="${x.dataset.fill}"]`));
+  return [...frame.querySelectorAll("[data-part]")].filter((x) => !x.dataset.part || !old.querySelector(`[data-part="${x.dataset.part}"]`));
 }
 
 let entrance = Promise.resolve();
@@ -544,6 +545,7 @@ async function makeReady(link) {
 // what goes wrong with it is said when the page opens
 whenLikely('a[href*="#/"]', (link) => makeReady(link).catch(() => {}));
 readPagesAhead();
+installQuestions();
 
 // What was changed and is not stored yet would be lost with the tab.
 addEventListener("beforeunload", (e) => writing() && e.preventDefault());
