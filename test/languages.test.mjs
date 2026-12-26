@@ -1,0 +1,170 @@
+// The language that somebody reads locodeck in: chosen at the foot of the pages in front of the app or in the
+// account menu, kept in the browser and with the account, and the language of the emails they get. The parts in
+// a browser need Playwright (test/browser-dashboard.mjs).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
+import { githubPerson, serveProviders, standIn } from "./providers-stand-in.mjs";
+import { waitForEmails } from "./local-emails.mjs";
+import { BASE, RUN, call, newProject, signUp } from "./strings-api.mjs";
+
+async function ask(path, { token, language, method = "POST", body } = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(token && { authorization: `Bearer ${token}` }), ...(language && { "accept-language": language }) },
+    body: body && JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, type: res.headers.get("content-type"), body: text.startsWith("{") ? JSON.parse(text) : text };
+}
+const languageOf = async (token) => (await ask("/v1/me", { token, method: "GET" })).body.user.language;
+const newAccount = async (name, language) => {
+  const email = `language-${name}-${RUN}@example.com`;
+  const { status, body } = await ask("/v1/auth/signup", { language, body: { email, password: "password123", name } });
+  assert.equal(status, 201, JSON.stringify(body));
+  return { email, token: body.token };
+};
+
+test("an account has the language it was made in, and changes it", async () => {
+  assert.equal(await languageOf((await newAccount("vi", "fr;q=0.9, vi-VN, en;q=0.4")).token), "vi");
+  const { token } = await newAccount("fr", "fr-FR, fr;q=0.9");
+  assert.equal(await languageOf(token), null, "a language that locodeck does not speak is not taken for English");
+  const { status, body } = await ask("/v1/me", { token, method: "PATCH", body: { language: "vi" } });
+  assert.deepEqual([status, body.user.language], [200, "vi"]);
+  for (const language of ["fr", "", null, 5, "constructor", undefined]) {
+    const { status, body } = await ask("/v1/me", { token, method: "PATCH", body: { language } });
+    assert.deepEqual([status, body.error.code, body.error.details.field], [400, "validation", "language"], String(language));
+  }
+  assert.equal(await languageOf(token), "vi");
+  // a key of a project is nobody, and reads no language
+  const owner = await signUp("language-owner");
+  const key = await (await newProject(owner, "language-key")).key("read");
+  assert.equal((await ask("/v1/me", { token: key, method: "PATCH", body: { language: "vi" } })).status, 401);
+  assert.equal((await ask("/v1/me", { method: "PATCH", body: { language: "vi" } })).status, 401);
+});
+
+test("somebody who comes in with a code or with GitHub has their language too", async (t) => {
+  const email = `language-code-${RUN}@example.com`;
+  const { body } = await ask("/v1/auth/code", { language: "vi", body: { email, signup: true, name: "Code" } });
+  const [{ subject, text, html }] = await waitForEmails(email, 1);
+  const code = /^(\d{6}) là mã locodeck của bạn$/.exec(subject)?.[1];
+  assert.ok(code, subject);
+  assert.ok(text.startsWith(`Mã để vào locodeck:\n\n${code}\n`), text);
+  assert.ok(html.includes('<html lang="vi" dir="ltr">') && html.includes("<h1") && html.includes("Mã của bạn"), html);
+  const opened = await ask("/v1/auth/code/verify", { language: "vi", body: { request: body.request, code } });
+  assert.equal(await languageOf(opened.body.token), "vi");
+
+  if (SKIP) return;
+  const stop = await serveProviders();
+  t.after(stop);
+  standIn.next = { github: githubPerson(`language-${RUN}`, `language-github-${RUN}@example.com`) };
+  const s = await open({ token: "" }, "", "#/login", { language: "vi" });
+  await s.page.locator('[data-door="github"]').click();
+  await s.page.waitForFunction(() => localStorage.getItem("locodeck_token"));
+  assert.equal(await languageOf(await s.page.evaluate(() => localStorage.getItem("locodeck_token"))), "vi");
+  await s.close();
+});
+
+test("a link for a new password comes in the language that asks for it, else in that of the account", async () => {
+  const { email } = await newAccount("reset", "vi");
+  await ask("/v1/auth/password/forgot", { language: "en-US", body: { email } });
+  assert.equal((await waitForEmails(email, 1))[0].subject, "Choose a new locodeck password");
+  const other = await newAccount("reset-2", "vi");
+  await ask("/v1/auth/password/forgot", { language: "fr", body: { email: other.email } });
+  const [mail] = await waitForEmails(other.email, 1);
+  assert.equal(mail.subject, "Đặt mật khẩu locodeck mới");
+  assert.ok(mail.html.includes(">Đặt mật khẩu</a>"), mail.html);
+});
+
+test("the page that turns emails off speaks the language of the browser", async () => {
+  const page = await ask("/v1/notifications/unsubscribe?t=none", { method: "GET", language: "vi" });
+  assert.equal(page.type, "text/html; charset=utf-8");
+  assert.match(page.body, /^<!doctype html>\n<html lang="vi" dir="ltr">/);
+  assert.ok(page.body.includes("<title>Tắt email về bình luận - locodeck</title>") && page.body.includes("<button>Tắt email</button>"), page.body);
+  const pressed = await ask("/v1/notifications/unsubscribe?t=none", { language: "vi" });
+  assert.deepEqual([pressed.status, pressed.body.includes("<h1>Liên kết này không dùng được</h1>")], [404, true]);
+  assert.ok((await ask("/v1/notifications/unsubscribe?t=none", { method: "GET" })).body.includes("<button>Turn them off</button>"));
+});
+
+// ---------- in a browser ----------
+
+const kept = (page) => page.evaluate(() => [document.documentElement.lang, localStorage.getItem("locodeck_language")]);
+const pick = async (page, name) => {
+  await page.locator("[data-languages]").click();
+  await page.getByRole("menuitem", { name }).or(page.getByRole("menuitemradio", { name })).click();
+};
+
+test("the foot of the log-in page has the languages, and the choice stays", { skip: SKIP }, async () => {
+  const s = await open({ token: "" }, "", "#/login", { language: "fr" });
+  const { page } = s;
+  await page.locator(".auth").waitFor();
+  assert.deepEqual(await kept(page), ["en", null], "a browser that asks for none that there is gets English");
+  await pick(page, /Tiếng Việt/);
+  await page.locator('html[lang="vi"]').waitFor({ state: "attached" });
+  assert.deepEqual(await kept(page), ["vi", "vi"]);
+  assert.equal(await page.locator("[data-languages]").innerText(), "Tiếng Việt");
+  assert.equal(await page.locator("[data-languages]").getAttribute("aria-label"), "Ngôn ngữ: Tiếng Việt");
+  await page.reload();
+  await page.locator('html[lang="vi"] .auth').waitFor();
+  await s.close();
+});
+
+test("a choice before signing in goes to the account, and the account brings it to another browser", { skip: SKIP }, async () => {
+  const { owner, slug } = await newWorld(null, { name: "language" });
+  assert.equal(await languageOf(owner.token), null);
+  // chosen in this browser while nobody was signed in
+  const here = await open(owner, slug, "", { language: "en", before: (page) => page.addInitScript(() => {
+    if (sessionStorage.getItem("began")) return;
+    sessionStorage.setItem("began", "1");
+    localStorage.setItem("locodeck_language", "vi");
+    localStorage.setItem("locodeck_language_untold", "1");
+  }) });
+  await here.page.locator('html[lang="vi"] .rail').waitFor();
+  assert.equal(await until(() => languageOf(owner.token), (language) => language === "vi"), "vi");
+  assert.ok(await until(() => here.page.evaluate(() => localStorage.getItem("locodeck_language_untold")), (untold) => untold === null) === null);
+
+  // an English browser takes the language of the account
+  const there = await open(owner, slug, "", { language: "en" });
+  await there.page.locator('html[lang="vi"] .rail').waitFor();
+  await until(() => kept(there.page), ([, language]) => language === "vi");
+  assert.deepEqual(await kept(there.page), ["vi", "vi"]);
+  assert.equal(await there.page.locator(".rail").getByText("Cài đặt", { exact: true }).count(), 1);
+
+  // and changes it in the account menu, on the page as it is
+  await there.page.getByRole("button", { name: /^Tài khoản / }).click();
+  await there.page.getByRole("menuitem", { name: /^Ngôn ngữ/ }).click();
+  await there.page.getByRole("menuitem", { name: /English/ }).or(there.page.getByRole("menuitemradio", { name: /English/ })).click();
+  await there.page.locator('html[lang="en"] .rail').waitFor();
+  assert.equal(await there.page.locator(".rail").getByText("Settings", { exact: true }).count(), 1);
+  assert.equal(await until(() => languageOf(owner.token), (language) => language === "en"), "en");
+  await here.close();
+  await there.close();
+});
+
+test("a text that is being written is kept when the language changes", { skip: SKIP }, async () => {
+  const { owner, slug, texts } = await newWorld({ hi: { en: "Hello" } }, { name: "language-text" });
+  const s = await open(owner, slug, "/translations?langs=vi", { language: "en" });
+  const box = await s.write("hi", "vi");
+  await box.locator("textarea").fill("Xin chào");
+  await s.page.getByRole("button", { name: /^Account / }).click();
+  await s.page.getByRole("menuitem", { name: /^Language/ }).click();
+  await s.page.getByRole("menuitem", { name: /Tiếng Việt/ }).or(s.page.getByRole("menuitemradio", { name: /Tiếng Việt/ })).click();
+  await s.page.locator('html[lang="vi"] .rail').waitFor();
+  assert.equal((await until(() => texts("vi"), ({ hi }) => hi === "Xin chào")).hi, "Xin chào");
+  await s.close();
+});
+
+test("without its texts the app says so, and nothing else breaks", { skip: SKIP }, async () => {
+  const s = await open({ token: "" }, "", "#/login", { language: "vi", before: (page) => page.route("**/locales/**", (route) => route.abort()), mayFail: true });
+  await s.page.getByText("locodeck did not load.").waitFor();
+  await s.page.unrouteAll();
+  await s.page.getByRole("link", { name: "Load it again" }).click();
+  await s.page.locator('html[lang="vi"] .auth').waitFor();
+  await s.close();
+
+  // a language that cannot be read is English
+  const t = await open({ token: "" }, "", "#/login", { language: "vi", before: (page) => page.route("**/locales/**/vi.json", (route) => route.abort()), mayFail: true });
+  await t.page.locator(".auth").waitFor();
+  assert.equal(await t.page.getByRole("button", { name: "Log in" }).count() > 0, true);
+  await t.close();
+});
