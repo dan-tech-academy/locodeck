@@ -1193,7 +1193,7 @@ export async function render(ctx) {
         await onSave(values, was);
       } catch (err) {
         if (form.isConnected) showFormError(form, oops, err);
-        else toastError(err, t("editor.saveFailed"));
+        else toastError(err, t("oops.save"));
       } finally {
         setBusy(submit, false);
       }

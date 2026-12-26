@@ -56,10 +56,10 @@ export async function render(ctx) {
   const paintBases = () =>
     setHtml(
       $("[data-bases]"),
-      html`${bases.map((t) => html`<button type="button" class="btn" data-base="${t}" aria-pressed="${String(t === base)}">${nativeName(t)}</button>`)}<button type="button" class="btn btn--icon" data-more="base" aria-haspopup="menu" aria-expanded="false" aria-label="${t("newProject.otherBase")}">${icon("plus")}</button>`,
+      html`${bases.map((t) => html`<button type="button" class="btn" data-base="${t}" aria-pressed="${String(t === base)}" lang="${t}">${nativeName(t)}</button>`)}<button type="button" class="btn btn--icon" data-more="base" aria-haspopup="menu" aria-expanded="false" aria-label="${t("newProject.otherBase")}">${icon("plus")}</button>`,
     );
   const langButton = (t) =>
-    html`<button type="button" class="lang ${langClass(t)}" data-lang="${t}" aria-pressed="${String(picked.includes(t))}">${langShape(t, { own: false })}<span>${nativeName(t)}</span></button>`;
+    html`<button type="button" class="lang ${langClass(t)}" data-lang="${t}" aria-pressed="${String(picked.includes(t))}">${langShape(t, { own: false })}<span lang="${t}">${nativeName(t)}</span></button>`;
   const paintLangs = () =>
     setHtml(
       $("[data-langs]"),

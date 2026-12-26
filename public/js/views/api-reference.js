@@ -1,6 +1,7 @@
 // API calls: every call of this instance, read from its own OpenAPI document. The address of a call is
 // its form: what can change in it is a field, filled from a project of the person looking. A GET is
 // sent from here; any other call is copied as curl. What a call does in full is one press away.
+// The document is English, and what comes from it says so (lang) on a page in another language.
 import { api, authFetch } from "../api.js";
 import { listOf, rich, t } from "../i18n.js";
 import { getProject, lastProject, listProjects } from "../session.js";
@@ -84,7 +85,7 @@ function fields(title, rows, deref) {
   if (!rows.length) return "";
   return html`<section class="stack"><h3 class="t-title">${title}</h3><ul class="flds">${rows.map((r) => {
     const said = sayField(r.text, limitsOf(r.schema, deref));
-    return html`<li style="--depth: ${r.depth || 0}"><p class="flds__head"><code>${r.name}</code><span class="t-label">${r.required ? t("apiPage.required", { type: typeLabel(r.schema, deref) }) : typeLabel(r.schema, deref)}</span></p>${said ? markdown(said) : ""}</li>`;
+    return html`<li style="--depth: ${r.depth || 0}"><p class="flds__head"><code>${r.name}</code><span class="t-label">${r.required ? t("apiPage.required", { type: typeLabel(r.schema, deref) }) : typeLabel(r.schema, deref)}</span></p>${said ? html`<div lang="en">${markdown(said)}</div>` : ""}</li>`;
   })}</ul></section>`;
 }
 
@@ -93,12 +94,12 @@ function fields(title, rows, deref) {
 const pill = (entry) => (entry.prose ? html`<span class="verb l-peri">${icon("book-open")}</span>` : html`<span class="verb l-${COLOR[entry.method] || "peri"}">${entry.method.toUpperCase()}</span>`);
 const place = (entry) => (entry.prose ? "" : html`<code>${entry.event ? t("apiPage.yourUrl") : entry.path}</code>`);
 
-const shutEntry = (entry) => html`<a class="call" href="#/api/${entry.id}" data-open aria-expanded="false">${pill(entry)}<b>${entry.name}</b>${place(entry)}</a>`;
+const shutEntry = (entry) => html`<a class="call" href="#/api/${entry.id}" data-open aria-expanded="false">${pill(entry)}<b lang="en">${entry.name}</b>${place(entry)}</a>`;
 
 const entryHead = (entry) =>
-  html`<div class="call__head">${pill(entry)}<h2 class="t-head" id="call-title">${entry.name}</h2>${entry.old ? chip(t("apiPage.deprecated"), "warn", { icon: "alert-triangle" }) : ""}<button type="button" class="btn btn--text btn--icon" data-shut aria-label="${t("do.close")}">${icon("x")}</button></div>`;
+  html`<div class="call__head">${pill(entry)}<h2 class="t-head" id="call-title" lang="en">${entry.name}</h2>${entry.old ? chip(t("apiPage.deprecated"), "warn", { icon: "alert-triangle" }) : ""}<button type="button" class="btn btn--text btn--icon" data-shut aria-label="${t("do.close")}">${icon("x")}</button></div>`;
 
-const proseEntry = (entry) => html`<section class="tile call--open l-peri in" aria-labelledby="call-title">${entryHead(entry)}<div class="md">${markdown(entry.text)}</div></section>`;
+const proseEntry = (entry) => html`<section class="tile call--open l-peri in" aria-labelledby="call-title">${entryHead(entry)}<div class="md" lang="en">${markdown(entry.text)}</div></section>`;
 
 function tokenChips(call) {
   if (call.event) return "";
@@ -190,8 +191,8 @@ export async function render(ctx) {
         <a class="btn btn--block btn--lg" href="/v1/openapi.json" target="_blank" rel="noopener">${icon("download")}<span>OpenAPI</span></a>
       </header>
       <div class="calls">
-        <div class="calls__tags" role="group" aria-label="${t("apiPage.groups")}">${groups.map(([name, list]) => html`<button type="button" class="btn" data-group="${name}">${groupName(name)}<span class="count num">${list.length}</span></button>`)}</div>
-        <div><p class="sr-only" role="status" data-found></p><p class="calls__about" data-group-about hidden></p><ul class="calls__list" data-list></ul></div>
+        <div class="calls__tags" role="group" aria-label="${t("apiPage.groups")}">${groups.map(([name, list]) => html`<button type="button" class="btn" data-group="${name}"${name === BASICS ? "" : raw(' lang="en"')}>${groupName(name)}<span class="count num">${list.length}</span></button>`)}</div>
+        <div><p class="sr-only" role="status" data-found></p><p class="calls__about" lang="en" data-group-about hidden></p><ul class="calls__list" data-list></ul></div>
       </div>`,
   );
   const at = (sel) => root.querySelector(sel);
@@ -221,7 +222,7 @@ export async function render(ctx) {
   };
   const paintOptions = () => {
     const rest = s.open.params.filter((p) => p.in === "query" && !s.form.shown.has(p.name));
-    setHtml(at("[data-options]"), html`${rest.map((p) => html`<button type="button" class="btn btn--block" data-add="${p.name}">${icon("plus")}<span>${p.name}</span></button>`)}${tokenChips(s.open)}`);
+    setHtml(at("[data-options]"), html`${rest.map((p) => html`<button type="button" class="btn btn--block" data-add="${p.name}">${icon("plus")}<span lang="en">${p.name}</span></button>`)}${tokenChips(s.open)}`);
   };
   const paintAbout = () => {
     const box = at("[data-about]");
@@ -232,8 +233,8 @@ export async function render(ctx) {
     const said = sayField(p.text, limitsOf(p.schema, deref).filter((t) => !t.startsWith("One of")));
     setHtml(
       box,
-      html`<p class="call__about"><b>${p.name}</b><span>${raw(inline(said))}</span>${p.required || p.in !== "query" ? "" : html`<button type="button" class="btn btn--sm btn--text" data-remove="${p.name}">${t("do.remove")}</button>`}</p>
-        ${p.choices.length ? html`<div class="group group--lang" role="group" aria-label="${p.name}">${p.choices.map((v) => html`<button type="button" class="btn" aria-pressed="${String(s.form.values[p.name] === v)}" data-choice="${v}">${v}</button>`)}</div>` : ""}`,
+      html`<p class="call__about"><b lang="en">${p.name}</b><span lang="en">${raw(inline(said))}</span>${p.required || p.in !== "query" ? "" : html`<button type="button" class="btn btn--sm btn--text" data-remove="${p.name}">${t("do.remove")}</button>`}</p>
+        ${p.choices.length ? html`<div class="group group--lang" role="group" lang="en" aria-label="${p.name}">${p.choices.map((v) => html`<button type="button" class="btn" aria-pressed="${String(s.form.values[p.name] === v)}" data-choice="${v}">${v}</button>`)}</div>` : ""}`,
     );
   };
   const paintAnswer = () => {
@@ -259,7 +260,7 @@ export async function render(ctx) {
     const schema = answer?.content[0]?.media.schema;
     setHtml(
       box,
-      html`<div class="md">${markdown(proseOf(call))}<p>${rich(call.event ? "apiPage.event" : "apiPage.operation", { id: call.id, b: (words) => html`<code class="inline">${words}</code>` })}</p></div>
+      html`<div class="md"><div class="md" lang="en">${markdown(proseOf(call))}</div><p>${rich(call.event ? "apiPage.event" : "apiPage.operation", { id: call.id, b: (words) => html`<code class="inline">${words}</code>` })}</p></div>
         ${fields(t("apiPage.address"), call.params.filter((p) => p.in === "path" || p.in === "query"), deref)}
         ${fields(t("apiPage.headers"), call.params.filter((p) => p.in === "header"), deref)}
         ${call.body?.schema ? fields(t("apiPage.body"), fieldsOf(call.body.schema, deref), deref) : ""}
