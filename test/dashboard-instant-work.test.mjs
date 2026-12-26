@@ -133,6 +133,7 @@ test("a plan opens with what it was and moves to what it is, but not on the way 
 
 const BROKEN = { status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "Something went wrong" } }) };
 const FEW = 60;
+// What leaves is still drawn for a moment, over the page and in .ghosts, which is no part of it.
 
 // From a press or a key until the first frame in which `isDone` holds, measured in the page.
 const took = async (page, act, isDone, arg) => {
@@ -162,8 +163,8 @@ test("a word of the glossary is added, changed and deleted before the server has
   const stored = async () => (await world.project.ok("GET", "/glossary")).data;
   const s = await open(world.owner, world.slug, "/glossary", { motion: true, before: slowly });
   const { page } = s;
-  const words = () => page.locator(".word .word__term").allInnerTexts();
-  const has = (term) => [...document.querySelectorAll(".word .word__term")].some((x) => x.textContent === term);
+  const words = () => page.locator(".word__term:not(.ghosts *)").allInnerTexts();
+  const has = (term) => [...document.querySelectorAll(".word__term:not(.ghosts *)")].some((x) => x.textContent === term);
   await page.locator(".word").first().waitFor();
 
   await page.locator("[data-new]").click();
@@ -191,7 +192,7 @@ test("a word of the glossary is added, changed and deleted before the server has
   await page.getByRole("button", { name: "More for platform" }).click();
   await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.waitForTimeout(400);
-  const gone = await took(page, () => page.getByRole("menuitem", { name: "Sure?" }).click(), () => ![...document.querySelectorAll(".word .word__term")].some((x) => x.textContent === "platform"));
+  const gone = await took(page, () => page.getByRole("menuitem", { name: "Sure?" }).click(), () => ![...document.querySelectorAll(".word__term:not(.ghosts *)")].some((x) => x.textContent === "platform"));
   assert.ok(gone < FEW, `${gone}`);
   assert.equal(await s.focused(), "Edit seat", "the keyboard is at the next one");
   assert.deepEqual((await until(stored, (list) => list.length === 2)).map((e) => [e.term, e.keep, e.translations]), [["seat", false, { vi: "ghế" }], ["ticket", true, {}]]);
@@ -248,9 +249,9 @@ test("a word that was not stored is in its form again with all that was typed, a
     await page.getByRole("menuitem", { name: "Delete" }).click();
     await page.waitForTimeout(400);
     await page.getByRole("menuitem", { name: "Sure?" }).click();
-    await page.waitForFunction(() => document.querySelectorAll(".word").length === 1);
+    await page.waitForFunction(() => document.querySelectorAll(".word:not(.ghosts *)").length === 1);
     await s.message("Still there: seat");
-    assert.deepEqual(await page.locator(".word .word__term").allInnerTexts(), ["platform", "seat"]);
+    assert.deepEqual(await page.locator(".word__term:not(.ghosts *)").allInnerTexts(), ["platform", "seat"]);
     await s.close();
   }
 });
@@ -284,14 +285,14 @@ test("entries of the memory leave at once, are not there when it opens again, an
   const { page } = s;
   let how = null;
   await writes(page, "/memory", (route) => setTimeout(() => (how ? how(route) : route.continue()), LAG));
-  const lines = () => page.locator(".memo:not([inert])").count();
+  const lines = () => page.locator(".memo:not(.ghosts *)").count();
   await page.locator(".memo [data-pick]").nth(3).waitFor();
-  const before = await page.locator(".memo:not([inert])").allInnerTexts();
+  const before = await page.locator(".memo:not(.ghosts *)").allInnerTexts();
   const choose = async () => {
-    for (const i of [1, 2]) await page.locator(".memo:not([inert]) [data-pick]").nth(i).click();
+    for (const i of [1, 2]) await page.locator(".memo:not(.ghosts *) [data-pick]").nth(i).click();
   };
   const press = () => page.locator('[data-do="drop"]').click();
-  const fewer = () => document.querySelectorAll(".memo:not([inert])").length === 2;
+  const fewer = () => document.querySelectorAll(".memo:not(.ghosts *)").length === 2;
 
   for (const fail of [(route) => route.fulfill(BROKEN), (route) => route.abort()]) {
     how = fail;
@@ -300,7 +301,7 @@ test("entries of the memory leave at once, are not there when it opens again, an
     assert.ok(ms < FEW, `${ms}`);
     await page.locator('.toast--error [role="alert"], .toast--error').first().waitFor();
     await until(lines, (n) => n === 4);
-    assert.deepEqual(await page.locator(".memo:not([inert])").allInnerTexts(), before, "each where it was");
+    assert.deepEqual(await page.locator(".memo:not(.ghosts *)").allInnerTexts(), before, "each where it was");
     assert.equal((await stored()).length, 4);
     await page.locator(".toast [data-toast-close]").first().click();
   }
@@ -329,12 +330,12 @@ test("an ignored finding is brought back at once, and is ignored again when that
   let isDown = true;
   await writes(page, "/qa/ignored", (route) => setTimeout(() => (isDown ? route.fulfill(BROKEN) : route.continue()), LAG));
   await page.getByRole("button", { name: `${all.length} ignored` }).click();
-  await page.locator(".kept").nth(all.length - 1).waitFor();
-  const one = () => page.locator('.kept:not([inert]) [data-do="back"]').first().click();
-  const fewer = (n) => document.querySelectorAll(".kept:not([inert])").length === n;
+  await page.locator(".kept:not(.ghosts *)").nth(all.length - 1).waitFor();
+  const one = () => page.locator('.kept:not(.ghosts *) [data-do="back"]').first().click();
+  const fewer = (n) => document.querySelectorAll(".kept:not(.ghosts *)").length === n;
   assert.ok((await took(page, one, fewer, all.length - 1)) < FEW);
   await s.message("Still ignored");
-  await page.waitForFunction((n) => document.querySelectorAll(".kept:not([inert])").length === n, all.length);
+  await page.waitForFunction((n) => document.querySelectorAll(".kept:not(.ghosts *)").length === n, all.length);
   isDown = false;
   assert.ok((await took(page, one, fewer, all.length - 1)) < FEW);
   const found = await until(async () => (await world.project.ok("GET", "/qa?language=vi")).data.flatMap((it) => it.issues).filter((it) => !it.ignored && it.code !== "empty_target"), (list) => list.length === 1);
@@ -407,8 +408,8 @@ test("a site is on the list and off it at once, and both are taken back when the
   const { page } = s;
   let isDown = false;
   await writes(page, "/sites", (route) => setTimeout(() => (isDown ? route.abort() : route.continue()), LAG));
-  const shown = () => page.locator("[data-site]:not([inert]) b").allInnerTexts();
-  const has = ([site, is]) => Boolean(document.querySelector(`[data-site="${site}"]:not([inert])`)) === is;
+  const shown = () => page.locator("[data-site]:not(.ghosts *) b").allInnerTexts();
+  const has = ([site, is]) => Boolean(document.querySelector(`[data-site="${site}"]:not(.ghosts *)`)) === is;
   await page.locator("[data-site]").waitFor();
 
   await page.locator("[data-site-new]").click();
@@ -432,5 +433,173 @@ test("a site is on the list and off it at once, and both are taken back when the
   isDown = false;
   await page.keyboard.press("Enter");
   assert.deepEqual(await until(stored, (list) => list.length === 2), ["https://other.example", "https://shop.example"]);
+  await s.close();
+});
+
+// ---------- motion ----------
+
+// Writes down what is animated from now on, as [what it is in, its frames], without changing any of it.
+const watchMotion = (page) =>
+  page.evaluate(() => {
+    if (window.moved) return void (window.moved.length = 0);
+    window.moved = [];
+    const real = Element.prototype.animate;
+    Element.prototype.animate = function (frames, how) {
+      const first = frames[0];
+      const what = "opacity" in first && first.opacity === 0 ? "comes" : frames.at(-1).opacity === 0 ? "goes" : /translate/.test(first.transform ?? "") ? "moves" : "other";
+      window.moved.push([what, this.dataset.site ?? this.querySelector?.(".word__term")?.textContent ?? this.dataset.do ?? this.className]);
+      return real.call(this, frames, how);
+    };
+  });
+const motions = (page) => page.evaluate(() => window.moved.map((m) => m.join(" ")).sort());
+
+test("one line comes or goes and the others make room, and nothing comes in again when the page is brought up to date", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("PATCH", "/glossary", { set: ["platform", "seat", "ticket"].map((term) => ({ term })) });
+  await world.project.ok("POST", "/deliveries", {});
+  for (const origin of ["https://a.example", "https://b.example", "https://c.example"]) await world.project.ok("POST", "/sites", { origin });
+  const s = await open(world.owner, world.slug, "/glossary", { motion: true, before: slowly });
+  const { page } = s;
+  const isAbout = (names) => (list) => list.filter((m) => names.some((name) => m.endsWith(` ${name}`)));
+  await page.locator(".word").nth(2).waitFor();
+  await page.waitForTimeout(900);
+  await page.getByRole("button", { name: "More for platform" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.waitForTimeout(400);
+  await watchMotion(page);
+  await page.getByRole("menuitem", { name: "Sure?" }).click();
+  await until(async () => (await world.project.ok("GET", "/glossary")).data, (list) => list.length === 2);
+  await page.waitForTimeout(300);
+  assert.deepEqual(isAbout(["platform", "seat", "ticket"])(await motions(page)), ["goes platform", "moves seat", "moves ticket"], "and once only, also when the answer is there");
+
+  // a word of somebody else: read behind the page when it opens again
+  await page.evaluate(() => (location.hash = "#/memory"));
+  await page.locator(".view:not([inert]) .bar").waitFor();
+  await page.waitForTimeout(600);
+  await world.project.ok("PATCH", "/glossary", { set: [{ term: "rail" }] });
+  await page.evaluate((slug) => (location.hash = `#/p/${slug}/glossary`), world.slug);
+  await page.locator(".view:not([inert]) .word").first().waitFor();
+  await watchMotion(page);
+  await page.locator(".word", { hasText: "rail" }).waitFor();
+  assert.deepEqual(isAbout(["rail", "seat", "ticket"])(await motions(page)), ["comes rail", "moves seat", "moves ticket"]);
+
+  await page.evaluate((slug) => (location.hash = `#/p/${slug}/delivery`), world.slug);
+  await page.locator("[data-site]").nth(2).waitFor();
+  await page.waitForTimeout(900);
+  await watchMotion(page);
+  await page.getByRole("button", { name: "Remove b.example" }).click();
+  await s.message("b.example is off the list");
+  const [first, ...others] = (await motions(page)).filter((m) => m.includes("https://"));
+  // at the end of the page it is the one above that moves
+  assert.equal(first, "goes https://b.example");
+  assert.match(others.join(), /^moves https:\/\/[ac]\.example$/);
+  await s.close();
+
+  // whoever wants none gets none, and the same page
+  const still = await open(world.owner, world.slug, "/delivery");
+  await still.page.locator("[data-site]").nth(1).waitFor();
+  await watchMotion(still.page);
+  await still.page.getByRole("button", { name: "Remove c.example" }).click();
+  await still.page.waitForFunction(() => document.querySelectorAll("[data-site]:not(.ghosts *)").length === 1);
+  assert.deepEqual(await motions(still.page), []);
+  await still.close();
+});
+
+test("the preview of a file keeps what it shows until the next is there, which is read once, from under the pointer", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/io", { motion: true, before: slowly });
+  const { page } = s;
+  const asked = [];
+  page.on("request", (r) => r.url().endsWith("/export") && asked.push(r.postDataJSON()));
+  const body = page.locator("[data-body]");
+  await page.waitForFunction(() => document.querySelector("[data-body]")?.textContent.trim());
+  // each frame of what it shows
+  await page.evaluate(() => {
+    window.seen = [];
+    const look = () => {
+      const text = document.querySelector("[data-body]")?.textContent ?? "";
+      if (window.seen.at(-1) !== text) window.seen.push(text);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  asked.length = 0;
+  const other = page.locator('[data-out-langs] [data-tag][aria-pressed="false"]').last();
+  const tag = await other.getAttribute("data-tag");
+  await other.hover();
+  await until(() => asked.length, (n) => n === 1);
+  await other.click();
+  await page.waitForFunction(() => window.seen.length === 2);
+  assert.equal(asked.length, 1, "the press waits for what the pointer asked for");
+  assert.equal(asked[0].language, tag);
+  await page.locator('.chip[data-format="flat-json"], .chip[data-format]').nth(1).click();
+  await page.waitForFunction(() => window.seen.length === 3);
+  assert.ok(await page.evaluate(() => window.seen.every((text) => text.trim())), "it was never empty in between");
+  assert.equal(asked.length, 2);
+  // what was read already is there at once
+  const back = page.locator('.chip[data-format="json"]');
+  const ms = await took(page, () => back.click(), (was) => document.querySelector("[data-body]").textContent === was, await page.evaluate(() => window.seen[1]));
+  assert.ok(ms < FEW, `${ms}`);
+  assert.equal(asked.length, 2);
+  assert.equal(await body.getAttribute("aria-busy"), null);
+  await s.close();
+});
+
+test("a file that is dropped goes from there into its place", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/io", { motion: true, before: slowly });
+  const { page } = s;
+  await page.locator(".drop .btn[data-choose]").waitFor();
+  await page.waitForTimeout(900);
+  const from = await page.evaluate(() => {
+    const real = Element.prototype.animate;
+    let frames = null;
+    Element.prototype.animate = function (f, how) {
+      if (this.closest(".drop__pad")) frames = f;
+      return real.call(this, f, how);
+    };
+    const tile = document.querySelector(".drop");
+    const at = tile.getBoundingClientRect();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['{"a.buy":"Mua vé"}'], "vi.json", { type: "application/json" }));
+    const drop = { clientX: at.left + 20, clientY: at.bottom - 20 };
+    tile.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer, ...drop }));
+    const shape = document.querySelector(".drop__pad .shape");
+    for (const a of shape.getAnimations()) a.finish();
+    const place = shape.getBoundingClientRect();
+    const [x, y] = /translate\((.+)px, (.+)px\)/.exec(frames[0].transform).slice(1).map(Number);
+    return { x: Math.round(place.left + place.width / 2 + x - drop.clientX), y: Math.round(place.top + place.height / 2 + y - drop.clientY), name: tile.querySelector("h2").textContent };
+  });
+  assert.equal(from.name, "vi.json");
+  assert.ok(Math.abs(from.x) <= 2 && Math.abs(from.y) <= 2, JSON.stringify(from));
+  await page.locator('.drop [type="submit"]:not([disabled])').waitFor();
+  await s.close();
+});
+
+test("the ways to connect, and the months and years of a plan, change with the press", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "#/developers", { motion: true, before: async (page) => (await sells(page, PLAN), await slowly(page)) });
+  const { page } = s;
+  await page.route("**/v1/billing/plans", (route) => route.fulfill({ json: { ...PLANS, plans: PLANS.plans.map((p) => (p.id === "plus" ? { ...p, yearly: { price: { amount: 9000, currency: "usd", interval: "year" }, seat_price: { amount: 9000, currency: "usd", interval: "year" } } } : p)) } }));
+  await page.locator('[data-go="cli"]').waitFor();
+  const asked = [];
+  page.on("request", (r) => r.url().includes("/v1/") && asked.push(r.url()));
+  assert.ok((await took(page, () => page.locator('[data-go="cli"]').click(), () => Boolean(document.querySelector(".lines li")))) < FEW);
+  await page.waitForTimeout(900);
+  const other = page.locator('[data-os][aria-pressed="false"]').first();
+  const os = await other.getAttribute("data-os");
+  assert.ok((await took(page, () => other.click(), (os) => document.querySelector(`[data-os="${os}"]`).getAttribute("aria-pressed") === "true", os)) < FEW);
+  const running = await page.evaluate(() => document.querySelector(".lines").getAnimations({ subtree: true }).filter((a) => a.playState === "running").length);
+  assert.equal(running, 0, "the lines that stay do not come in once more");
+  assert.deepEqual(asked, []);
+
+  await page.evaluate(() => (location.hash = "#/billing"));
+  const year = page.locator('[data-interval][aria-pressed="false"]').first();
+  await year.waitFor();
+  await page.waitForTimeout(600);
+  const which = await year.getAttribute("data-interval");
+  asked.length = 0;
+  assert.ok((await took(page, () => year.click(), (which) => document.querySelector(`[data-interval="${which}"]`).getAttribute("aria-pressed") === "true", which)) < FEW);
+  assert.deepEqual(asked, []);
   await s.close();
 });

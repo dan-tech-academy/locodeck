@@ -12,6 +12,7 @@ import { ownedProjects } from "../team.js";
 import { debounce, downloadText, el, esc, fmtNumber, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, tagLabel, wave } from "../ui/look.js";
+import { flip, leave, settle } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, emptyState, errorBox, errorState, isAsking, pageBar, setBusy, share, showErrorBox, sure, unask } from "../ui/widgets.js";
@@ -135,7 +136,9 @@ export async function render(ctx) {
     paintTopBox($('[data-action="pick-shown"]'), choice, here().length);
     bar.paint({ size: choice.size, everything: choice.everything, total: cursor && choice.state === "all" ? total - leaving.size : 0 });
   };
-  const paint = () => {
+  // What is deleted, brought back or read in comes and goes line by line.
+  const paint = () => flip(() => list.children, place);
+  const place = () => {
     const now = here();
     const all = known - leaving.size;
     const keep = new Set(now.map((it) => it.id));
@@ -184,7 +187,7 @@ export async function render(ctx) {
       if (how === "new" && isKept(start)) {
         const { data, total: n, next_cursor: rest } = await read(start, { signal: request.signal });
         [total, path, shown] = [n, reads, true];
-        take(data, rest);
+        take(data, rest, how);
       }
       do {
         const at = reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next);
@@ -215,16 +218,18 @@ export async function render(ctx) {
     path = reads;
     // everything was chosen in the list before this one
     if (how === "new" && choice.everything) choice.clear();
-    take(how === "more" ? [...items, ...got] : got, next);
+    take(how === "more" ? [...items, ...got] : got, next, how);
     if (how === "new") announce(t("memory.found", { n: total }));
   };
-  const take = (now, next) => {
+  const take = (now, next, how) => {
     const seen = new Set();
     items = now.filter((it) => !seen.has(it.id) && seen.add(it.id));
     cursor = next;
     choice.keep();
     choice.recount(total);
-    paint();
+    // another search is another list, and the rest of a long one only follows
+    if (how === "again") paint();
+    else place();
   };
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
@@ -418,7 +423,7 @@ export async function render(ctx) {
     if (sum.error) showErrorBox(slot.querySelector(".oops"), sum.error);
     slot.querySelector("[data-replace]")?.addEventListener("click", (e) => send(files, { conflict: "replace", btn: e.currentTarget }));
     slot.querySelector("[data-shut]").addEventListener("click", () => {
-      setHtml(slot, "");
+      settle(() => list.children, () => leave(slot.firstElementChild, "shrink"));
       chooseBtn.focus({ preventScroll: true });
     });
     slot.querySelector("h2").focus({ preventScroll: true });

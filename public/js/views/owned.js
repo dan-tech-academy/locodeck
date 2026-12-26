@@ -5,6 +5,7 @@ import { listOf, rich, t } from "../i18n.js";
 import { follow, patch } from "../store.js";
 import { fmtDay, html, setHtml, setNew, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
+import { flip } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
 import { creatorLabel, nameSaid, pausedReason } from "../team.js";
@@ -131,11 +132,16 @@ export function owned(tile, { signal, since, path, form, body, busy = t("doing.m
   const $ = (sel) => tile.querySelector(sel);
   const [make, once, list, opener] = [$("[data-make]"), $("[data-fresh]"), $("[data-list]"), $("[data-new]")];
   let items = [];
+  let isDrawn = false;
   let freshId = "";
 
   const paint = () => {
     const listed = items.filter(only);
-    setNew(list, listed.length ? html`<ul>${listed.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
+    const draw = () => setNew(list, listed.length ? html`<ul>${listed.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
+    // what the tile opens with stands there, and after that one comes or goes
+    if (isDrawn) flip(() => list.querySelectorAll("li"), draw, { inside: list });
+    else draw();
+    isDrawn = true;
     onPaint(items);
   };
   const load = async () => {

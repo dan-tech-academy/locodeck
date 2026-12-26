@@ -11,6 +11,7 @@ import { layered, send } from "../writes.js";
 import { debounce, el, fmtNumber, fold, html, nextId, setHtml, setNew } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
+import { enter, flip as moving } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, emptyState, fieldError, pageBar, setBusy, sure, switchButton } from "../ui/widgets.js";
@@ -160,7 +161,9 @@ export async function render(ctx) {
     if (focused) top.querySelector("button")?.focus({ preventScroll: true });
   };
   const visible = () => [...list.children].filter((row) => !row.hidden);
-  const paint = () => {
+  // Words come, go and change places where somebody sees it. A search is only another view of them.
+  const paint = () => moving(visible, place);
+  const place = () => {
     const found = new Set(findWords(entries, q));
     const ids = new Set(entries.map((e) => e.id));
     for (const [id, row] of rows) {
@@ -305,16 +308,21 @@ export async function render(ctx) {
   // ---------- a new word ----------
 
   const shutNew = () => {
-    make.hidden = true;
-    make.replaceChildren();
-    paint();
+    moving(visible, () => {
+      make.hidden = true;
+      make.replaceChildren();
+      place();
+    });
     ctx.root.querySelector("[data-new]:not([disabled])")?.focus({ preventScroll: true });
   };
   const openNew = () => {
-    setHtml(make, wordForm(null, mine));
-    make.hidden = false;
-    paint();
+    moving(visible, () => {
+      setHtml(make, wordForm(null, mine));
+      make.hidden = false;
+      place();
+    });
     const form = make.querySelector("form");
+    enter(form, "drop");
     let cleared = 0;
     // the second press of a double click finds the form empty again
     form.addEventListener("submit", (e) => {
@@ -383,12 +391,16 @@ export async function render(ctx) {
     const isLost = now !== null;
     if (isLost) rows.set(entry.id, el(html`<li class="word is-open" data-id="${entry.id}"></li>`));
     const row = rows.get(idOf(entry.id));
-    row.classList.add("is-open");
-    setHtml(row, wordForm(entry, mine, { shut }));
+    moving(visible, () => {
+      row.classList.add("is-open");
+      setHtml(row, wordForm(entry, mine, { shut }));
+    });
     const form = row.querySelector("form");
     const close = () => {
-      row.classList.remove("is-open");
-      paint();
+      moving(visible, () => {
+        row.classList.remove("is-open");
+        place();
+      });
       focusWord(entry.id);
     };
     // the same form again, with all that was typed in it
@@ -434,7 +446,7 @@ export async function render(ctx) {
 
   const show = (text) => {
     q = text;
-    paint();
+    place();
     if (q) announce(t("glossary.found", { n: findWords(entries, q).length }));
   };
   const searchSoon = debounce(() => show(search.value.trim()), 120);
@@ -472,5 +484,5 @@ export async function render(ctx) {
     return isSameProject(project, now[0]);
   };
 
-  paint();
+  place();
 }

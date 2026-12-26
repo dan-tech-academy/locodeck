@@ -196,7 +196,8 @@ a.slip:hover { border-radius: 64px; }
 .out__top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
 .out .lang[aria-pressed="false"] .shape { background: var(--fill); color: var(--on-surface); }
 .out .codebox { height: 420px; padding: 28px 32px; overflow: auto; border-radius: 36px; font-size: 1rem; overflow-wrap: normal; white-space: pre; transition: opacity 0.2s var(--fade); }
-.out .codebox[aria-busy="true"] { opacity: 0.7; }
+/* one that is there in a moment does not flash */
+.out .codebox[aria-busy="true"] { opacity: 0.7; transition-delay: 0.2s; }
 .fmt { display: grid; justify-items: start; gap: 10px; min-width: 0; }
 .fmt .group .btn { padding: 0 20px; }
 .cells { width: max-content; border-collapse: separate; border-spacing: 2px; font-family: var(--font); }

@@ -14,6 +14,7 @@ import { send } from "../writes.js";
 import { el, fmtNumber, html, setHtml, setNew } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
+import { flip } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, coverageParts, emptyState, errorBox, errorState, pageBar, setBusy, share, showErrorBox } from "../ui/widgets.js";
@@ -289,7 +290,7 @@ export async function render(ctx) {
   // the ones that are drawn, so the keyboard can stay where it is when others come or go
   let ignoredShown = [];
   const sameFinding = (a, b) => ["tag", "namespace", "key", "code", "detail"].every((what) => a[what] === b[what]);
-  const ignoredRow = (it, i) => html`<li class="kept" data-i="${i}"><i class="may__in ${langClass(it.tag)}" data-tip="${langName(find(it.tag))}">${it.tag}</i>
+  const ignoredRow = (it, i) => html`<li class="kept" data-i="${i}" data-id="${[it.tag, it.namespace, it.key, it.code, it.detail].join("\n")}"><i class="may__in ${langClass(it.tag)}" data-tip="${langName(find(it.tag))}">${it.tag}</i>
     <a class="kept__say" href="${stringsHref(slug, { langs: it.tag, q: it.key, open: it.namespace })}"><span class="src__key">${it.namespace === "default" ? "" : html`<span class="src__ns">${it.namespace}</span>`}${it.key}</span><b dir="auto">${said(it.detail)}</b></a>
     ${mayWrite(access, find(it.tag)) ? html`<button type="button" class="btn" data-do="back" aria-label="${t("checks.bringBackIt", { detail: said(it.detail), key: it.key })}">${icon("undo")}<span>${t("checks.bringBack")}</span></button>` : ""}
   </li>`;
@@ -319,7 +320,18 @@ export async function render(ctx) {
   const missedOf = (missed) => (missed.length === 1 ? t("checks.missed", { language: langName(missed[0]) }) : t("checks.missedMany", { n: missed.length }));
   const missedRow = (missed) =>
     html`<div class="looking looking--off">${icon("alert-triangle")}<p><b>${missedOf(missed)}</b><span>${failed.get(missed[0].tag).message}</span></p><button type="button" class="btn" data-do="again">${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button></div>`;
+  // A kind comes in, goes, or changes places with another when its number does, and the same with what is
+  // ignored. What the page opens with stands there.
+  let isDrawn = false;
+  const moving = (change) => {
+    if (!isDrawn) return change();
+    flip(() => ctx.root.querySelectorAll('.kind, .kept, [data-do="ignored"]'), change, { key: (el) => el.dataset.kind || el.dataset.id || el.dataset.do, inside: ctx.root });
+  };
   const paint = () => {
+    moving(place);
+    isDrawn = true;
+  };
+  const place = () => {
     paintDeck();
     const mine = held().flatMap((l) => (reports.has(l.tag) ? [[l.tag, reports.get(l.tag)]] : []));
     kinds = together(mine);
@@ -651,7 +663,7 @@ export async function render(ctx) {
           return paint();
         case "ignored":
           showsIgnored = !showsIgnored;
-          paintIgnored();
+          moving(paintIgnored);
           return $('[data-do="ignored"]').focus({ preventScroll: true });
         case "back":
           return bringBack(btn);

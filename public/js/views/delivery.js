@@ -12,6 +12,7 @@ import { layered, send as sendBehind } from "../writes.js";
 import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, setHtml, setNew, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
+import { enter, flip as moving, settle } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, codeBlock, copyButton, errorBox, fieldError, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
@@ -194,7 +195,7 @@ function pastPart({ versions, all, open, failed }, manages) {
 
 const NAMED = 3;
 const filesOf = (v) => listOf(v.changed.slice(0, NAMED), "unit");
-const versionPart = (v, manages) => html`<div class="past__say in">
+const versionPart = (v, manages) => html`<div class="past__say">
   <div class="grow"><b>${nameOfVersion(v)}</b>
     <span>${v.by.type === "delivery" ? rich("delivery.madeByItself", { when: timeAgo(v.created_at) }) : rich("delivery.madeBy", { when: timeAgo(v.created_at), who: byWhom(v.by) })}</span>
     <span>${t("delivery.filesChanged", { n: v.changed_files })}</span>
@@ -418,8 +419,9 @@ function wireSites(tile, { ctx, path, manages, sites }) {
     // the same list as the page has, which goes by it whether the sites are shown
     sites.splice(0, sites.length, ...all.now);
     patch(path, (kept) => ({ ...kept, data: all.now }));
-    if (!signal.aborted) paint();
+    if (!signal.aborted) moving(rows, paint, { key: (li) => li.dataset.site, inside: list });
   });
+  const rows = () => list.querySelectorAll("li");
   const withOne = (site) => (before) => [...before.filter((it) => it.origin !== site.origin), before.find((it) => it.origin === site.origin) ?? site].sort((a, b) => (a.origin < b.origin ? -1 : 1));
   const without = (origin) => (before) => before.filter((it) => it.origin !== origin);
   // one after the other, so that one taken off and brought back is there in the end
@@ -429,7 +431,7 @@ function wireSites(tile, { ctx, path, manages, sites }) {
   if (!manages) return all.take;
 
   const shut = () => {
-    shutForm(make);
+    settle(rows, () => shutForm(make));
     opener.setAttribute("aria-expanded", "false");
     setHtml(opener, html`${icon("plus")}<span>${t("do.add")}</span>`);
     opener.focus({ preventScroll: true });
@@ -473,7 +475,8 @@ function wireSites(tile, { ctx, path, manages, sites }) {
   };
   opener.addEventListener("click", () => {
     if (!make.hidden) return shut();
-    openMake();
+    settle(rows, openMake);
+    enter(make.firstElementChild, "drop");
     make.querySelector("input").focus();
   });
   make.addEventListener("keydown", (e) => e.key === "Escape" && shut());
@@ -559,7 +562,13 @@ export async function render(ctx) {
     setHtml(part, markup);
     if (held) ((held.dataset.do && part.querySelector(`[data-do="${CSS.escape(held.dataset.do)}"]`)) || part.querySelector('[aria-pressed="true"]') || view.root.querySelector("[data-copy]")).focus({ preventScroll: true });
   };
-  const paintPast = (view) => draw(view, "past", pastPart(view, manages));
+  // a version that is new comes in at the end, and the others make room
+  const paintPast = (view) => {
+    const bars = () => view.root.querySelectorAll(".past__one");
+    const place = () => draw(view, "past", pastPart(view, manages));
+    if (bars().length) moving(bars, place, { gone: "fade", key: (bar) => bar.dataset.do, inside: view.root });
+    else place();
+  };
   const paint = (view) => {
     const { delivery, root } = view;
     const state = stateOf(delivery);
@@ -601,9 +610,15 @@ export async function render(ctx) {
 
   // Draws the addresses as they are now.
   const show = (next) => {
+    const isFirst = !views.size && !$("[data-first]").firstElementChild;
     deliveries = next;
     patch(path, (kept) => ({ ...kept, data: next }));
     if (signal.aborted) return;
+    if (isFirst) place(next);
+    else moving(blocks, () => place(next), { gone: "fade" });
+  };
+  const blocks = () => ctx.root.querySelectorAll(".delivery, .begin, .sites");
+  const place = (next) => {
     const list = $("[data-all]");
     let lost = false;
     for (const [id, view] of views) {
@@ -728,7 +743,7 @@ export async function render(ctx) {
   const openChange = (view, btn) => {
     const box = view.root.querySelector("[data-form]");
     const shut = () => {
-      shutForm(box);
+      settle(blocks, () => shutForm(box));
       btn.setAttribute("aria-expanded", "false");
       btn.focus({ preventScroll: true });
     };
@@ -875,6 +890,7 @@ export async function render(ctx) {
       if (what === "older") view.all = true;
       else view.open = view.open === Number(which) ? null : Number(which);
       paintPast(view);
+      if (what === "version") enter(view.root.querySelector(".past__say"));
       const says = view.root.querySelectorAll(".past__say .grow > *");
       if (what === "version" && says.length) announce([...says].map((x) => x.textContent).join(", "));
     } else if (what === "versions") {

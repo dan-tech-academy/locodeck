@@ -7,15 +7,18 @@ import { isKept, isSince, keep, read } from "../store.js";
 import { debounce, downloadText, esc, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
+import { enter, enterAll } from "../ui/motion.js";
 import { copyButton, errorBox, highlight, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
 import { may, writable } from "../rights.js";
-import { KINDS, fileInput, fileLook, importFile, leftOutNote } from "./file-in.js";
+import { KINDS, fileInput, fileLook, importFile, land, leftOutNote, pour } from "./file-in.js";
 import { OUT_STATES, exportData, exportName, formatOf, formatPicker, wireFormatPicker } from "./formats.js";
 import { isSameProject, langName, openProject } from "./shared.js";
 import { filterChips, openTagFilter, projectTags, sameTag, writeTags } from "./tags.js";
 
 // lines of an export that are shown; the file always holds all of them
 const SHOWN_LINES = 400;
+// how long the pointer rests on a choice until what it would show is read
+const RESTS = 60;
 
 // A table as Excel shows it, read from the same strings as CSV: the names of the columns, then the rows.
 function sheet(csv, most) {
@@ -106,7 +109,7 @@ export async function render(ctx) {
         <div class="row"><button type="button" class="btn btn--lang btn--lg" data-choose>${t("files.choose")}</button><span class="t-label drop__kinds">${KINDS.join(", ")}</span></div>${fileInput}`,
     );
   const paintReady = () =>
-    setHtml(
+    pour(
       into,
       html`${wave(26, "xl")}<h2 class="t-head drop__name" tabindex="-1">${look.file.name}</h2>${pad(html`<b data-short></b>`, "cookie4")}
         <div class="stack"><div data-look></div>
@@ -125,20 +128,23 @@ export async function render(ctx) {
   }
   const paintDone = (res) => {
     const figure = (n, name) => html`<div><dt>${name}</dt><dd class="num">${fmtNumber(n)}</dd></div>`;
-    setHtml(
+    pour(
       into,
       html`${wave(100, "xl")}<h2 class="t-display" tabindex="-1">${t("bring.done", { n: res.total_entries })}</h2>${pad(icon("check"), "cookie12")}
         <div class="stack"><dl class="tally">${figure(res.inserted, t("files.tally.new"))}${figure(res.updated, t("files.tally.changed"))}${figure(res.unchanged, t("files.tally.same"))}${res.skipped ? figure(res.skipped, t("files.tally.notThere")) : ""}${res.created_keys && res.created_keys !== res.inserted ? figure(res.created_keys, t("files.tally.keys", { n: res.created_keys })) : ""}${res.languages > 1 ? figure(res.languages, t("files.tally.languages")) : ""}</dl>${leftOutNote(res.left_out)}
           <div class="row"><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">${t("files.see")}</a><button type="button" class="btn btn--text btn--lg" data-reset>${t("files.another")}</button></div></div>${fileInput}`,
     );
     into.querySelector("h2").focus({ preventScroll: true });
+    enter(into.querySelector(".drop__pad .shape"), "pop");
+    enterAll(into.querySelectorAll(".tally > div"));
   };
 
-  const take = async (f) => {
+  const take = async (f, drop = null) => {
     if (!f || sending) return;
     look.drop();
     into.querySelector("[data-look]")?.remove();
     const looked = look.take(f);
+    land(into.querySelector(".drop__pad .shape"), drop);
     into.querySelector("h2").focus({ preventScroll: true });
     await looked;
     if (look.file !== f || ctx.signal.aborted || !into.contains(document.activeElement)) return;
@@ -172,7 +178,7 @@ export async function render(ctx) {
   into.addEventListener("dragleave", over(false));
   into.addEventListener("drop", (e) => {
     over(false)(e);
-    take(e.dataTransfer?.files?.[0]);
+    take(e.dataTransfer?.files?.[0], e);
   });
   into.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -196,7 +202,7 @@ export async function render(ctx) {
       look.drop();
       paintDone(sum);
       // what went in is what comes out: the other side turns to the same language
-      kept.clear();
+      startOver();
       out.tag = tags.at(-1);
       if (!formatOf(out.format).many) paintDeck();
       show();
@@ -215,6 +221,7 @@ export async function render(ctx) {
   const out = { many: new Set(languages.map((l) => l.tag)), tag: [...mine, ...languages].find((l) => !l.is_base)?.tag || base?.tag, format: "json", namespace: "", state: "", tagged: [] };
   const tags = projectTags(slug, ctx.signal);
   const kept = new Map();
+  let coming = new Map();
   // what the page opened with is there when it opens again, and is read again behind it
   const opening = projectPath(slug, "#preview");
   let first = "";
@@ -231,9 +238,9 @@ export async function render(ctx) {
   };
   paintDeck();
   // The languages asked for: one tag, a list of some, or null for all that there are.
-  const asked = () => {
-    if (!formatOf(out.format).many) return out.tag;
-    const some = languages.map((l) => l.tag).filter((tag) => out.many.has(tag));
+  const asked = ({ format, tag: one, many } = out) => {
+    if (!formatOf(format).many) return one;
+    const some = languages.map((l) => l.tag).filter((tag) => many.has(tag));
     return some.length === languages.length && some.length > 1 ? null : some.length === 1 ? some[0] : some;
   };
 
@@ -256,13 +263,26 @@ export async function render(ctx) {
   // `query` is the body of the request, which is also what an answer is kept under
   const fetchFile = (query) => api(projectPath(slug, "/export"), { method: "POST", body: JSON.parse(query), signal: ctx.signal });
   // what a workbook holds is read as CSV, which has the same rows
-  const load = async (query) => {
+  const readFile = async (query) => {
     const body = JSON.parse(query);
+    const mine = coming;
     const file = await fetchFile(formatOf(body.format).bytes ? JSON.stringify({ ...body, format: "csv" }) : query);
     // an answer that breaks off when the page is left is none
     ctx.signal.throwIfAborted();
+    // it was asked for before the strings changed
+    if (mine !== coming) return;
     kept.set(query, file);
     if (query === first) keep(opening, { query, file });
+  };
+  // Whoever asks for what is on its way already waits for that.
+  const load = (query) => {
+    const mine = coming;
+    if (!mine.has(query)) mine.set(query, readFile(query).finally(() => mine.delete(query)));
+    return mine.get(query);
+  };
+  const startOver = () => {
+    kept.clear();
+    coming = new Map();
   };
   const draw = () => {
     const { data, left_out: leftOut = [] } = kept.get(body.dataset.query);
@@ -278,21 +298,25 @@ export async function render(ctx) {
     saveBtn.disabled = !kept.has(body.dataset.query);
   };
 
-  // The newest question wins: an answer that comes late for an older one is kept, not shown.
-  async function show() {
-    out.namespace = $("[data-out-ns]").value.trim();
-    const language = asked();
-    const query = JSON.stringify({
+  const queryOf = (choice) => {
+    const language = asked(choice);
+    return JSON.stringify({
       ...(language === null ? {} : { language }),
-      format: out.format,
-      ...(out.namespace ? { namespace: out.namespace } : {}),
-      ...(out.tagged.length ? { tag: writeTags(out.tagged) } : {}),
-      ...(out.state ? { state: out.state } : {}),
+      format: choice.format,
+      ...(choice.namespace ? { namespace: choice.namespace } : {}),
+      ...(choice.tagged.length ? { tag: writeTags(choice.tagged) } : {}),
+      ...(choice.state ? { state: choice.state } : {}),
     });
+  };
+  // The newest question wins: an answer that comes late for an older one is kept, not shown. Until its own is
+  // there the file of before stays.
+  async function show() {
+    clearTimeout(resting);
+    out.namespace = $("[data-out-ns]").value.trim();
+    const query = queryOf(out);
     body.dataset.query = query;
     first ||= query;
     setHtml($("[data-out-held]"), html`${filterChips(out.tagged)}`);
-    setHtml($("[data-out-left]"), "");
     setHtml($("[data-command]"), copyButton(command(), { label: t("files.copyCommand"), withLabel: true, variant: "text", size: "lg" }));
     showErrorBox(outOops, null);
     paintSave();
@@ -304,11 +328,12 @@ export async function render(ctx) {
         if (ctx.signal.aborted || err?.name === "AbortError" || body.dataset.query !== query) return;
         body.removeAttribute("aria-busy");
         body.textContent = "";
+        setHtml($("[data-out-left]"), "");
         showErrorBox(outOops, err);
         return;
       }
     }
-    if (body.dataset.query !== query) return;
+    if (body.dataset.query !== query || !kept.has(query)) return;
     draw();
     body.removeAttribute("aria-busy");
     body.scrollTop = 0;
@@ -316,9 +341,31 @@ export async function render(ctx) {
   }
 
   ctx.refresh = () => {
-    kept.clear();
+    startOver();
     return show();
   };
+
+  // What the choice under the pointer would show is read before it is pressed: the same one request, a little
+  // earlier, and never a second one beside it.
+  let resting = 0;
+  const readAhead = (btn) => {
+    const next = { ...out };
+    const { tag, state } = btn.dataset;
+    if (tag && formatOf(out.format).many) {
+      next.many = new Set(out.many);
+      if (!next.many.delete(tag)) next.many.add(tag);
+      if (!next.many.size) return;
+    } else if (tag) next.tag = tag;
+    else if (state !== undefined) next.state = state;
+    else next.format = formatBehind(btn);
+    const query = queryOf(next);
+    if (!kept.has(query) && !coming.size && !navigator.connection?.saveData) load(query).catch(() => {});
+  };
+  $(".out").addEventListener("pointerover", (e) => {
+    clearTimeout(resting);
+    const btn = e.pointerType === "mouse" && e.target.closest("[data-tag], [data-state], [data-kind], [data-format]");
+    if (btn) resting = setTimeout(() => !ctx.signal.aborted && btn.isConnected && readAhead(btn), RESTS);
+  });
 
   // The file holds the strings as they are now, which can be newer than what the page shows.
   const save = async () => {
@@ -378,7 +425,7 @@ export async function render(ctx) {
     press(btn.closest(".out__top, .out__only"), btn);
     show();
   });
-  wireFormatPicker($("[data-formats]"), (format) => {
+  const formatBehind = wireFormatPicker($("[data-formats]"), (format) => {
     out.format = format;
     paintDeck();
     show();

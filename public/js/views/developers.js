@@ -9,6 +9,7 @@ import { navigate, setPath, setQuery } from "../router.js";
 import { esc, fmtDay, hostOf, html, raw, setHtml, setNew } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personLook } from "../ui/look.js";
+import { flip, play } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, codeBlock, copyText, errorBox, fieldError, highlight, pageBar, setBusy, showErrorBox, sure } from "../ui/widgets.js";
@@ -266,6 +267,11 @@ export async function render(ctx) {
     loadTools();
     listen();
   };
+  // The same way with something else in it: what is in it does not come in once more.
+  const paintInPlace = () => {
+    paintWay();
+    for (const a of at("[data-way]").getAnimations({ subtree: true })) if (a.effect.getComputedTiming().endTime !== Infinity) a.finish();
+  };
   const paintBar = () => {
     setNew(
       at("[data-bar]"),
@@ -308,8 +314,10 @@ export async function render(ctx) {
       return false;
     }
     if (signal.aborted || mine !== picks) return false;
+    const isFirst = !s.facts;
     take({ ...next, asked: null, answer: "" });
-    paintWay();
+    if (isFirst) paintWay();
+    else paintInPlace();
     return true;
   };
   // The project on the page as it is known by now. What somebody is at in its way in stays as it is.
@@ -321,8 +329,7 @@ export async function render(ctx) {
     take(next);
     const box = at("[data-way]");
     if (same || box.contains(document.activeElement)) return;
-    paintWay();
-    for (const a of box.getAnimations({ subtree: true })) if (a.effect.getComputedTiming().endTime !== Infinity) a.finish();
+    paintInPlace();
   };
   // Asks again for a project that was picked here, which was on show as it was kept.
   const askAgain = async (slug) => {
@@ -342,6 +349,7 @@ export async function render(ctx) {
         setPath(`/developers${WAYS.find((w) => w.id === d.go).path}`);
         for (const b of ctx.root.querySelectorAll("[data-go]")) b.setAttribute("aria-pressed", String(b === btn));
         paintWay();
+        play(at("[data-way]").firstElementChild, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" });
       } else if (btn.matches("[data-projects]")) {
         openMenu(btn, {
           label: t("word.project"),
@@ -393,7 +401,7 @@ export async function render(ctx) {
         announce(t("connect.promptCopied"));
       } else if (d.os) {
         s.os = d.os;
-        paintWay();
+        paintInPlace();
         at(`[data-os="${s.os}"]`).focus({ preventScroll: true });
       } else if (d.cmd) {
         s.cmd = d.cmd;
@@ -485,12 +493,13 @@ export async function render(ctx) {
     sessions.sort((a, b) => Number(Boolean(b.here)) - Number(Boolean(a.here)) || String(b.at).localeCompare(String(a.at)));
     const rows = [...apps, ...sessions];
     const shown = signed.all ? rows : rows.slice(0, Math.max(MAX_SIGNED, apps.length + 1));
-    setNew(
-      signedList,
-      html`<ul>${shown.map(
-        (r) => html`<li data-id="${r.id}"><span class="shape s-${r.look.shape} l-${r.look.palette}" aria-hidden="true">${icon(r.glyph)}</span><span class="grow"><b class="truncate">${r.name}</b><span class="t-label">${r.line}</span></span>${r.scopes ? scopeIcons(r.scopes) : ""}${r.here ? chip(t("connect.thisOne"), "good") : html`<button type="button" class="btn btn--text" data-end aria-label="${r.says}"><span data-word>${r.word}</span></button>`}</li>`,
-      )}</ul>${shown.length < rows.length ? html`<button type="button" class="btn" data-all>${t("connect.showAll", { n: rows.length })}</button>` : ""}`,
-    );
+    const lines = () => signedList.querySelectorAll("li");
+    const markup = html`<ul>${shown.map(
+      (r) => html`<li data-id="${r.id}"><span class="shape s-${r.look.shape} l-${r.look.palette}" aria-hidden="true">${icon(r.glyph)}</span><span class="grow"><b class="truncate">${r.name}</b><span class="t-label">${r.line}</span></span>${r.scopes ? scopeIcons(r.scopes) : ""}${r.here ? chip(t("connect.thisOne"), "good") : html`<button type="button" class="btn btn--text" data-end aria-label="${r.says}"><span data-word>${r.word}</span></button>`}</li>`,
+    )}</ul>${shown.length < rows.length ? html`<button type="button" class="btn" data-all>${t("connect.showAll", { n: rows.length })}</button>` : ""}`;
+    // one that signs out leaves, and the others close the gap
+    if (lines().length) flip(lines, () => setNew(signedList, markup), { inside: signedList });
+    else setNew(signedList, markup);
   };
   const failSigned = (err) => {
     if (signal.aborted || err?.name === "AbortError") return;
