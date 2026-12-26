@@ -4,19 +4,19 @@ import { api, enc, projectPath } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { navigate, setQuery } from "../router.js";
 import { baseLanguage, getMe, invalidateProject, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
-import { isKept, isWrong, patch, read } from "../store.js";
+import { follow, isKept, isWrong, patch, read, standIn } from "../store.js";
 import { letGo, sendAgain, showTexts, storeText, textAt, textsOf } from "../texts.js";
 import { allSent, send, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
-import { enter, flip, fold, partWith, pop, settle as slide, shake, unfold } from "../ui/motion.js";
+import { enter, flip, foldInto, partWith, pop, settle as slide, shake, unfold } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, showErrorBox, showFormError } from "../ui/widgets.js";
 import { isPlanLimit, parseWholeNumber } from "../plans.js";
 import { may, mayWrite, writable } from "../rights.js";
-import { addString, composing, fillAllMarkup, fillAllState, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, patiently, sameAsTag, stringsHref, swapControl, withHoles, wordsIn } from "./shared.js";
+import { addString, composing, fillAllMarkup, fillAllState, isSameProject, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, notStored, openProject, patiently, sameAsTag, stringsHref, swapControl, withHoles, wordsIn } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
 import { bulkBar } from "./bulk.js";
 import { chooser, paintTopBox, pickBox, topBox } from "./choose.js";
@@ -171,11 +171,6 @@ const listOf = (slug, { base, writesBase, shown, ns, q, filter, only, sourceCoun
   const after = (from, { next_cursor }) => (filter !== "fix" ? next_cursor || "" : next_cursor ? `${roundOf(from)}:${next_cursor}` : roundOf(from) === "error" ? "warning:" : "");
   return { checked, filtered, looksAtTexts, fixesSource, fixes, path, page, after, first: page(PAGE, ""), sourceApart: writesBase && byState && shown.length > 0 };
 };
-// what the page knows of a project from the start
-const isSameProject = (a, b) => {
-  const known = ({ name, access, languages, auto_mt, memory_fill }) => JSON.stringify([name, access, languages, auto_mt, memory_fill]);
-  return known(a) === known(b);
-};
 const roundOf = (from) => (from.startsWith("warning:") ? "warning" : "error");
 // What the checks find in the source texts of a list that goes by the state of translations: named in that filter,
 // the source would be one of the languages it looks at.
@@ -287,6 +282,7 @@ export async function render(ctx) {
     slug,
     project,
     signal: ctx.signal,
+    isLeft: () => ctx.isLeft,
     moved: (change) => moved(change),
     onCount: (row) => {
       markStored(row, "talk");
@@ -332,9 +328,9 @@ export async function render(ctx) {
     const cell = textAt({ user: me?.id, slug, key_id: row.key_id, tag });
     return cell?.err ? cell : null;
   };
-  // What was changed in the form of a string and is on its way, over what the server has.
+  // What was changed in the form of a string and is on its way, { body, sent }, over what the server has.
   const edited = new Map();
-  const seen = (row) => (edited.has(row) ? Object.assign({ ...row }, ...edited.get(row)) : row);
+  const seen = (row) => (edited.has(row) ? Object.assign({ ...row }, ...edited.get(row).map(({ body }) => body)) : row);
   // writes to one string go one after the other, so each finds it under the name that it has by then (texts.js)
   const queueOf = (row) => ["string", slug, row.key_id];
   const isOutdone = (cell, row) => (cell.stored.text ?? "") !== textOf(row, cell.tag);
@@ -805,27 +801,56 @@ export async function render(ctx) {
   // The strings that were deleted here, each with when the server did that: a list that was asked for before
   // still has them.
   const gone = new Map();
-  // of these, the ones that the server still has: a text that is typed in one is on its way before that
+  // Of these, the ones that the server still has, { row, deleted }: a text that is typed in one is on its way
+  // before that.
   const going = new Map();
-  const rowNamed = (id) => byId.get(id) ?? going.get(id);
+  const rowNamed = (id) => byId.get(id) ?? going.get(id)?.row;
   // those that somebody took back and that the server does not have yet
   const returning = new Set();
-  // What was changed here goes into what is kept as well, so the page opens again as it was left.
+  // What was changed here goes into what is kept as well, so the page opens again as it was left. With `sent` it is
+  // still on its way, and is taken out again when the server refuses it.
+  const keepLists = (change, sent) => {
+    sent?.catch(() => {});
+    for (const path of readLists) patch(path, (list) => ({ ...list, data: change(list.data) }), sent);
+  };
+  const keepRow = (id, change, sent) => keepLists((data) => data.map((r) => (r.key_id === id ? change(r) : r)), sent);
+  // a string in such a list has the texts of the languages that were asked for
+  const withText = (r, tag, tr) => {
+    if (tag === base.tag) return { ...r, base_text: tr.text };
+    return tag in r.translations ? { ...r, translations: { ...r.translations, [tag]: { text: tr.text, state: tr.state, mt: tr.mt, updated_at: tr.updated_at } } } : r;
+  };
   ctx.signal.addEventListener(
     "abort",
     () => {
       const isNew = [...byId.values()].filter((row) => stored.has(row));
-      if (!isNew.length && !gone.size) return;
-      const known = new Map(isNew.map((row) => [row.key_id, row]));
-      const asItIs = (r) => {
-        const row = known.get(r.key_id);
-        if (!row) return r;
-        const { key, namespace, description, max_length, tags, base_text, comments } = row;
-        const of = (from) => Object.fromEntries(Object.keys(r.translations).map((tag) => [tag, from?.[tag] ?? null]));
-        return { ...r, key, namespace, description, max_length, tags, base_text, comments, translations: of(row.translations), issues: { ...r.issues, ...row.issues } };
-      };
-      for (const path of readLists) patch(path, (list) => ({ ...list, data: list.data.filter((r) => !gone.has(r.key_id)).map(asItIs) }));
-      patch(projectPath(slug, statsPath()), () => ({ ...stats, languages: stats.languages.map(({ stuck, ...l }) => l) }));
+      if (isNew.length || gone.size) {
+        const known = new Map(isNew.map((row) => [row.key_id, row]));
+        const waiting = textsOf(me?.id, slug).filter((cell) => !cell.err);
+        const asItIs = (r) => {
+          const row = known.get(r.key_id);
+          if (!row) return r;
+          const { key, namespace, description, max_length, tags, base_text, comments } = row;
+          const of = (from) => Object.fromEntries(Object.keys(r.translations).map((tag) => [tag, from?.[tag] ?? null]));
+          const now = { ...r, key, namespace, description, max_length, tags, base_text, comments, translations: of(row.translations), issues: { ...r.issues, ...row.issues } };
+          return waiting.reduce((it, cell) => (cell.key_id === r.key_id ? withText(it, cell.tag, cell.stored) : it), now);
+        };
+        for (const path of readLists) standIn(path, (list) => ({ ...list, data: list.data.map(asItIs) }));
+        const isDeleted = (r) => gone.has(r.key_id) && !going.has(r.key_id);
+        if (gone.size) keepLists((data) => data.filter((r) => !isDeleted(r)));
+        standIn(projectPath(slug, statsPath()), () => ({ ...stats, languages: stats.languages.map(({ stuck, ...l }) => l) }));
+      }
+      for (const [id, { deleted }] of going) if (gone.has(id)) keepLists((data) => data.filter((r) => r.key_id !== id), deleted);
+      for (const [row, changes] of edited) for (const { body, sent } of changes) keepRow(row.key_id, (r) => ({ ...r, ...body }), sent);
+      // the cell that is open sends its text with this as well
+      queueMicrotask(() => {
+        for (const cell of textsOf(me?.id, slug)) {
+          if (cell.err || !cell.running) continue;
+          const sent = cell.running.then((isStored) => {
+            if (!isStored) throw cell.err;
+          });
+          keepRow(cell.key_id, (r) => withText(r, cell.tag, asWanted(cell)), sent);
+        }
+      });
     },
     { once: true },
   );
@@ -1118,13 +1143,16 @@ export async function render(ctx) {
   // Without its glossary a string can still be written, so nothing waits for it and nothing is said.
   const loadGlossary = async () => {
     try {
-      glossary = (await api(projectPath(slug, "/glossary"), { signal: ctx.signal })).data;
+      const learn = ({ data }) => {
+        glossary = data;
+        if (!open) return;
+        open.editor.learn(wordsFor(open.row, open.tag));
+        paintRow(open.row);
+      };
+      await follow(projectPath(slug, "/glossary"), learn, { signal: ctx.signal, since: ctx.since });
     } catch {
-      return;
+      // a text can be written without the words
     }
-    if (ctx.signal.aborted || !open) return;
-    open.editor.learn(wordsFor(open.row, open.tag));
-    paintRow(open.row);
   };
 
   // ---------- changes ----------
@@ -1231,6 +1259,8 @@ export async function render(ctx) {
         cell.found = undefined;
         markStored(row, tag);
         moveFigures(row, tag, was);
+        // it is sent once more when the next page is there, and what comes of that is said then
+        if (ctx.isLeft) return;
         const says = () => open?.row === row && open.tag === tag && shake(open.editor.el);
         if (open?.row === row && open.tag === tag) {
           // closing the cell gives up what is in the field: another text than this one leaves this one there
@@ -1457,7 +1487,7 @@ export async function render(ctx) {
       drawWaiting();
     };
     // the next one opens where this one stood, and the list moves on by itself
-    moved(() => (next ? shut() : fold(editor.el, shut, () => box.querySelector(".cell") ?? box)));
+    moved(() => (next ? shut() : foldInto(editor.el, shut, () => box.querySelector(".cell") ?? box)));
     holdTab();
     if (leaving) return;
     if (next) openCell(next, tag, { top, part: how === "approve" ? "approve" : "text" });
@@ -1699,7 +1729,7 @@ export async function render(ctx) {
           // whoever leaves the key to the text goes on with the next text
           next.elements[values.key || !writesBase ? "key" : "text"].focus({ preventScroll: true });
           add(values).catch((err) => {
-            if (ctx.signal.aborted) return formLost(err, values);
+            if (ctx.isLeft) return formLost(err, values);
             const isHere = !open && (document.activeElement === document.body || slot.contains(document.activeElement));
             const last = slot.lastElementChild;
             moved(() =>
@@ -1828,7 +1858,7 @@ export async function render(ctx) {
         closeForm(row);
         if (Object.keys(body).length) {
           change(row, body).catch((err) => {
-            if (ctx.signal.aborted || !rows.includes(row) || forms.has(row)) return formLost(err, { key: row.key, text: body.description });
+            if (ctx.isLeft || !rows.includes(row) || forms.has(row)) return formLost(err, { key: row.key, text: body.description });
             const isHere = !open && (document.activeElement === document.body || lines.get(row.key_id).contains(document.activeElement));
             inPlace(() => openForm(row, form));
             form.refused(err, isHere);
@@ -1851,11 +1881,13 @@ export async function render(ctx) {
   const change = async (row, body) => {
     const before = several;
     several ||= Boolean(body.namespace) && body.namespace !== "default";
-    edited.set(row, [...(edited.get(row) ?? []), body]);
+    const sent = send(queueOf(row), () => atKey(api(keyPath(row), { method: "PATCH", body })));
+    const mine = { body, sent };
+    edited.set(row, [...(edited.get(row) ?? []), mine]);
     drawFound(row);
     let made;
     try {
-      made = await send(queueOf(row), () => atKey(api(keyPath(row), { method: "PATCH", body })));
+      made = await sent;
       // the tags as the project spells them
       Object.assign(row, body, body.tags ? { tags: made.tags || body.tags } : {});
       markStored(row, "key");
@@ -1863,7 +1895,7 @@ export async function render(ctx) {
       several = before;
       throw err;
     } finally {
-      const left = edited.get(row).filter((other) => other !== body);
+      const left = edited.get(row).filter((other) => other !== mine);
       if (left.length) edited.set(row, left);
       else edited.delete(row);
       if (!ctx.signal.aborted) drawFound(row);
@@ -1881,7 +1913,6 @@ export async function render(ctx) {
     const [before] = rows.slice(at - 1, at);
     takeOut(row);
     gone.set(row.key_id, Infinity);
-    going.set(row.key_id, row);
     const next = rows[Math.min(at, rows.length - 1)];
     if (next) focusOn(next, "more");
     // where it was, also when others came or went meanwhile
@@ -1899,6 +1930,7 @@ export async function render(ctx) {
       if (going.delete(row.key_id)) gone.set(row.key_id, moment());
       return operation;
     })();
+    going.set(row.key_id, { row, deleted });
     const dismiss = doneMessage(t("strings.inTrash"), {
       detail: row.key,
       slug,
@@ -1929,7 +1961,7 @@ export async function render(ctx) {
       if (returning.has(row)) return;
       putBack();
       // a text that did not get through says so in its cell
-      if (!texts().some((cell) => cell.err === err)) toastError(err, t("bulk.failed.delete"));
+      if (!texts().some((cell) => cell.err === err)) notStored(err, t("bulk.failed.delete"), ctx.signal);
     });
   };
 
@@ -2353,6 +2385,7 @@ export async function render(ctx) {
     const [again, figures] = await Promise.all(["", statsPath()].map((path) => read(projectPath(slug, path), { signal: ctx.signal })));
     // rights and languages are all over the page
     if (!isSameProject(project, again)) return false;
+    Object.assign(project, { auto_mt: again.auto_mt, memory_fill: again.memory_fill });
     takeStats(figures);
     await loading;
     // another list was read after that

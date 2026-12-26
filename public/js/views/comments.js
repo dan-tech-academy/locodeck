@@ -344,8 +344,8 @@ function arrange(list, nodes) {
 const hold = (node, by = node) => node.contains(document.activeElement) && by.focus({ preventScroll: true });
 
 /** The comments of a project's strings. `onCount(row)` hears when a string has more or fewer open threads, and
- * `moved(change)` runs what makes a cell longer or shorter. */
-export function projectTalk({ slug, project, signal, onCount, moved }) {
+ * `moved(change)` runs what makes a cell longer or shorter. `isLeft()` says whether the page goes. */
+export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
   const { access, languages } = project;
   const base = baseLanguage(project).tag;
   const find = (tag) => languages.find((l) => l.tag === tag);
@@ -437,6 +437,8 @@ export function projectTalk({ slug, project, signal, onCount, moved }) {
     if (field?.el.isConnected) {
       field.add(comment);
       field.fail(err);
+      // the field keeps it, but nobody reads that there any more
+      if (isLeft()) toastError(err, t("thread.notSent"));
       return;
     }
     begun.keep(id, { ...behind(begun.get(id), comment), place });

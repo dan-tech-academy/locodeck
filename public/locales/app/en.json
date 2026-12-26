@@ -487,6 +487,7 @@
   "delivery.notApproved": "Not approved yet",
   "delivery.notBroughtBack": "Didn’t come back",
   "delivery.notReplaced": "The address is the same",
+  "delivery.notSaved": "Not saved: {name}",
   "delivery.notYours": "Whoever manages this project can make its address.",
   "delivery.nowLive": "Version {version} is live",
   "delivery.older": "{n} older",

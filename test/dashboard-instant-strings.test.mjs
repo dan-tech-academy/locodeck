@@ -616,7 +616,9 @@ test("a cell opens out of its place, a refusal shakes once, and nothing of it ha
   assert.deepEqual(await press("a.buy"), { isTyped: true, moves: ["unfold"], below: ["flip"] });
   await typed(s).fill("Mua ngay");
   await page.keyboard.press("Control+Shift+Enter");
-  assert.deepEqual(await playing(page, '.srow:first-child .slot[data-tag="vi"] .cell__end > .icon:last-child'), ["pop"]);
+  // with the frame after the press
+  const mark = '.srow:first-child .slot[data-tag="vi"] .cell__end > .icon:last-child';
+  assert.deepEqual(await until(() => playing(page, mark), (moves) => moves.length > 0), ["pop"]);
   await page.keyboard.press("Escape");
   await until(() => asksToStay(page), (is) => !is);
 
@@ -694,5 +696,90 @@ test("a gap shows that the machine is at it, and its text comes in", { skip: SKI
   await cellOf(s, "d.seat").locator(".wiggle").waitFor();
   await cellOf(s, "d.seat").getByText("Máy: d.seat").waitFor();
   await until(() => page.locator(".strings .wiggle").count(), (n) => n === 0);
+  await s.close();
+});
+
+test("what is on its way when the page is left is there when it opens again, until the server refuses it", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  let [api, deleting] = [];
+  const s = await open(world.owner, world.slug, "/trash", {
+    motion: true,
+    mayFail: true,
+    before: async (page) => (await slowly(page), (api = await refusing(page)), (deleting = await failing(page, (method) => method === "DELETE"))),
+  });
+  const { page } = s;
+  const go = (path) => page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+  // opens the strings and writes down what they show, from the first frame on
+  const comeBack = (ms) =>
+    page.evaluate(
+      ([hash, ms]) =>
+        new Promise((done) => {
+          const old = document.querySelector(".page > .view");
+          const seen = [];
+          const start = performance.now();
+          location.hash = hash;
+          const look = () => {
+            const view = document.querySelector(".page > .view");
+            const line = view !== old && view.querySelector('.srow:has([aria-label="a.buy"])');
+            if (line) {
+              const now = `${view.querySelectorAll(".srow[data-id]").length} ${line.querySelector('[data-tag="vi"] .cell__text').textContent}${line.querySelector(".unsaved") ? " !" : ""}`;
+              if (seen.at(-1) !== now) seen.push(now);
+            }
+            if (performance.now() - start > ms) done(seen);
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        }),
+      [`#/p/${world.slug}/translations?langs=vi`, ms],
+    );
+  const leave = async (text) => {
+    await s.write("a.buy", "vi");
+    await typed(s).fill(text);
+    await go("/trash");
+    await page.waitForFunction(() => !document.querySelector(".view .srow"));
+  };
+  assert.deepEqual(await comeBack(2500), ["4 Mua vé"]);
+
+  await leave("Vé mới");
+  assert.deepEqual(await comeBack(2500), ["4 Vé mới"], "back before it is stored");
+  await leave("Vé mới hơn");
+  await until(() => world.texts("vi"), (now) => now["a.buy"] === "Vé mới hơn");
+  await until(() => asksToStay(page), (is) => !is);
+  assert.deepEqual(await comeBack(2000), ["4 Vé mới hơn"], "back after that");
+
+  api.answer = { status: 500, message: "Something went wrong" };
+  await leave("Vé khác");
+  await s.message("Didn’t save");
+  assert.deepEqual(await comeBack(2000), ["4 Vé khác !"], "it is refused, and stands there with the way to store it");
+  api.answer = null;
+  await cellOf(s, "a.buy").getByRole("button", { name: "Try again" }).click();
+  await until(() => world.texts("vi"), (now) => now["a.buy"] === "Vé khác");
+  await until(() => asksToStay(page), (is) => !is);
+
+  deleting.answer = { status: 500 };
+  await fromMenu(s, "b.pay", "Delete");
+  await go("/trash");
+  await s.message("Didn’t delete");
+  assert.deepEqual(await comeBack(2000), ["4 Vé khác"], "a string that is not deleted is in the list");
+  await s.close();
+});
+
+test("nobody waits for a text that does not get through", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true, before: slowly });
+  const { page } = s;
+  await page.context().setOffline(true);
+  await s.write("a.buy", "vi");
+  await typed(s).fill("Vé khác");
+  await cellOf(s, "c.late").locator(".cell").click();
+  await cellOf(s, "a.buy").locator(".unsaved").waitFor();
+  await typed(s).fill("Muộn");
+  // a page that was never open, with one text refused and one that is only sent now
+  const { frames } = await visit(page, `#/p/${world.slug}/delivery`, 3000);
+  assert.ok(firstNew({ frames }).at < 2 * LAG + 500, `${firstNew({ frames })?.at}`);
+  assert.equal(await asksToStay(page), true);
+  await page.context().setOffline(false);
+  await until(() => world.texts("vi"), (now) => now["a.buy"] === "Vé khác" && now["c.late"] === "Muộn");
+  await until(() => asksToStay(page), (is) => !is);
   await s.close();
 });

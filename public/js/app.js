@@ -10,10 +10,10 @@ import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
 import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
-import { ask, isKept, isSince } from "./store.js";
+import { ask, isGone, isKept, isSince } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
-import { play, unfold } from "./ui/motion.js";
+import { fold, isSeen, play, unfold } from "./ui/motion.js";
 import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
@@ -194,8 +194,10 @@ async function gather(mod, match, query) {
     const { slug } = match.params;
     // a project that is not listed is not asked for
     if (slug && mod?.needs) await ensureListed(slug);
-    const paths = await needsOf(mod, match, query);
-    await Promise.allSettled(paths.map((path) => isKept(path) || ask(path)));
+    const paths = (await needsOf(mod, match, query)).filter((path) => !isKept(path));
+    // what was changed a moment ago is asked for once the server has it
+    if (paths.length && writing()) await allSent();
+    await Promise.allSettled(paths.map(ask));
   } catch {
     // see above
   }
@@ -215,25 +217,36 @@ function sendOff(root, at) {
   play(root, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => root.remove());
 }
 
-// Where the things stand that the next page may show as well: a project's card and the head of its page.
-const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, x.getBoundingClientRect()]));
+// The things that the next page may show as well, and where they stand: a language in the card of a project, and
+// its tube on the page of that.
+const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, { x, at: x.getBoundingClientRect() }]));
 
 let entrance = Promise.resolve();
 function comeIn(root, places) {
   entrance = play(root, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" });
   for (const x of root.querySelectorAll("[data-same]")) {
-    const from = places.get(x.dataset.same);
-    if (from && from.bottom > 0 && from.top < innerHeight) unfold(x, from);
+    const old = places.get(x.dataset.same);
+    if (!old || !isSeen(old.at)) continue;
+    const to = x.getBoundingClientRect();
+    // what was larger closes to it on the page that leaves
+    if (old.x.isConnected && old.at.width > to.width && old.at.height > to.height) {
+      if (isSeen(to)) fold(old.x, to);
+      continue;
+    }
+    // it was here before, so it does not come in as well
+    x.classList.remove("in");
+    unfold(x, old.at);
   }
 }
 
 // Something was pressed and its page is on its way: what was pressed shows it.
 let pressed = null;
 addEventListener("click", (e) => (pressed = e.target.closest?.('a[href^="#/"]') ?? null), { capture: true });
-function showGoing() {
+// `inRail` where the rail shows already which page comes: one that has the whole window is not in it.
+function showGoing(inRail) {
   const link = pressed?.isConnected && pressed.hash === location.hash ? pressed : null;
   const timer = setTimeout(() => {
-    shell?.going(true);
+    shell?.going(true, inRail);
     link?.classList.add("is-going");
   }, 120);
   return () => {
@@ -243,8 +256,11 @@ function showGoing() {
   };
 }
 
+// the page that goes as soon as the next one can be drawn
+let leaving = null;
+
 // The context a view draws itself with. It ends when the page is left or drawn anew.
-function openContext(root, { path, match, query, served = false }) {
+function openContext(root, { path, match, query, since, served = false }) {
   const controller = new AbortController();
   const ctx = {
     root,
@@ -252,6 +268,13 @@ function openContext(root, { path, match, query, served = false }) {
     query,
     route: match?.route,
     signal: controller.signal,
+    // Also true while the page still stands and the next one is on its way: a text that comes back to it now
+    // would be gone with it a moment later.
+    get isLeft() {
+      return controller.signal.aborted || leaving === controller;
+    },
+    // what the server said at this time or later was read for this visit (follow() and isSince() in store.js)
+    since,
     served,
     setTitle: setTitle(path),
     navigate,
@@ -305,9 +328,10 @@ async function render() {
   const coming = route?.view();
   coming?.catch(() => {});
   // Until the next page can be drawn the one before stays, and the rail says already where it goes.
-  if (!firstRender && layout === "shell" && current) {
-    if (shell?.mounted) shell.update({ section: route?.section || "", slug });
-    const here = showGoing();
+  if (!firstRender && current && (layout === "shell" || !route.public)) {
+    if (layout === "shell" && shell?.mounted) shell.update({ section: route?.section || "", slug });
+    const here = showGoing(layout === "shell");
+    leaving = current.controller;
     holdAddress(true);
     const mod = await coming?.catch(() => null);
     if (mySeq === seq) await gather(mod, match, query);
@@ -359,7 +383,7 @@ async function render() {
   }
   if (!firstRender) window.scrollTo(0, 0);
 
-  const shown = { saves, path, match, query, since, mod: null, ...openContext(root, { path, match, query, served: Boolean(drawn) }) };
+  const shown = { saves, path, match, query, since, mod: null, ...openContext(root, { path, match, query, since, served: Boolean(drawn) }) };
   current = shown;
   const { ctx } = shown;
 
@@ -384,10 +408,10 @@ async function render() {
     if (mySeq !== seq) return;
     if (layout === "shell") {
       settleLanguage().catch((err) => console.warn(err));
-      keepUp(shown).catch((err) => console.warn(err));
       if (!isStocked) whenIdle(stock);
       isStocked = true;
     }
+    keepUp(shown).catch((err) => console.warn(err));
     if (!firstRender && layout === "shell" && !root.contains(document.activeElement) && !document.querySelector("dialog[open]")) {
       shell.content.focus({ preventScroll: true });
     }
@@ -419,21 +443,24 @@ async function keepUp(shown) {
   // what was changed a moment ago belongs into the answer
   if (writing()) await allSent();
   // an answer that it is gone, or not allowed any more, is news as well
-  const news = await Promise.all(old.map((path) => ask(path).catch((err) => err?.status >= 400 && err.status < 500 && err.status !== 429)));
+  const news = await Promise.all(old.map((path) => ask(path).catch(isGone)));
   if (controller.signal.aborted || !news.some(Boolean)) return;
   await entrance;
   // nothing is taken from under a hand: not while somebody types or chooses, or something is on its way
-  while (!controller.signal.aborted && !isCalm(ctx)) await new Promise((go) => setTimeout(go, 250));
-  if (controller.signal.aborted) return;
-  // a page can find that what is new goes beyond what it can take in
-  if (ctx.renew && (await ctx.renew()) !== false) return;
-  while (!controller.signal.aborted && !isCalm({ root: ctx.root })) await new Promise((go) => setTimeout(go, 250));
-  if (!controller.signal.aborted) await redraw(shown);
-}
-
-function isCalm({ root, renew }) {
-  if (writing() || document.querySelector("dialog[open], .menu")) return false;
-  return Boolean(renew) || !(holdsText() || root.querySelector('[data-busy="1"], input:focus, textarea:focus'));
+  const calm = async (isCalm) => {
+    while (!controller.signal.aborted && !isCalm()) await new Promise((go) => setTimeout(go, 250));
+    return !controller.signal.aborted;
+  };
+  const isFree = () => !writing() && !document.querySelector("dialog[open], .menu");
+  if (!(await calm(isFree))) return;
+  try {
+    if (ctx.renew && (await ctx.renew()) !== false) return;
+  } catch (e) {
+    // it is gone, or not for this account any more
+    if (isGone(e)) return failed(e, shown);
+    throw e;
+  }
+  if (await calm(() => isFree() && !holdsText() && !ctx.root.querySelector('[data-busy="1"], input:focus, textarea:focus'))) await redraw(shown);
 }
 
 // The way down to an element, to find the same one in a page that was drawn anew.
@@ -451,7 +478,8 @@ async function redraw(shown) {
   const root = old.cloneNode(false);
   shown.controller.abort();
   old.replaceWith(root);
-  const next = { ...shown, saves: false, ...openContext(root, shown) };
+  // the page that was left before this one may still be saving its text
+  const next = { ...shown, ...openContext(root, shown) };
   current = next;
   try {
     const drawing = next.mod.render(next.ctx);
@@ -474,7 +502,7 @@ async function makeReady(link) {
   if (!getToken() || !speaks()) return;
   const { path, query } = parseHash(link.hash);
   const match = matchRoute(path);
-  if (!match || (match.route.layout || "shell") !== "shell") return;
+  if (!match || match.route.public) return;
   const at = Date.now();
   const { hash } = link;
   const mod = await match.route.view();

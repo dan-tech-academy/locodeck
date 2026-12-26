@@ -2,7 +2,7 @@
 // billing state, and the instance settings the dashboard reads once per page load.
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
 import { isUntold, keepLanguage, readerLanguage, t } from "./i18n.js";
-import { forget, isSince, isWrong, outdate, read } from "./store.js";
+import { forget, isSince, isWrong, outdate, patch, read } from "./store.js";
 import { forgetTexts } from "./texts.js";
 import { allSent } from "./writes.js";
 
@@ -178,10 +178,23 @@ export function takenBack(slug) {
   return takenBackHandler(slug);
 }
 
+/** A project has another name from here on, wherever it stands. `sent` is the request that says so, which can still fail. */
+export function renameProject(slug, name, sent) {
+  const named = (projects) => {
+    for (const p of projects || []) if (p.slug === slug) p.name = name;
+  };
+  patch(projectPath(slug), (project) => void (project.name = name), sent);
+  patch(LIST, ({ data }) => named(data), sent);
+  patch("/v1/team", ({ members, invites }) => [...members, ...invites].forEach((row) => named(row.projects)), sent);
+  emit();
+  sent.catch(emit);
+}
+
 // After a project is deleted: drop it from both caches and notify once, so listeners see it as
 // unknown from the project list instead of asking the server for it.
 export function forgetProject(slug) {
   forget(projectPath(slug));
+  patch(LIST, (list) => void (list.data = list.data.filter((p) => p.slug !== slug)));
   outdate(LIST, { only: true });
   if (lastProject() === slug) setLastProject("");
   emit();
@@ -258,9 +271,19 @@ export function begunComments(userId) {
   };
 }
 
+// Words about a project that were typed and could not be stored before their page was left; those of its strings are
+// in texts.js. `place` is who typed them, the project and what they are for, so nobody else who signs in here comes
+// upon them. Each is kept as { text, over }, with what it was typed over: by the next visit that can be another one.
+const unsaved = new Map();
+
+export const keepText = (place, kept) => unsaved.set(JSON.stringify(place), kept);
+export const keptText = (place) => unsaved.get(JSON.stringify(place)) ?? null;
+export const dropText = (place) => unsaved.delete(JSON.stringify(place));
+
 // What this browser knows of someone's projects, which the next person to sign in here has no use for.
 export function forgetPlaces() {
   unkept = null;
+  unsaved.clear();
   forgetTexts();
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);

@@ -81,9 +81,9 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
       await box.locator("textarea").waitFor();
       return box;
     },
-    // the newest message, once it says this
+    // the newest message, once it says this; the picture of one that makes room is none
     message: async (says) => {
-      const toast = page.locator(".toast:not(.is-leaving)").filter({ hasText: says }).last();
+      const toast = page.locator("body > .toasts .toast:not(.is-leaving)").filter({ hasText: says }).last();
       await toast.waitFor();
       return plain(await toast.innerText());
     },
@@ -123,6 +123,8 @@ export const tooSmall = (page) =>
   page.evaluate(async () => {
     // what still opens has not its size yet
     await Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {})));
+    // and the last of it shows with the next frame
+    await new Promise((shown) => requestAnimationFrame(() => requestAnimationFrame(shown)));
     const wrong = [];
     if (document.documentElement.scrollWidth > innerWidth) wrong.push(`the page is ${document.documentElement.scrollWidth} px wide`);
     for (const node of document.querySelectorAll(".page :is(button, a[href], label:has(input[type=radio])), .surface button")) {

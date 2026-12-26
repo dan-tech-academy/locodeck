@@ -858,7 +858,8 @@ test("the page of a project shows the worst of what there is to fix, and that th
   const world = await newWorld({ "a.pay": { en: "Pay now", vi: "trả ngay" } }, { languages: ["vi"] });
   const s = await open(world.owner, world.slug, "", { width: 320, height: 640, touch: true });
   const tile = s.page.locator("[data-checks] a");
-  await tile.waitFor();
+  // the tile leads to the checks before it knows what they found
+  await until(() => s.text("[data-checks]"), (text) => /to fix/.test(text));
   assert.match(await tile.innerText(), /1 to fix in Tiếng Việt[\s\S]*Pay now[\s\S]*trả ngay[\s\S]*Starts with a small letter/);
   assert.equal(await tile.evaluate((node) => node.scrollWidth - node.clientWidth), 0, "a long finding stays in its tile");
   await world.write({ "b.hi": { en: "Hi {name}", vi: "Chào" } });

@@ -144,6 +144,44 @@ test("a part of a page is drawn at once with what is kept, and again only when t
   await assert.rejects(follow("/v1/z", draw), { status: 500 });
 });
 
+test("a change that is on its way stays over what the server says without it, and is taken out when it fails", async () => {
+  const path = "/v1/projects/trip";
+  const name = async () => (await read(path)).name;
+  const named = (now) => (project) => void (project.name = now);
+  answers[path] = () => ({ name: "Trip" });
+  await read(path);
+  let fail;
+  patch(path, named("Lost"), new Promise((_, no) => (fail = no)));
+  const { promise, done } = later();
+  patch(path, named("Ferries"), promise);
+  assert.equal(await name(), "Ferries");
+  assert.equal(await ask(path), false, "an answer from before it is no news");
+  assert.equal(await name(), "Ferries");
+  // one that failed leaves the others as they are
+  fail(new Error("no network"));
+  await tick();
+  assert.equal(await name(), "Ferries");
+  // the server can have the change without having answered, so an answer that was asked for before says nothing of it
+  const slow = later();
+  answers[path] = () => slow.promise;
+  const before = ask(path);
+  done();
+  await tick();
+  slow.done({ name: "Trip" });
+  await before;
+  assert.equal(await name(), "Ferries");
+  // from here on the server knows it, and has the last word
+  answers[path] = () => ({ name: "Buses" });
+  await ask(path);
+  assert.equal(await name(), "Buses");
+  let refuse;
+  patch(path, named("Nothing"), new Promise((_, no) => (refuse = no)));
+  assert.equal(await name(), "Nothing");
+  refuse(new Error("no"));
+  await tick();
+  assert.equal(await name(), "Buses");
+});
+
 test("writes to the same thing go one after the other, whatever becomes of the one before", async () => {
   const log = [];
   const slow = later();

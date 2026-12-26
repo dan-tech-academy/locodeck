@@ -487,6 +487,7 @@
   "delivery.notApproved": "Chưa duyệt",
   "delivery.notBroughtBack": "Không dùng lại được",
   "delivery.notReplaced": "Địa chỉ vẫn như cũ",
+  "delivery.notSaved": "Chưa lưu được {name}",
   "delivery.notYours": "Người quản lý project này có thể tạo địa chỉ.",
   "delivery.nowLive": "Đang dùng phiên bản {version}",
   "delivery.older": "{n} bản cũ hơn",

@@ -79,13 +79,15 @@ export const formatPicker = (chosen) => html`<div class="fmt" data-formats>
     <div class="chips" role="group" aria-label="${t("formats.label")}" data-of>${ofGroup(formatOf(chosen).group, chosen)}</div>
   </div>`;
 
-/** A group that is opened has the format that was chosen in it last, or its first, so what comes out always shows. */
+/** A group that is opened has the format that was chosen in it last, or its first, so what comes out always shows.
+ * What this gives back tells which format a press on one of the buttons picks. */
 export function wireFormatPicker(picker, onPick) {
   const last = new Map(GROUPS.map((g) => [g.id, FORMATS.find((f) => f.group === g.id).id]));
+  const formatBehind = (btn) => btn.dataset.format || last.get(btn.dataset.kind);
   picker.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-kind], [data-format]");
     if (!btn || btn.getAttribute("aria-pressed") === "true") return;
-    const format = btn.dataset.format || last.get(btn.dataset.kind);
+    const format = formatBehind(btn);
     const { group } = formatOf(format);
     last.set(group, format);
     if (btn.dataset.kind) {
@@ -94,6 +96,7 @@ export function wireFormatPicker(picker, onPick) {
     } else for (const b of picker.querySelectorAll("[data-format]")) b.setAttribute("aria-pressed", String(b === btn));
     onPick(format);
   });
+  return formatBehind;
 }
 
 /** All of them as a menu, for openMenu(). */

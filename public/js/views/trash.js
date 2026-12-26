@@ -14,7 +14,7 @@ import { flip } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, emptyState, errorState, isAsking, pageBar, setBusy, sure, unask } from "../ui/widgets.js";
 import { chooser, chosenBar, paintTopBox, pickBox, topBox } from "./choose.js";
-import { langName, openProject, patiently } from "./shared.js";
+import { langName, notStored, openProject, patiently } from "./shared.js";
 import { KEPT_DAYS, byWhom, daysLeft, saysRenamed } from "./undo.js";
 
 const PAGE = 50;
@@ -343,7 +343,7 @@ export async function render(ctx) {
       back.set(item.id, reads);
     } catch (err) {
       back.delete(item.id);
-      toastError(err, t("trash.restoreFailed"));
+      notStored(err, t("trash.restoreFailed"), ctx.signal);
       if (ctx.signal.aborted || items.some((other) => other.id === item.id)) return;
       items.splice(items.includes(before) ? items.indexOf(before) + 1 : Math.min(at, items.length), 0, item);
       total += 1;

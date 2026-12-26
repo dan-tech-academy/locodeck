@@ -13,7 +13,7 @@ import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, errorBox, setBusy, share, showErrorBox } from "../ui/widgets.js";
 import { findingList, lengthShown } from "./findings.js";
 import { matchList } from "./matches.js";
-import { placeholdersOf } from "./shared.js";
+import { notStored, placeholdersOf } from "./shared.js";
 
 // Letters get smaller as a text gets longer.
 const sizeOf = (text) => (text.length > 240 ? "s" : text.length > 70 ? "m" : "");
@@ -460,7 +460,7 @@ export function stringEditor(options) {
         // it goes at once, also while the others wait for what is typed
         showSlips(shownSlips.filter((it) => it !== finding));
         ignore(finding).catch((err) => {
-          if (!box.isConnected) return toastError(err, t("editor.ignoreFailed"));
+          if (!box.isConnected) return notStored(err, t("editor.ignoreFailed"), signal);
           if (slips === left) {
             slips = found;
             showSlips();
