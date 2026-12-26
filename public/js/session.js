@@ -34,7 +34,7 @@ export function getMe() {
     const request = api("/v1/me")
       .then(({ user }) => {
         // somebody can have signed in since this was asked
-        if (mePromise === request) forgetCommentsOfOthers(user.id);
+        if (mePromise === request) forgetOthers(user.id);
         return user;
       })
       .catch((e) => {
@@ -233,7 +233,8 @@ export function setShownLanguages(slug, tags) {
 // for the person who typed them, so neither another page, a closed tab nor a session that ends loses one. With
 // the next person who signs in here they are gone, since whoever has the browser can read what it stores.
 let unkept = null;
-function forgetCommentsOfOthers(userId) {
+function forgetOthers(userId) {
+  for (const place of [...unsavedTexts().keys()].map((key) => JSON.parse(key))) if (place[0] && place[0] !== userId) dropText(place);
   if (unkept?.user !== userId) unkept = null;
   try {
     if (JSON.parse(localStorage.getItem(COMMENTS_KEY))?.user === userId) return;
@@ -276,7 +277,7 @@ export function begunComments(userId) {
 // Texts that were typed and could not be stored before their page was left. `place` is who typed one, the
 // project, the string and the language, so nobody else who signs in here comes upon it. Each is kept as
 // { text, over }, with the stored text it was typed over: by the next visit that can be another one.
-// They stay in the tab, also when it is loaded anew.
+// They stay in the tab, also when it is loaded anew, until somebody else signs in.
 let unsaved = null;
 let isUnsavedKept = true;
 function unsavedTexts() {
@@ -289,10 +290,12 @@ function unsavedTexts() {
   return unsaved;
 }
 function keepUnsaved() {
+  // one that was typed before the server said who is here has nobody to be stored for
+  const owned = [...unsaved].filter(([key]) => JSON.parse(key)[0]);
   try {
-    if (unsaved.size) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify([...unsaved]));
+    if (owned.length) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(owned));
     else sessionStorage.removeItem(UNSAVED_KEY);
-    isUnsavedKept = true;
+    isUnsavedKept = owned.length === unsaved.size;
   } catch {
     // without room in the browser they last as long as the page
     isUnsavedKept = false;

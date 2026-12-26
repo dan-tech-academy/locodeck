@@ -9,7 +9,7 @@ import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.document ??= {};
 const { commentText, moveNames, nameBefore, peopleFor, saysNobody } = await import("../public/js/views/comments.js");
-const { begunComments, clearSession, getMe } = await import("../public/js/session.js");
+const { begunComments, clearSession, dropText, getMe, holdsWork, keepText, keptText } = await import("../public/js/session.js");
 
 // ---------- the pure parts ----------
 
@@ -109,6 +109,37 @@ test("what somebody typed leaves the browser with the next person who signs in, 
   begunComments("bo").keep("y", { text: "Secret" });
   await signIn("ana");
   assert.equal(begunComments("bo").get("y"), null);
+});
+
+test("a text that could not be stored stays in the tab for its writer, and leaves it with the next person", async (t) => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  const real = globalThis.fetch;
+  Object.assign(globalThis, { localStorage: storage, sessionStorage: storage });
+  t.after(() => {
+    globalThis.fetch = real;
+    delete globalThis.localStorage;
+    delete globalThis.sessionStorage;
+  });
+  const signIn = (id) => {
+    clearSession();
+    globalThis.fetch = async () => Response.json({ user: { id } });
+    return getMe();
+  };
+  const place = ["ana", "shop", "k1", "vi"];
+  keepText(place, { text: "Secret", over: "" });
+  assert.match(JSON.stringify([...store]), /Secret/);
+  await signIn("ana");
+  assert.deepEqual([keptText(place).text, holdsWork()], ["Secret", false]);
+  await signIn("bo");
+  assert.equal(keptText(place), null);
+  assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
+  // before the server said who is here, it is kept in the page alone, which then has to stay
+  keepText([null, "shop", "k1", "vi"], { text: "Secret", over: "" });
+  assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
+  assert.equal(holdsWork(), true);
+  dropText([null, "shop", "k1", "vi"]);
+  assert.equal(holdsWork(), false);
 });
 
 // ---------- in a browser ----------

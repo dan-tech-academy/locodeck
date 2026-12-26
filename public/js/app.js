@@ -172,16 +172,20 @@ async function settleLanguage() {
 
 // Loads the app anew, unless that loses something: a text that only this tab has, or a message on the screen,
 // which can have the way back of an action.
-const startOver = () => !holdsWork() && !document.querySelector(".toast:not(.is-leaving)") && renew();
+const startOver = () => !holdsWork() && !messages().length && renew();
+const messages = () => [...document.querySelectorAll(".toast:not(.is-leaving)")];
 
 // Try again. The browser keeps a module that does not fit the others, so drawing its page once more fails like
 // the first time.
 async function again(btn) {
   const mine = seq;
+  const before = messages();
   if (current.isBroken && !holdsWork()) {
     setBusy(btn, true);
     const canLoad = (await isThere(PRESSED)) && (await isStored(PRESSED));
     if (mine !== seq) return;
+    // what was being stored failed: that is read first, and the next press loads the tab anew
+    if (messages().some((x) => !before.includes(x))) return void setBusy(btn, false);
     if (canLoad) return void location.reload();
   }
   await render();

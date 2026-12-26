@@ -7,7 +7,7 @@ import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
-import { VERSION, holding, isOutdated, isStored, isThere, renew, request } from "../public/js/version.js";
+import { PRESSED, VERSION, holding, isOutdated, isStored, isThere, renew, request } from "../public/js/version.js";
 
 globalThis.document ??= {};
 const { patiently } = await import("../public/js/views/shared.js");
@@ -58,6 +58,13 @@ test("a tab is loaded anew neither when it is young nor while something is store
   assert.equal(loadsNow(), false);
   now += 1001;
   assert.deepEqual([await isStored(0), loadsNow()], [true, true]);
+  // a press waits for it
+  const later = request("/v1/x", { method: "PUT" });
+  const stored = isStored(5000);
+  arrive();
+  await later;
+  now += 1001;
+  assert.equal(await stored, true);
   // reading holds nothing
   const read = request("/v1/x");
   assert.equal(loadsNow(), true);
@@ -66,10 +73,12 @@ test("a tab is loaded anew neither when it is young nor while something is store
 
   // two writes that belong together, with a wait between them that the server asked for
   let asked = 0;
+  let isGoing = true;
+  t.after(() => (isGoing = false));
   const both = patiently(async () => {
     if (asked++) return "done";
     throw Object.assign(new Error("wait"), { code: "rate_limited", details: { retry_after: 10 } });
-  }, { going: () => true });
+  }, { going: () => isGoing });
   await new Promise((go) => setImmediate(go));
   now += 9000;
   assert.equal(loadsNow(), false);
@@ -87,6 +96,9 @@ test("a tab is loaded anew neither when it is young nor while something is store
   assert.deepEqual([await isThere(), await isOutdated()], [false, false]);
   answer = async () => new Response("{}", { headers: { "locodeck-version": VERSION } });
   assert.deepEqual([await isOutdated(), await isThere()], [false, true]);
+  // a press waits longer for the answer than a change of page
+  answer = () => new Promise((go) => setTimeout(go, 1500, new Response("{}")));
+  assert.deepEqual(await Promise.all([isThere(), isThere(PRESSED)]), [false, true]);
 });
 
 // From now on another version is live, whose Team page needs what the module it shares with others got with it.
@@ -197,6 +209,34 @@ test("a page that does not fit an open tab says so, and Try again brings it", { 
   const retry = s.page.locator('[data-action="retry"]');
   await retry.waitFor();
   assert.equal(await isMarked(s), true);
+  await retry.click();
+  await team(s).waitFor();
+  assert.equal(await isMarked(s), false);
+  await s.close();
+});
+
+test("Try again waits for what is being stored, and leaves the message that it failed on the screen", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { s } = await opened({ mayFail: true });
+  await deploy(s);
+  const cell = await s.write("home.seat", "vi");
+  let fail;
+  const isAsked = new Promise((asked) =>
+    s.page.route("**/translations", (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      fail = () => route.fulfill({ status: 500, json: { error: { code: "internal", message: "Internal error" } } });
+      asked();
+    }),
+  );
+  await cell.locator("textarea").fill("Ghế");
+  await go(s, "#/team");
+  await isAsked;
+  const retry = s.page.locator('[data-action="retry"]');
+  await retry.click();
+  await s.page.locator('[data-action="retry"][aria-busy="true"]').waitFor();
+  await fail();
+  await s.page.locator(".toast").waitFor();
+  await s.page.locator('[data-action="retry"]:not([aria-busy="true"])').waitFor();
+  assert.deepEqual([await isMarked(s), await s.page.locator(".toast").count()], [true, 1]);
   await retry.click();
   await team(s).waitFor();
   assert.equal(await isMarked(s), false);
