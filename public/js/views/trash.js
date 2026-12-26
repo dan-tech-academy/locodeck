@@ -1,10 +1,11 @@
 // The trash of a project: every string that was deleted in the last 30 days, with its translations. The
 // water beside it sinks as its days run out. It comes back in full, or goes for good.
 import { api, enc, projectPath } from "../api.js";
+import { t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { may } from "../rights.js";
 import { invalidateProject } from "../session.js";
-import { debounce, el, fmtDay, fmtNumber, html, parseDate, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { debounce, el, fmtDay, fmtNumber, html, parseDate, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
@@ -27,24 +28,24 @@ function rowMarkup(item, { edits }) {
   const days = daysOf(item);
   const tags = item.languages.length > MARKS ? item.languages.slice(0, MARKS - 1) : item.languages;
   return html`<li class="gone" data-id="${item.id}">
-    ${edits ? pickBox({ on: false, label: item.key, attrs: html`data-pick` }) : ""}
-    ${daysLeft(days, `Until ${fmtDay(item.deletes_at)}`)}
+    ${edits ? pickBox({ on: false, label: item.key, attrs: raw("data-pick") }) : ""}
+    ${daysLeft(days, t("trash.until", { day: fmtDay(item.deletes_at) }))}
     <div class="gone__say">
       <span class="src__key">${item.namespace === "default" ? "" : html`<span class="src__ns">${item.namespace}</span>`}<span>${item.key}</span></span>
-      <b class="gone__text" dir="auto">${item.base_text || html`<span class="muted">No text</span>`}</b>
+      <b class="gone__text" dir="auto">${item.base_text || html`<span class="muted">${t("trash.noText")}</span>`}</b>
       ${item.tags.length ? html`<span class="tags">${item.tags.map((tag) => html`<span class="tag"><span class="truncate">${tag}</span></span>`)}</span>` : ""}
     </div>
     <p class="gone__who t-label"><span>${byWhom(item.by)}, ${timeAgo(item.deleted_at)}</span>
       <span class="did__in">${tags.map((tag) => html`<i class="may__in ${langClass(tag)}" data-tip="${langName({ tag })}">${tag}</i>`)}${item.languages.length > tags.length ? html`<i class="may__in l-off">+${item.languages.length - tags.length}</i>` : ""}</span></p>
-    ${edits ? html`<button type="button" class="btn" data-restore aria-label="Restore ${item.key}">${icon("undo")}<span>Restore</span></button>` : ""}
+    ${edits ? html`<button type="button" class="btn" data-restore aria-label="${t("trash.restoreIt", { key: item.key })}">${icon("undo")}<span>${t("do.restore")}</span></button>` : ""}
   </li>`;
 }
 
 export async function render(ctx) {
   const { slug } = ctx.params;
   let q = (ctx.query.get("q") || "").trim();
-  ctx.setTitle("Trash");
-  setHtml(ctx.root, html`${pageBar({ title: "Trash" })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="gone bone"></li>`)}</ul></div>`);
+  ctx.setTitle(t("trash.title"));
+  setHtml(ctx.root, html`${pageBar({ title: t("trash.title") })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="gone bone"></li>`)}</ul></div>`);
   // what reads the list with the search of now
   const listPaths = () => {
     const held = q ? `&search=${enc(q)}` : "";
@@ -57,7 +58,7 @@ export async function render(ctx) {
   const [project, first] = loaded;
   const edits = may(project.access, "edit");
   const manages = may(project.access, "manage");
-  ctx.setTitle("Trash", project.name);
+  ctx.setTitle(t("trash.title"), project.name);
 
   let items = [];
   // where the rest of the list begins: everything after it was deleted before what is on the page
@@ -69,13 +70,13 @@ export async function render(ctx) {
 
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Trash", actions: manages ? html`<button type="button" class="btn btn--bad btn--lg" data-empty hidden>${icon("trash")}<span>Empty</span></button>` : "" })}
+    html`${pageBar({ title: t("trash.title"), actions: manages ? html`<button type="button" class="btn btn--bad btn--lg" data-empty hidden>${icon("trash")}<span>${t("trash.empty")}</span></button>` : "" })}
     <div class="texts">
-      <div class="tools">${edits ? topBox : ""}<label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search the trash" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits></span></label></div>
-      <ul class="bin" aria-label="Deleted strings"></ul>
+      <div class="tools">${edits ? topBox : ""}<label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="${t("menu.search")}" aria-label="${t("trash.search")}" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits></span></label></div>
+      <ul class="bin" aria-label="${t("trash.list")}"></ul>
       <div data-dock></div>
       <div data-none></div>
-      <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-next>More</button></div>
+      <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-next>${t("do.more")}</button></div>
     </div>`,
   );
   const $ = (sel) => ctx.root.querySelector(sel);
@@ -112,8 +113,8 @@ export async function render(ctx) {
     ending.unobserve(more);
     if (cursor) ending.observe(more);
     if (items.length) setHtml($("[data-none]"), "");
-    else if (q) setHtml($("[data-none]"), emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: "No match", actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>Show all</button>` }));
-    else setHtml($("[data-none]"), emptyState({ icon: "trash", shape: "cookie12", palette: "mint", title: "Nothing in the trash", actions: html`<a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">Strings</a>` }));
+    else if (q) setHtml($("[data-none]"), emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: t("menu.none"), actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>${t("do.showAll")}</button>` }));
+    else setHtml($("[data-none]"), emptyState({ icon: "trash", shape: "cookie12", palette: "mint", title: t("trash.nothing"), actions: html`<a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">${t("word.strings")}</a>` }));
     paintChoice();
   };
 
@@ -144,7 +145,7 @@ export async function render(ctx) {
       listing = null;
       $("[data-loading]").hidden = true;
       if (how !== "new") {
-        toastError(err, "Didn’t load");
+        toastError(err, t("oops.load"));
         return;
       }
       [items, cursor, total] = [[], null, 0];
@@ -160,7 +161,7 @@ export async function render(ctx) {
     // everything was chosen in the list before this one
     if (how === "new" && choice.everything) choice.clear();
     take(how === "more" ? [...items, ...got] : got, next);
-    if (how === "new") announce(plural(total, "string"));
+    if (how === "new") announce(t("strings.count", { n: total }));
   };
   const take = (now, next) => {
     const seen = new Set();
@@ -177,9 +178,9 @@ export async function render(ctx) {
 
   const act = (name, does, ic, cls = "") => html`<button type="button" class="act${cls}" data-do="${does}">${icon(ic)}<span>${name}</span></button>`;
   const bar = chosenBar({
-    label: "Chosen strings",
+    label: t("strings.chosenOnes"),
     signal: ctx.signal,
-    acts: html`${act("Restore", "restore", "undo")}${manages ? act("Delete for good", "purge", "trash") : ""}`,
+    acts: html`${act(t("do.restore"), "restore", "undo")}${manages ? act(t("trash.purge"), "purge", "trash") : ""}`,
     onOver: () => {
       choice.clear();
       paintChoice();
@@ -187,7 +188,7 @@ export async function render(ctx) {
     },
     onEverything: () => {
       choice.takeEverything(total);
-      announce(`All ${fmtNumber(total)} chosen`);
+      announce(t("strings.chosenAll", { n: total }));
       paintChoice();
     },
   });
@@ -223,8 +224,8 @@ export async function render(ctx) {
   };
   const saysRestored = ({ restored, missing }) => {
     const renamed = restored.filter((r) => r.renamed_from);
-    const detail = [saysRenamed(renamed) || (restored.length === 1 ? restored[0].key : ""), missing.length ? (missing.length === 1 ? "1 is gone already" : `${fmtNumber(missing.length)} are gone already`) : ""].filter(Boolean).join(". ");
-    toast(restored.length ? `${plural(restored.length, "string")} back` : "Nothing came back", { type: restored.length ? "success" : "info", detail, duration: renamed.length ? 9000 : undefined });
+    const detail = [saysRenamed(renamed) || (restored.length === 1 ? restored[0].key : ""), missing.length ? t("trash.gone", { n: missing.length }) : ""].filter(Boolean).join(". ");
+    toast(restored.length ? t("trash.restored", { n: restored.length }) : t("trash.restoredNothing"), { type: restored.length ? "success" : "info", detail, duration: renamed.length ? 9000 : undefined });
   };
 
   // `about` is what idsOf() found. When all of it is done nothing is left of the choice, unless somebody
@@ -256,7 +257,7 @@ export async function render(ctx) {
   };
   const restoreMany = async () => {
     const sum = { restored: [], missing: [] };
-    await many({ say: "Restoring", failed: "Didn’t restore" }, idsOf(choice.everything), (ids) => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids } }), (res) => {
+    await many({ say: t("trash.restoring"), failed: t("trash.restoreFailed") }, idsOf(choice.everything), (ids) => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids } }), (res) => {
       sum.restored.push(...res.restored);
       sum.missing.push(...res.missing);
     });
@@ -264,10 +265,10 @@ export async function render(ctx) {
   };
   const purge = async (ids) => {
     let deleted = 0;
-    await many({ say: "Deleting for good", failed: "Didn’t delete" }, { ids, rest: null }, (part) => api(projectPath(slug, "/trash"), { method: "DELETE", body: { ids: part } }), (res) => {
+    await many({ say: t("trash.purging"), failed: t("trash.purgeFailed") }, { ids, rest: null }, (part) => api(projectPath(slug, "/trash"), { method: "DELETE", body: { ids: part } }), (res) => {
       deleted += res.deleted;
     });
-    if (deleted) toast(`${plural(deleted, "string")} deleted for good`);
+    if (deleted) toast(t("trash.purged", { n: deleted }));
   };
   const askNoMore = () => {
     for (const btn of ctx.root.querySelectorAll('[data-empty], [data-do="purge"]')) unask(btn);
@@ -294,13 +295,13 @@ export async function render(ctx) {
         ids = await rest({ going: () => !ctx.signal.aborted && pressed === mine && q === found && choice.turn === turn });
       } catch (err) {
         ids = null;
-        if (!ctx.signal.aborted) toastError(err, "Didn’t count");
+        if (!ctx.signal.aborted) toastError(err, t("trash.countFailed"));
       }
       setBusy(btn, false);
       if (!ids || bar.running || ctx.signal.aborted || pressed !== mine || q !== found || choice.turn !== turn) return;
     }
     counted.set(btn, ids);
-    sure(btn, what, `Delete ${fmtNumber(ids.length)}?`);
+    sure(btn, what, t("trash.ask", { n: ids.length }));
   };
   const restoreOne = async (btn, item) => {
     const at = items.indexOf(item);
@@ -310,7 +311,7 @@ export async function render(ctx) {
       saysRestored(res);
     } catch (err) {
       setBusy(btn, false);
-      if (!ctx.signal.aborted) toastError(err, "Didn’t restore");
+      if (!ctx.signal.aborted) toastError(err, t("trash.restoreFailed"));
       return;
     }
     invalidateProject(slug);
@@ -351,7 +352,7 @@ export async function render(ctx) {
   const choose = (btn, range) => {
     choice.press(itemOf(btn), range);
     paintChoice();
-    if (range) announce(`${fmtNumber(choice.size)} chosen`);
+    if (range) announce(t("strings.chosen", { n: choice.size }));
   };
   list.addEventListener("mousedown", (e) => e.shiftKey && e.target.closest("[data-pick]") && e.preventDefault());
   list.addEventListener("keydown", (e) => {
@@ -375,7 +376,7 @@ export async function render(ctx) {
       else if (btn.dataset.action === "pick-shown") {
         choice.flipShown();
         paintChoice();
-        announce(choice.size ? `${fmtNumber(choice.size)} chosen` : "None chosen");
+        announce(choice.size ? t("strings.chosen", { n: choice.size }) : t("strings.chosenNone"));
       } else if ("restore" in btn.dataset) restoreOne(btn, itemOf(btn));
       else if ("next" in btn.dataset) load("more");
       else if ("all" in btn.dataset) {
@@ -383,9 +384,9 @@ export async function render(ctx) {
         find("");
         search.focus({ preventScroll: true });
       } else if ("empty" in btn.dataset) {
-        purgeAfterAsking(btn, "Delete everything in the trash for good", true);
+        purgeAfterAsking(btn, t("trash.askAll"), true);
       } else if (btn.dataset.do === "restore") restoreMany();
-      else if (btn.dataset.do === "purge") purgeAfterAsking(btn, "Delete the chosen ones for good", choice.everything);
+      else if (btn.dataset.do === "purge") purgeAfterAsking(btn, t("trash.askChosen"), choice.everything);
     },
     { signal: ctx.signal },
   );
