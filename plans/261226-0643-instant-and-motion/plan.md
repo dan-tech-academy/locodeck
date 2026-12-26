@@ -1,6 +1,6 @@
 # Every press answers at once, and pages move into each other
 
-Status: in progress, started 2026-12-26. Issue: [#90](https://github.com/dan-tech-academy/locodeck/issues/90). What the owner saw and chose: [preview](../reports/261226-0612-advise-motion-preview.html), at its middle strength.
+Status: built and checked on 2026-12-26, waits for the owner's review of the pull request. Issue: [#90](https://github.com/dan-tech-academy/locodeck/issues/90). What the owner saw and chose: [preview](../reports/261226-0612-advise-motion-preview.html), at its middle strength.
 
 ## Outcome
 
@@ -10,17 +10,17 @@ The dashboard and the public pages of locodeck answer at once and move without a
 
 Measured with 200 ms added to every call of the API and a project of 150 strings.
 
-| | What | Before |
-|---|---|---|
-| 1 | A page of the dashboard that was open before shows its content within 100 ms, without placeholders, and what changed meanwhile comes in where it stands | 215 to 536 ms |
-| 2 | A page that was not open yet is read ahead when the pointer rests on its link or a finger touches it. While its data is not there the page before stays; at no moment is there nothing | placeholders |
-| 3 | Saving, approving, switching, renaming, adding and deleting change the page within 50 ms, and one can type on at once | 259 ms |
-| 4 | When a save fails or there is no network, the text that was typed is still there, its line is marked, and a button saves it again | |
-| 5 | Dialogs, menus, messages and lines come and go with motion, which never holds up a press or a key | |
-| 6 | No task longer than 50 ms while Strings opens | 62 to 66 ms |
-| 7 | The public pages follow each other without a white flash, and can be read without JavaScript | |
-| 8 | Whoever asks for reduced motion sees none | |
-| 9 | All tests pass, old and new, and a pull request with videos of before and after waits for the owner | 1,594 pass |
+| | What | Before | After |
+|---|---|---|---|
+| 1 | A page of the dashboard that was open before shows its content within 100 ms, without placeholders, and what changed meanwhile comes in where it stands | 215 to 530 ms | 15 to 52 ms |
+| 2 | A page that was not open yet is read ahead when the pointer rests on its link or a finger touches it. While its data is not there the page before stays; at no moment is there nothing | placeholders | no empty frame on 13 pages |
+| 3 | Saving, approving, switching, renaming, adding and deleting change the page within 50 ms, and one can type on at once | 259 ms | 2 to 21 ms |
+| 4 | When a save fails or there is no network, the text that was typed is still there, its line is marked, and a button saves it again | | also after the page was left or loaded anew |
+| 5 | Dialogs, menus, messages and lines come and go with motion, which never holds up a press or a key | | tested |
+| 6 | No task longer than 50 ms while Strings opens | 67 ms | none |
+| 7 | The public pages follow each other without a white flash, and can be read without JavaScript | | none empty of 615 frames, the same words on 9 pages |
+| 8 | Whoever asks for reduced motion sees none | | nothing moves |
+| 9 | All tests pass, old and new, and a pull request with videos of before and after waits for the owner | 1,594 pass | |
 
 Out of scope: layout, colours and copy as they are; working offline; several people on one text at the same time; merging, deploying and raising the version.
 
@@ -53,4 +53,4 @@ Out of scope: layout, colours and copy as they are; working offline; several peo
 | 3 | Overview, projects, settings, team, notifications | done |
 | 4 | Glossary, memory, checks, files, delivery, connect, plan | done |
 | 5 | Public pages | done |
-| 6 | Measuring, review by somebody who did not write it, videos, pull request | in progress |
+| 6 | Measuring, review by somebody who did not write it, videos, pull request | done |

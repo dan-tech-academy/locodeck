@@ -29,11 +29,13 @@ The [README](README.md#develop) says what is in which folder.
 ```bash
 npm test                # every suite
 npm test -- cli mcp     # only test/cli.test.mjs and test/mcp.test.mjs
+node scripts/measure-dashboard.mjs   # how quick the dashboard of the server at localhost:8787 is
 ```
 
 - Do not edit `worker/`, `public/` or `site/` while tests run. The server starts anew when a file there changes, and tests fail for that reason alone.
 - Tests in a browser are skipped without Playwright: `npm install --no-save playwright && npx playwright install chromium`.
 - Tests that render React are skipped without its packages: `npm ci --prefix packages/react`.
+- Measure the dashboard while nothing else runs. It makes accounts and projects of its own on that server, and fails when a page or a change is slower than it should be.
 - A new suite needs its name in one of the lists of `test/run.mjs`, which say what it runs beside.
 
 ## What belongs to a change
