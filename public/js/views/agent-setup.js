@@ -3,8 +3,9 @@
 // holds no secret: the agent asks for access with `locodeck login --project`, and the user approves
 // it on the #/device page. While the prompt is on screen the page watches for the first strings.
 import { api, projectPath, enc } from "../api.js";
+import { t } from "../i18n.js";
 import { getProject, invalidateProject } from "../session.js";
-import { html, plural, setHtml } from "../ui/dom.js";
+import { html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { bones, chip, copyButton, errorBox, showErrorBox } from "../ui/widgets.js";
 import { openDialog } from "../ui/dialog.js";
@@ -15,24 +16,24 @@ const POLL_FOR_MS = 30 * 60 * 1000;
 
 // What to know before pasting it. The key the agent gets reads and writes this project only.
 export const agentFacts = () =>
-  html`<p class="t-sub">Your agent shows you a code. Approve only when the page shows the same one.</p>
-    <p class="chips">${chip("No key inside", "", { icon: "shield-check" })}${chip("This project only", "", { icon: "lock" })}${chip("Revoke it in Settings", "", { icon: "key" })}</p>`;
+  html`<p class="t-sub">${t("agentSetup.sameCode")}</p>
+    <p class="chips">${chip(t("agentSetup.noKey"), "", { icon: "shield-check" })}${chip(t("agentSetup.thisProject"), "", { icon: "lock" })}${chip(t("agentSetup.revoke"), "", { icon: "key" })}</p>`;
 
-const waitingLine = html`<span class="wiggle" aria-hidden="true"></span><span>Listening for your agent</span>`;
+const waitingLine = () => html`<span class="wiggle" aria-hidden="true"></span><span>${t("agentSetup.listening")}</span>`;
 
 const arrivedLine = (slug, count) =>
-  html`<span class="shape s-cookie9 l-mint" style="--size: 48px" aria-hidden="true">${icon("check")}</span><span class="grow">${plural(count, "string")} in</span><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">See them</a>`;
+  html`<span class="shape s-cookie9 l-mint" style="--size: 48px" aria-hidden="true">${icon("check")}</span><span class="grow">${t("agentSetup.arrived", { n: count })}</span><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">${t("agentSetup.see")}</a>`;
 
 // Watches a project for its agent's strings while `line` is on the page and the tab is visible, and
 // writes there what it sees. `from` is how many there were before the prompt was handed out.
 export function watchForStrings(line, { slug, signal, from = 0, onArrived }) {
   const started = Date.now();
   let last = from;
-  setHtml(line, waitingLine);
+  setHtml(line, waitingLine());
   const tick = async () => {
     if (signal.aborted || !line.isConnected) return;
     if (Date.now() - started > POLL_FOR_MS) {
-      if (last === from) line.textContent = "Stopped listening. Reload to look again.";
+      if (last === from) line.textContent = t("agentSetup.stopped");
       return;
     }
     if (document.visibilityState === "visible") {
@@ -60,8 +61,8 @@ export function watchForStrings(line, { slug, signal, from = 0, onArrived }) {
 export function agentSetupDialog(slug, { onKeys }) {
   let arrived = false;
   const d = openDialog({
-    title: "Ask your agent",
-    description: "Paste this into Claude Code, Cursor, Codex or another coding agent.",
+    title: t("agentSetup.title"),
+    description: t("agentSetup.paste"),
     size: "lg",
     hideCancel: true,
     body: html`<div class="agent l-violet" data-agent>${bones(4)}</div>`,
@@ -74,8 +75,8 @@ export function agentSetupDialog(slug, { onKeys }) {
       const prompt = agentSetupPrompt({ project });
       setHtml(
         box,
-        html`<pre class="codebox agent__prompt" tabindex="0" aria-label="Prompt"><code>${prompt}</code></pre>
-          ${copyButton(prompt, { label: "Copy prompt", withLabel: true, variant: "lang", size: "xl" })}
+        html`<pre class="codebox agent__prompt" tabindex="0" aria-label="${t("agentSetup.prompt")}"><code>${prompt}</code></pre>
+          ${copyButton(prompt, { label: t("agentSetup.copy"), withLabel: true, variant: "lang", size: "xl" })}
           ${agentFacts()}
           <p class="wait" role="status" data-wait></p>`,
       );

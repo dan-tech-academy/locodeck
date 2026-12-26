@@ -1,17 +1,21 @@
 // A tile that lists what someone made: keys, webhooks, tokens. "New" opens a form inside the tile,
 // what the API shows only once stays on top until the page is left, and "Revoke" asks once.
 import { api, enc } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { fmtDay, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { toastError } from "../ui/toast.js";
 import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
 import { creatorLabel, pausedReason } from "../team.js";
 
-export const SCOPES = [
-  { id: "read", label: "Read", icon: "eye" },
-  { id: "write", label: "Write", icon: "pencil" },
-  { id: "translate", label: "Translate", icon: "sparkle" },
-];
+const scope = (id, icon, name) => ({
+  id,
+  icon,
+  get label() {
+    return t(name);
+  },
+});
+export const SCOPES = [scope("read", "eye", "owned.read"), scope("write", "pencil", "owned.write"), scope("translate", "sparkle", "do.translate")];
 
 // Chips to turn on and off, each one a checkbox called `name`. An option is { id, label, icon, tip }.
 export function choices(name, label, options, on) {
@@ -23,13 +27,16 @@ export function choices(name, label, options, on) {
 // What a key may do, as icons that stand in columns below each other.
 export function scopeIcons(scopes) {
   const can = SCOPES.filter((s) => scopes.includes(s.id));
-  return html`<span class="can" role="img" aria-label="Can ${can.map((s) => s.label.toLowerCase()).join(", ")}">${SCOPES.map((s) => html`<span class="${can.includes(s) ? "" : "is-off"}" data-tip="${s.label}">${icon(s.icon)}</span>`)}</span>`;
+  return html`<span class="can" role="img" aria-label="${t("owned.can", { scopes: can.map((s) => s.label.toLowerCase()).join(", ") })}">${SCOPES.map((s) => html`<span class="${can.includes(s) ? "" : "is-off"}" data-tip="${s.label}">${icon(s.icon)}</span>`)}</span>`;
 }
 
 // How old a key, a token or a log-in is and whether anything uses it: "Since 21 December, used 2 hours
-// ago". `before` is what stands in front of that.
-export function ageLine(item, before = "") {
-  return html`${before ? `${before}, since` : "Since"} ${fmtDay(item.created_at)}, ${item.last_used_at ? html`used ${timeAgo(item.last_used_at)}` : "never used"}`;
+// ago". `site` is what stands in front of that.
+export function ageLine(item, site = "") {
+  const day = fmtDay(item.created_at);
+  if (!item.last_used_at) return site ? t("owned.unusedAt", { site, day }) : t("owned.unused", { day });
+  const time = timeAgo(item.last_used_at);
+  return site ? rich("owned.usedAt", { site, day, time }) : rich("owned.used", { day, time });
 }
 
 // The middle of a key's or webhook's row: its name, what `added` says about it, who made it when a
@@ -37,13 +44,13 @@ export function ageLine(item, before = "") {
 // the API). "On hold", not "Paused": a webhook that is switched off is the one people call paused.
 export function createdCell(label, item, what, added = "") {
   const by = creatorLabel(item);
-  const line = added && by ? html`${added}, ${by[0].toLowerCase()}${by.slice(1)}` : added || by;
-  return html`<span class="grow"><b>${label}${item.paused ? html` ${chip("On hold", "warn")}` : ""}</b>${line ? html`<span class="t-label">${line}</span>` : ""}${item.paused ? html`<span class="t-label">${pausedReason(item, what)}</span>` : ""}</span>`;
+  const line = added && by ? rich("owned.addedBy", { added, name: item.created_by.name.trim() }) : added || by;
+  return html`<span class="grow"><b>${label}${item.paused ? html` ${chip(t("owned.onHold"), "warn")}` : ""}</b>${line ? html`<span class="t-label">${line}</span>` : ""}${item.paused ? html`<span class="t-label">${pausedReason(item, what)}</span>` : ""}</span>`;
 }
 
 export function ownedTile({ id, title, cls = "" }) {
   return html`<section class="tile list${cls ? ` ${cls}` : ""}" data-owned="${id}" aria-labelledby="${id}-title">
-    <div class="list__top"><h2 class="t-head" id="${id}-title">${title}</h2><button type="button" class="btn btn--lg" data-new aria-expanded="false" aria-describedby="${id}-title">${icon("plus")}<span>New</span></button></div>
+    <div class="list__top"><h2 class="t-head" id="${id}-title">${title}</h2><button type="button" class="btn btn--lg" data-new aria-expanded="false" aria-describedby="${id}-title">${icon("plus")}<span>${t("owned.new")}</span></button></div>
     <div data-make hidden></div>
     <div data-fresh hidden></div>
     <div data-list>${bones(2)}</div>
@@ -59,7 +66,7 @@ export function makerForm({ fields, end = "", submit, cancel = "" }) {
 
 // A secret that is on screen once, and never again.
 export function freshSecret(secret, { label, note, code = secret }) {
-  return html`<div class="fresh in">${codeBlock(code, { lang: "", label })}<p class="t-label">Shown once. ${note}</p></div>`;
+  return html`<div class="fresh in">${codeBlock(code, { lang: "", label })}<p class="t-label">${t("owned.once")} ${note}</p></div>`;
 }
 
 // Runs a form in place: `send(FormData)` does the work, and an error stays with the form.
@@ -91,7 +98,7 @@ export function wireMaker(form, { signal, busy, send, onDone }) {
 // what is shown once for one just made, `row` an <li data-id>, `empty` the line for none, and `what`
 // the name for a screen reader. `only` picks what the tile lists out of what the API sends; `onPaint`
 // runs after every drawing of the list, with everything.
-export function owned(tile, { signal, path, form, body, busy = "Making", fresh, row, empty, what, only = () => true, onPaint = () => {} }) {
+export function owned(tile, { signal, path, form, body, busy = t("doing.making"), fresh, row, empty, what, only = () => true, onPaint = () => {} }) {
   const $ = (sel) => tile.querySelector(sel);
   const [make, once, list, opener] = [$("[data-make]"), $("[data-fresh]"), $("[data-list]"), $("[data-new]")];
   let items = [];
@@ -110,7 +117,7 @@ export function owned(tile, { signal, path, form, body, busy = "Making", fresh, 
       paint();
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
-      setHtml(list, html`${errorBox({ box: true })}<p><button type="button" class="btn" data-again>${icon("refresh-cw")}<span>Try again</span></button></p>`);
+      setHtml(list, html`${errorBox({ box: true })}<p><button type="button" class="btn" data-again>${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button></p>`);
       showErrorBox(list.querySelector(".oops"), err);
     }
   };
@@ -119,13 +126,13 @@ export function owned(tile, { signal, path, form, body, busy = "Making", fresh, 
     make.hidden = true;
     make.replaceChildren();
     opener.setAttribute("aria-expanded", "false");
-    setHtml(opener, html`${icon("plus")}<span>New</span>`);
+    setHtml(opener, html`${icon("plus")}<span>${t("owned.new")}</span>`);
   };
   const open = () => {
     setHtml(make, form());
     make.hidden = false;
     opener.setAttribute("aria-expanded", "true");
-    setHtml(opener, html`${icon("x")}<span>Close</span>`);
+    setHtml(opener, html`${icon("x")}<span>${t("do.close")}</span>`);
     const f = make.querySelector("form");
     wireMaker(f, {
       signal,
@@ -175,7 +182,7 @@ export function owned(tile, { signal, path, form, body, busy = "Making", fresh, 
       if (!btn) return;
       const id = btn.closest("[data-id]").dataset.id;
       const item = items.find((i) => String(i.id) === id);
-      if (!item || !sure(btn, `${btn.textContent.trim()} ${what(item)}`)) return;
+      if (!item || !sure(btn)) return;
       setBusy(btn, true);
       try {
         await remove(id);
@@ -183,7 +190,7 @@ export function owned(tile, { signal, path, form, body, busy = "Making", fresh, 
       } catch (err) {
         if (signal.aborted) return;
         setBusy(btn, false);
-        toastError(err, `Still there: ${what(item)}`);
+        toastError(err, t("owned.stillThere", { what: what(item) }));
       }
     },
     { signal },

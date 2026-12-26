@@ -2,16 +2,19 @@
 // its form: what can change in it is a field, filled from a project of the person looking. A GET is
 // sent from here; any other call is copied as curl. What a call does in full is one press away.
 import { api, authFetch } from "../api.js";
+import { listOf, rich, t } from "../i18n.js";
 import { getProject, lastProject, listProjects } from "../session.js";
 import { parseHash, setPath } from "../router.js";
 import { answerExample, callsOf, curlOf, fieldsOf, groupsOf, limitsOf, makeDeref, sectionsOf, slotsOf, typeLabel, urlOf } from "../openapi.js";
-import { debounce, esc, fmtBytes, html, plural, raw, setHtml } from "../ui/dom.js";
+import { debounce, esc, fmtBytes, html, raw, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { bones, chip, codeBlock, copyButton, emptyState, highlight, setBusy } from "../ui/widgets.js";
 import { exampleFacts } from "./shared.js";
 
 const COLOR = { get: "sky", post: "mint", put: "amber", patch: "violet", delete: "coral" };
+// the group that is ours, by the name it has in addresses; the others have the names of the document
 const BASICS = "Basics";
+const groupName = (group) => (group === BASICS ? t("apiPage.basics") : group);
 // open when the address names no call
 const FIRST = "exportTranslations";
 // a real answer longer than this is cut on screen
@@ -81,26 +84,26 @@ function fields(title, rows, deref) {
   if (!rows.length) return "";
   return html`<section class="stack"><h3 class="t-title">${title}</h3><ul class="flds">${rows.map((r) => {
     const said = sayField(r.text, limitsOf(r.schema, deref));
-    return html`<li style="--depth: ${r.depth || 0}"><p class="flds__head"><code>${r.name}</code><span class="t-label">${typeLabel(r.schema, deref)}${r.required ? ", required" : ""}</span></p>${said ? markdown(said) : ""}</li>`;
+    return html`<li style="--depth: ${r.depth || 0}"><p class="flds__head"><code>${r.name}</code><span class="t-label">${r.required ? t("apiPage.required", { type: typeLabel(r.schema, deref) }) : typeLabel(r.schema, deref)}</span></p>${said ? markdown(said) : ""}</li>`;
   })}</ul></section>`;
 }
 
 // ---------- one entry of the list: a call, an event or a part of the introduction ----------
 
 const pill = (entry) => (entry.prose ? html`<span class="verb l-peri">${icon("book-open")}</span>` : html`<span class="verb l-${COLOR[entry.method] || "peri"}">${entry.method.toUpperCase()}</span>`);
-const place = (entry) => (entry.prose ? "" : html`<code>${entry.event ? "your webhook URL" : entry.path}</code>`);
+const place = (entry) => (entry.prose ? "" : html`<code>${entry.event ? t("apiPage.yourUrl") : entry.path}</code>`);
 
 const shutEntry = (entry) => html`<a class="call" href="#/api/${entry.id}" data-open aria-expanded="false">${pill(entry)}<b>${entry.name}</b>${place(entry)}</a>`;
 
 const entryHead = (entry) =>
-  html`<div class="call__head">${pill(entry)}<h2 class="t-head" id="call-title">${entry.name}</h2>${entry.old ? chip("Deprecated", "warn", { icon: "alert-triangle" }) : ""}<button type="button" class="btn btn--text btn--icon" data-shut aria-label="Close">${icon("x")}</button></div>`;
+  html`<div class="call__head">${pill(entry)}<h2 class="t-head" id="call-title">${entry.name}</h2>${entry.old ? chip(t("apiPage.deprecated"), "warn", { icon: "alert-triangle" }) : ""}<button type="button" class="btn btn--text btn--icon" data-shut aria-label="${t("do.close")}">${icon("x")}</button></div>`;
 
 const proseEntry = (entry) => html`<section class="tile call--open l-peri in" aria-labelledby="call-title">${entryHead(entry)}<div class="md">${markdown(entry.text)}</div></section>`;
 
 function tokenChips(call) {
   if (call.event) return "";
-  if (!call.tokens.length) return chip("No key", "lang", { icon: "globe" });
-  return html`${call.tokens.includes("user_pat") ? chip("Token", "lang", { icon: "key" }) : ""}${call.tokens.includes("project_api_key") ? chip(call.scopes.length ? `API key, ${call.scopes.join(" and ")}` : "API key", "lang", { icon: "key" }) : ""}`;
+  if (!call.tokens.length) return chip(t("apiPage.noKey"), "lang", { icon: "globe" });
+  return html`${call.tokens.includes("user_pat") ? chip(t("apiPage.token"), "lang", { icon: "key" }) : ""}${call.tokens.includes("project_api_key") ? chip(call.scopes.length ? t("apiPage.keyFor", { scopes: listOf(call.scopes) }) : t("apiPage.key"), "lang", { icon: "key" }) : ""}`;
 }
 
 const callEntry = (call, more) =>
@@ -112,15 +115,15 @@ const callEntry = (call, more) =>
     <div class="call__pair${call.body ? " is-two" : ""}">
       ${call.body
         ? call.body.json
-          ? html`<label class="codebox call__body"><span class="sr-only">Body</span><textarea data-body rows="${Math.max(4, call.body.example.split("\n").length)}" spellcheck="false" ${call.event ? html`readonly` : ""}></textarea></label>`
-          : html`<div class="codebox call__body"><p>${call.body.text ? raw(inline(call.body.text)) : "A file, sent as it is"}</p><p class="chips">${call.body.types.map((t) => chip(t.split("/")[1], "ink"))}</p></div>`
+          ? html`<label class="codebox call__body"><span class="sr-only">${t("apiPage.body")}</span><textarea data-body rows="${Math.max(4, call.body.example.split("\n").length)}" spellcheck="false" ${call.event ? html`readonly` : ""}></textarea></label>`
+          : html`<div class="codebox call__body"><p>${call.body.text ? raw(inline(call.body.text)) : t("apiPage.file")}</p><p class="chips">${call.body.types.map((t) => chip(t.split("/")[1], "ink"))}</p></div>`
         : ""}
       <div class="codebox call__back" data-answer></div>
     </div>
     <div class="row">
-      ${call.method === "get" ? html`<button type="button" class="btn btn--lang btn--lg" data-send>${icon("send")}<span>Send</span></button>` : ""}
-      ${call.event ? "" : copyButton("", { label: "Copy curl", withLabel: true, variant: call.method === "get" ? "block" : "lang", size: "lg" })}
-      <button type="button" class="btn btn--text btn--lg" data-more aria-expanded="${String(more)}">${icon("book-open")}<span>Details</span></button>
+      ${call.method === "get" ? html`<button type="button" class="btn btn--lang btn--lg" data-send>${icon("send")}<span>${t("do.send")}</span></button>` : ""}
+      ${call.event ? "" : copyButton("", { label: t("apiPage.copyCurl"), withLabel: true, variant: call.method === "get" ? "block" : "lang", size: "lg" })}
+      <button type="button" class="btn btn--text btn--lg" data-more aria-expanded="${String(more)}">${icon("book-open")}<span>${t("apiPage.details")}</span></button>
     </div>
     <div class="call__more" data-details hidden></div>
   </section>`;
@@ -129,8 +132,8 @@ const callEntry = (call, more) =>
 
 export async function render(ctx) {
   const { signal, root } = ctx;
-  ctx.setTitle("API calls");
-  setHtml(root, html`<header class="bar"><h1 class="t-display">API calls</h1></header><div class="calls"><div class="bones"></div><div class="tile">${bones(5)}</div></div>`);
+  ctx.setTitle(t("apiPage.title"));
+  setHtml(root, html`<header class="bar"><h1 class="t-display">${t("apiPage.title")}</h1></header><div class="calls"><div class="bones"></div><div class="tile">${bones(5)}</div></div>`);
 
   const factsNow = async () => {
     const projects = (await listProjects()).filter((p) => !p.suspended);
@@ -146,7 +149,7 @@ export async function render(ctx) {
   const groups = [...(prose.length ? [[BASICS, prose]] : []), ...groupsOf(spec, calls)];
   const aboutGroup = new Map((spec.tags || []).map((t) => [t.name, t.description || ""]));
   const entries = groups.flatMap(([, list]) => list);
-  const hay = new Map(entries.map((e) => [e, `${e.method || ""} ${e.path || ""} ${e.name} ${e.id} ${e.group}`.toLowerCase()]));
+  const hay = new Map(entries.map((e) => [e, `${e.method || ""} ${e.path || ""} ${e.name} ${e.id} ${groupName(e.group)}`.toLowerCase()]));
   const asked = ctx.params.operationId || "";
   const wanted = ctx.query.get("group");
 
@@ -180,14 +183,14 @@ export async function render(ctx) {
   setHtml(
     root,
     html`<header class="bar">
-        <a class="btn btn--block btn--lg btn--icon" href="#/developers/api" aria-label="Back to Connect" data-tip="Back to Connect">${icon("arrow-left")}</a>
-        <h1 class="t-display"><span class="num">${calls.filter((c) => !c.event).length}</span> calls</h1>
+        <a class="btn btn--block btn--lg btn--icon" href="#/developers/api" aria-label="${t("apiPage.back")}" data-tip="${t("apiPage.back")}">${icon("arrow-left")}</a>
+        <h1 class="t-display">${rich("apiPage.count", { n: calls.filter((c) => !c.event).length, b: (words) => html`<span class="num">${words}</span>` })}</h1>
         <span class="grow"></span>
-        <label class="search calls__find">${icon("search")}<span class="sr-only">Search calls</span><input type="search" placeholder="Search" autocomplete="off" spellcheck="false" data-search /></label>
+        <label class="search calls__find">${icon("search")}<span class="sr-only">${t("apiPage.search")}</span><input type="search" placeholder="${t("menu.search")}" autocomplete="off" spellcheck="false" data-search /></label>
         <a class="btn btn--block btn--lg" href="/v1/openapi.json" target="_blank" rel="noopener">${icon("download")}<span>OpenAPI</span></a>
       </header>
       <div class="calls">
-        <div class="calls__tags" role="group" aria-label="Groups">${groups.map(([name, list]) => html`<button type="button" class="btn" data-group="${name}">${name}<span class="count num">${list.length}</span></button>`)}</div>
+        <div class="calls__tags" role="group" aria-label="${t("apiPage.groups")}">${groups.map(([name, list]) => html`<button type="button" class="btn" data-group="${name}">${groupName(name)}<span class="count num">${list.length}</span></button>`)}</div>
         <div><p class="sr-only" role="status" data-found></p><p class="calls__about" data-group-about hidden></p><ul class="calls__list" data-list></ul></div>
       </div>`,
   );
@@ -205,7 +208,7 @@ export async function render(ctx) {
   const paintUrl = () => {
     const call = s.open;
     const { values, shown } = s.form;
-    if (call.event) return setHtml(at("[data-url]"), html`<span>your webhook URL</span>`);
+    if (call.event) return setHtml(at("[data-url]"), html`<span>${t("apiPage.yourUrl")}</span>`);
     const slot = (p) =>
       html`<input class="url__slot" type="text" data-slot="${p.name}" aria-label="${p.name}" placeholder="${p.name}" value="${values[p.name]}" size="${Math.max(2, (values[p.name] || p.name).length)}" autocomplete="off" autocapitalize="off" spellcheck="false" />`;
     const path = call.path.split(/(\{[^}]+\})/).filter(Boolean);
@@ -229,7 +232,7 @@ export async function render(ctx) {
     const said = sayField(p.text, limitsOf(p.schema, deref).filter((t) => !t.startsWith("One of")));
     setHtml(
       box,
-      html`<p class="call__about"><b>${p.name}</b><span>${raw(inline(said))}</span>${p.required || p.in !== "query" ? "" : html`<button type="button" class="btn btn--sm btn--text" data-remove="${p.name}">Remove</button>`}</p>
+      html`<p class="call__about"><b>${p.name}</b><span>${raw(inline(said))}</span>${p.required || p.in !== "query" ? "" : html`<button type="button" class="btn btn--sm btn--text" data-remove="${p.name}">${t("do.remove")}</button>`}</p>
         ${p.choices.length ? html`<div class="group group--lang" role="group" aria-label="${p.name}">${p.choices.map((v) => html`<button type="button" class="btn" aria-pressed="${String(s.form.values[p.name] === v)}" data-choice="${v}">${v}</button>`)}</div>` : ""}`,
     );
   };
@@ -242,7 +245,7 @@ export async function render(ctx) {
     const text = real ? live.text : answer ? answerExample(call, answer, s.form.values, deref) : "";
     setHtml(
       at("[data-answer]"),
-      html`<div class="codes" role="group" aria-label="Answers">${live ? tab("live", html`${icon("send")}${live.code || "No answer"}`, live.code >= 200 && live.code < 300) : ""}${call.answers.map((a) => tab(a.code, a.code, /^2/.test(a.code)))}</div>
+      html`<div class="codes" role="group" aria-label="${t("apiPage.answers")}">${live ? tab("live", html`${icon("send")}${live.code || t("connect.noAnswer")}`, live.code >= 200 && live.code < 300) : ""}${call.answers.map((a) => tab(a.code, a.code, /^2/.test(a.code)))}</div>
         <p class="call__said">${raw(inline(real ? live.said : answer?.text || ""))}</p>
         ${real && live.image ? html`<img src="${live.image}" alt="" />` : text ? html`<pre tabindex="0"><code>${raw(/^\s*[[{]/.test(text) ? highlight(text, "json") : esc(text))}</code></pre>` : ""}`,
     );
@@ -256,11 +259,11 @@ export async function render(ctx) {
     const schema = answer?.content[0]?.media.schema;
     setHtml(
       box,
-      html`<div class="md">${markdown(proseOf(call))}<p>${call.event ? "Event" : "Operation"} <code class="inline">${call.id}</code></p></div>
-        ${fields("Address", call.params.filter((p) => p.in === "path" || p.in === "query"), deref)}
-        ${fields("Headers", call.params.filter((p) => p.in === "header"), deref)}
-        ${call.body?.schema ? fields("Body", fieldsOf(call.body.schema, deref), deref) : ""}
-        ${schema ? fields(`Answer ${answer.code}`, fieldsOf(schema, deref), deref) : ""}`,
+      html`<div class="md">${markdown(proseOf(call))}<p>${rich(call.event ? "apiPage.event" : "apiPage.operation", { id: call.id, b: (words) => html`<code class="inline">${words}</code>` })}</p></div>
+        ${fields(t("apiPage.address"), call.params.filter((p) => p.in === "path" || p.in === "query"), deref)}
+        ${fields(t("apiPage.headers"), call.params.filter((p) => p.in === "header"), deref)}
+        ${call.body?.schema ? fields(t("apiPage.body"), fieldsOf(call.body.schema, deref), deref) : ""}
+        ${schema ? fields(t("apiPage.answer", { code: answer.code }), fieldsOf(schema, deref), deref) : ""}`,
     );
   };
   const paintCall = () => {
@@ -288,11 +291,11 @@ export async function render(ctx) {
   const paintList = () => {
     const rows = s.q ? found() : groups.find(([name]) => name === s.group)[1];
     for (const b of root.querySelectorAll("[data-group]")) b.setAttribute("aria-pressed", String(!s.q && b.dataset.group === s.group));
-    at("[data-found]").textContent = s.q ? plural(rows.length, "match", "matches") : "";
+    at("[data-found]").textContent = s.q ? t("apiPage.found", { n: rows.length }) : "";
     const about = s.q ? "" : aboutGroup.get(s.group) || "";
     at("[data-group-about]").hidden = !about;
     setHtml(at("[data-group-about]"), raw(inline(about)));
-    if (!rows.length) setHtml(list, html`<li>${emptyState({ icon: "search", shape: "cookie12", palette: "sky", title: "No match", compact: true })}</li>`);
+    if (!rows.length) setHtml(list, html`<li>${emptyState({ icon: "search", shape: "cookie12", palette: "sky", title: t("menu.none"), compact: true })}</li>`);
     else setHtml(list, html`${rows.map((e) => html`<li data-id="${e.id}">${entryMarkup(e)}</li>`)}`);
     if (s.open?.params && rows.includes(s.open)) paintCall();
   };
@@ -309,7 +312,7 @@ export async function render(ctx) {
     if (entry?.params) paintCall();
     const row = rowOf(entry || before);
     if (row && from !== undefined) window.scrollBy(0, row.getBoundingClientRect().top - from);
-    ctx.setTitle(entry?.name || "", "API calls");
+    ctx.setTitle(entry?.name || "", t("apiPage.title"));
   };
   const shut = () => {
     const entry = s.open;
@@ -317,7 +320,7 @@ export async function render(ctx) {
     s.open = null;
     setHtml(li, entryMarkup(entry));
     setPath("/api", { query: { group: entry.group } });
-    ctx.setTitle("API calls");
+    ctx.setTitle(t("apiPage.title"));
     li.querySelector("a").focus();
   };
 
@@ -332,7 +335,7 @@ export async function render(ctx) {
     const btn = at("[data-send]");
     // sent again before it was answered: the newest answer is the one to show
     const mine = ++form.sent;
-    setBusy(btn, true, "Sending");
+    setBusy(btn, true, t("doing.sending"));
     const began = performance.now();
     const live = { code: 0, said: "", text: "", image: "" };
     try {
@@ -347,7 +350,7 @@ export async function render(ctx) {
         live.text = await res.text();
         if (type.endsWith("json")) live.text = JSON.stringify(JSON.parse(live.text), null, 2);
         const lines = live.text.split("\n");
-        if (lines.length > MAX_LINES) live.text = `${lines.slice(0, MAX_LINES).join("\n")}\n… ${plural(lines.length - MAX_LINES, "more line")}`;
+        if (lines.length > MAX_LINES) live.text = `${lines.slice(0, MAX_LINES).join("\n")}\n… ${t("apiPage.moreLines", { n: lines.length - MAX_LINES })}`;
       }
       live.said += `${Math.round(performance.now() - began)} ms`;
     } catch (err) {
@@ -386,7 +389,7 @@ export async function render(ctx) {
         Object.assign(s, { group: d.group, q: "", open: null });
         search.value = "";
         setPath("/api", { query: { group: d.group } });
-        ctx.setTitle(d.group, "API calls");
+        ctx.setTitle(groupName(d.group), t("apiPage.title"));
         paintList();
       } else if (btn.matches("[data-shut]")) shut();
       else if (d.add) {
@@ -514,12 +517,12 @@ export async function render(ctx) {
   );
 
   if (asked && !s.open) {
-    ctx.setTitle("No such call", "API calls");
-    setHtml(list, html`<li>${emptyState({ icon: "search", shape: "cookie12", palette: "sky", title: "No such call", text: asked, compact: true })}</li>`);
+    ctx.setTitle(t("apiPage.noSuch"), t("apiPage.title"));
+    setHtml(list, html`<li>${emptyState({ icon: "search", shape: "cookie12", palette: "sky", title: t("apiPage.noSuch"), text: asked, compact: true })}</li>`);
     return;
   }
   paintList();
-  if (s.open) ctx.setTitle(s.open.name, "API calls");
+  if (s.open) ctx.setTitle(s.open.name, t("apiPage.title"));
   // came by the address of one call: bring it into view
   if (asked && parseHash().path === `/api/${asked}`) rowOf(s.open).scrollIntoView({ block: "nearest" });
 }

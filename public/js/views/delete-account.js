@@ -1,13 +1,14 @@
 // Delete the account: what goes, then the password, then once more "Sure?". An account without a
 // password asks for a code by email instead, or for Google or GitHub. Nothing comes back.
 import { api, enc, setToken } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { doorButton, doors, leaveBy, providerName, takeConfirmation } from "../providers.js";
 import { clearSession, forgetPlaces, getAuthConfig, getBilling, getMe, getProject, listProjects } from "../session.js";
 import { navigate } from "../router.js";
 import { isMemberProject, ownedProjects } from "../team.js";
 import { planName } from "../plans.js";
 import { answerStage, askPage, askMe } from "../ui/ask.js";
-import { html, initials, plural } from "../ui/dom.js";
+import { html, initials } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personLook } from "../ui/look.js";
 import { chip, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
@@ -31,19 +32,19 @@ const projectLine = (p) => {
 // Delete button is hidden until there is something to send with it.
 
 function byPassword({ form, slot, signal }) {
-  slot.innerHTML = String(html`${passwordField({ label: "Your password" })}${fieldError("password")}`);
+  slot.innerHTML = String(html`${passwordField({ label: t("deleteAccount.yourPassword") })}${fieldError("password")}`);
   const password = wirePassword(form, signal);
   password.addEventListener("input", () => markField(form, password, ""), { signal });
   password.focus({ preventScroll: true });
   return {
     read() {
-      if (markField(form, password, password.value ? "" : "Enter your password")) return { password: password.value };
+      if (markField(form, password, password.value ? "" : t("auth.needPassword"))) return { password: password.value };
       password.focus();
       return null;
     },
     refused(err) {
       if (err.details?.field !== "password") return false;
-      markField(form, password, "Wrong password");
+      markField(form, password, t("deleteAccount.wrongPassword"));
       password.focus();
       password.select();
       return true;
@@ -57,14 +58,14 @@ function byCode({ form, slot, submit, formError, email, signal }) {
   let field = null;
   const offer = (message = null) => {
     submit.hidden = true;
-    slot.innerHTML = String(html`<button type="button" class="btn btn--primary btn--xl btn--wide" data-send>Email me a code</button>`);
+    slot.innerHTML = String(html`<button type="button" class="btn btn--primary btn--xl btn--wide" data-send>${t("auth.sendCode")}</button>`);
     showErrorBox(formError, message);
     const button = slot.firstElementChild;
     button.addEventListener(
       "click",
       async () => {
         showErrorBox(formError, null);
-        setBusy(button, true, "Sending");
+        setBusy(button, true, t("doing.sending"));
         try {
           asked = await askForCode({ email }, purpose);
           if (!signal.aborted) wait();
@@ -78,7 +79,7 @@ function byCode({ form, slot, submit, formError, email, signal }) {
     );
   };
   const wait = () => {
-    slot.innerHTML = String(html`<p class="t-sub">6 digits are on their way to <strong>${email}</strong>.</p>${codeField()}<button type="button" class="btn btn--text btn--sm" data-back>Didn’t get it?</button>`);
+    slot.innerHTML = String(html`<p class="t-sub">${rich("emailCode.onWay", { email, b: (words) => html`<strong>${words}</strong>` })}</p>${codeField()}<button type="button" class="btn btn--text btn--sm" data-back>${t("emailCode.notThere")}</button>`);
     submit.hidden = false;
     // Enter after the last digit must not be the answer to "Sure?"
     field = wireCode(form, signal, { auto: false });
@@ -109,7 +110,7 @@ function byCode({ form, slot, submit, formError, email, signal }) {
 function byProvider({ slot, submit, formError, open, proof, signal }) {
   const offer = () => {
     submit.hidden = true;
-    slot.innerHTML = open.map((id) => String(doorButton(id, `Confirm with ${providerName(id)}`))).join("");
+    slot.innerHTML = open.map((id) => String(doorButton(id, t("deleteAccount.confirmWith", { name: providerName(id) })))).join("");
   };
   slot.classList.add("doors");
   slot.addEventListener(
@@ -120,7 +121,7 @@ function byProvider({ slot, submit, formError, open, proof, signal }) {
     },
     { signal },
   );
-  if (proof) slot.innerHTML = String(html`<p>${chip(`Confirmed with ${providerName(proof.provider)}`, "good", { icon: "check" })}</p>`);
+  if (proof) slot.innerHTML = String(html`<p>${chip(t("deleteAccount.confirmedWith", { name: providerName(proof.provider) }), "good", { icon: "check" })}</p>`);
   else offer();
   return {
     read: () => proof,
@@ -134,14 +135,14 @@ function byProvider({ slot, submit, formError, open, proof, signal }) {
 // Neither a password, nor email codes, nor a provider that is still set up here.
 function byNothing({ slot, submit, canReset }) {
   submit.hidden = true;
-  slot.innerHTML = String(canReset ? html`<p>Set a password first. It confirms that it is you.</p><a class="btn btn--primary btn--xl btn--wide" href="#/forgot">Set a password</a>` : html`<p>This copy of locodeck has no way to check that it is you. Ask the person who runs it.</p>`);
+  slot.innerHTML = String(canReset ? html`<p>${t("deleteAccount.passwordFirst")}</p><a class="btn btn--primary btn--xl btn--wide" href="#/forgot">${t("ways.setPassword")}</a>` : html`<p>${t("deleteAccount.noWay")}</p>`);
   return { read: () => null, refused: () => false };
 }
 
 // ---------- the page ----------
 
 export async function render(ctx) {
-  ctx.setTitle("Delete account");
+  ctx.setTitle(t("shell.deleteAccount"));
   const proof = takeConfirmation();
   const [me, projects, config, ways, all, team] = await Promise.all([
     getMe(),
@@ -164,21 +165,21 @@ export async function render(ctx) {
   ctx.root.innerHTML = String(
     askPage({
       palette: "coral",
-      title: "Delete your account?",
+      title: t("deleteAccount.ask"),
       body: html`<div class="chips">
-          ${owned.length ? chip(plural(owned.length, "project"), "lang", { icon: "folder" }) : ""}
-          ${strings ? chip(plural(strings, "string"), "lang", { icon: "strings" }) : ""}
-          ${people ? chip(`${plural(people, "person", "people")} ${people === 1 ? "loses" : "lose"} access`, "lang", { icon: "users" }) : ""}
-          ${plan ? chip(`${plan} ends now, no refund`, "warn", { icon: "credit-card" }) : ""}
+          ${owned.length ? chip(t("deleteAccount.projects", { n: owned.length }), "lang", { icon: "folder" }) : ""}
+          ${strings ? chip(t("deleteAccount.strings", { n: strings }), "lang", { icon: "strings" }) : ""}
+          ${people ? chip(t("deleteAccount.people", { n: people }), "lang", { icon: "users" }) : ""}
+          ${plan ? chip(t("deleteAccount.plan", { plan }), "warn", { icon: "credit-card" }) : ""}
         </div>
-        <p>All of it goes at once, and nothing brings it back.${guest ? " What you wrote in other people’s projects stays, without your name." : ""}</p>
+        <p>${t("deleteAccount.all")}${guest ? ` ${t("deleteAccount.stays")}` : ""}</p>
         <form class="auth" id="delete-form" novalidate><div class="auth__proof" data-proof></div>${errorBox({ attrs: "data-form-error" })}</form>`,
-      actions: html`<button type="submit" form="delete-form" class="btn btn--danger btn--xl"><span>Delete</span></button><a class="btn btn--text btn--xl" href="#/projects">Keep it</a>${
-        owned.length ? html`<a class="btn btn--text btn--lg" href="${owned.length === 1 ? `#/p/${enc(owned[0].slug)}/io` : "#/projects"}">${icon("download")}<span>Export first</span></a>` : ""
+      actions: html`<button type="submit" form="delete-form" class="btn btn--danger btn--xl"><span>${t("do.delete")}</span></button><a class="btn btn--text btn--xl" href="#/projects">${t("deleteAccount.keep")}</a>${
+        owned.length ? html`<a class="btn btn--text btn--lg" href="${owned.length === 1 ? `#/p/${enc(owned[0].slug)}/io` : "#/projects"}">${icon("download")}<span>${t("deleteAccount.export")}</span></a>` : ""
       }`,
       foot: askMe(me, { switchable: false }),
       stage: owned.length
-        ? html`${owned.slice(0, SHOWN).map(projectLine)}${owned.length > SHOWN ? html`<p class="hi l-off"><span class="shape s-cookie12"><span>+${owned.length - SHOWN}</span></span><span>more</span></p>` : ""}`
+        ? html`${owned.slice(0, SHOWN).map(projectLine)}${owned.length > SHOWN ? html`<p class="hi l-off"><span class="shape s-cookie12"><span>+${owned.length - SHOWN}</span></span><span>${t("deleteAccount.more")}</span></p>` : ""}`
         : html`<span class="shape s-sunny">${icon("trash")}</span>`,
       stageClass: owned.length ? "is-deck" : "is-mark",
     }),
@@ -204,17 +205,17 @@ export async function render(ctx) {
       const body = owner.read();
       if (!body) return;
       submit.focus({ preventScroll: true });
-      if (!sure(submit, "Delete your account and everything in it")) return;
+      if (!sure(submit, t("deleteAccount.everything"))) return;
       running = true;
       showErrorBox(formError, null);
-      setBusy(submit, true, "Deleting");
+      setBusy(submit, true, t("doing.deleting"));
       try {
         await api("/v1/me", { method: "DELETE", body });
         forgetCode();
         forgetPlaces();
         clearSession();
         setToken("");
-        toast("Your account is gone", { type: "info" });
+        toast(t("deleteAccount.gone"), { type: "info" });
         navigate("#/", { replace: true });
       } catch (err) {
         if (ctx.signal.aborted) return;
