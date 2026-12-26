@@ -62,45 +62,61 @@ test("a page that is not here yet leaves the one before in its place, and one th
   await s.close();
 });
 
-test("a long page that is left stands still over the next one, and costs no more than what is seen of it", { skip: SKIP, timeout: 60_000 }, async () => {
+// Leaves a page and says what of all that was in sight on it moved when the next one came below it, which lines of a
+// list the browser skips though they are seen, or the other way round, and whether the language was set again.
+const leave = (page, href) =>
+  page.evaluate(
+    (href) =>
+      new Promise((done) => {
+        const old = document.querySelector(".page > .view");
+        const all = [...old.querySelectorAll("*")];
+        const where = () => all.map((x) => x.getBoundingClientRect()).map(({ left, top, width, height }) => [left, top, width, height]);
+        const was = where();
+        // one that only touches the edge can be either
+        const sees = ([, top, width, height], by) => width && height && top + height > by && top < innerHeight - by;
+        const languages = [];
+        new MutationObserver((changes) => languages.push(...changes.map((x) => x.attributeName))).observe(document.documentElement, { attributeFilter: ["lang", "dir"] });
+        location.hash = href;
+        const look = () => {
+          if (!old.closest("[inert]")) return requestAnimationFrame(look);
+          const now = where();
+          const isSkipped = (x) => getComputedStyle(x).contentVisibility === "hidden";
+          done({
+            moved: all.filter((_, i) => sees(was[i], 1) && was[i].some((n, k) => Math.abs(n - now[i][k]) > 1)).map((x) => `${x.localName}.${x.getAttribute("class")}`),
+            wrong: all.filter((x, i) => x.matches(".srow") && (sees(was[i], 1) ? isSkipped(x) : !sees(was[i], -1) && !isSkipped(x))).length,
+            languages,
+          });
+        };
+        requestAnimationFrame(look);
+      }),
+    href,
+  );
+
+test("a long page that is left stands still over the next one, and costs no more than what is seen of it", { skip: SKIP, timeout: 120_000 }, async () => {
   const world = await newWorld(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`key.${String(i).padStart(2, "0")}`, { en: `Text ${i}`, vi: `Chữ ${i}` }])));
-  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true });
-  const { page } = s;
-  await s.row("key.59").locator(".cell").waitFor();
-  for (const [from, to] of [[0, "/settings"], [1200, "/settings"], [1200, "#/sign-in"]]) {
-    await page.evaluate((y) => scrollTo(0, y), from);
-    await page.waitForTimeout(300);
-    const seen = await page.evaluate(
-      (href) =>
-        new Promise((done) => {
-          const old = document.querySelector(".page > .view");
-          const lines = [...old.querySelectorAll(".srow")];
-          const where = () => lines.map((x) => x.getBoundingClientRect()).map(({ top, height }) => [Math.round(top), Math.round(height)]);
-          const was = where();
-          const isInSight = was.map(([top, height]) => top + height > 1 && top < innerHeight - 1);
-          // one that only touches the edge can be either
-          const isEdge = was.map(([top, height]) => Math.abs(top + height) <= 1 || Math.abs(top - innerHeight) <= 1);
-          const languages = [];
-          new MutationObserver((all) => languages.push(...all.map((x) => x.attributeName))).observe(document.documentElement, { attributeFilter: ["lang", "dir"] });
-          location.hash = href;
-          const look = () => {
-            if (!old.closest("[inert]")) return requestAnimationFrame(look);
-            const now = where();
-            const skipped = lines.map((x) => getComputedStyle(x).contentVisibility === "hidden");
-            done({ moved: lines.filter((_, i) => isInSight[i] && String(now[i]) !== String(was[i])).length, inSight: isInSight.filter(Boolean).length, wrong: skipped.filter((x, i) => !isEdge[i] && x === isInSight[i]).length, languages });
-          };
-          requestAnimationFrame(look);
-        }),
-      to.startsWith("#") ? to : `#/p/${world.slug}${to}`,
-    );
-    assert.ok(seen.inSight > 5 && seen.inSight < 30, `${seen.inSight} lines in sight`);
-    assert.deepEqual([seen.moved, seen.wrong, seen.languages], [0, 0, []], `from ${from} to ${to}`);
-    await page.waitForFunction(() => !document.querySelector("[inert] .srow"));
-    await page.goBack();
+  const strings = `#/p/${world.slug}/translations?langs=vi`;
+  for (const [size, visits] of [
+    [{}, [[strings, 0], [strings, 150], [strings, 1200], ["#/developers", 100], [`#/p/${world.slug}/io`, 240]]],
+    [{ width: 390, height: 844, touch: true }, [[strings, 150], [strings, 1200], ["#/developers", 100], ["#/api", 300]]],
+  ]) {
+    const s = await open(world.owner, world.slug, "/settings", { motion: true, ...size });
+    const { page } = s;
+    for (const [href, top] of visits) {
+      await page.evaluate((href) => (location.hash = href), href);
+      if (href === strings) await s.row("key.59").locator(".cell").waitFor();
+      await page.waitForFunction(() => !document.querySelector("[inert], .view .bone, .view .bones"));
+      await page.waitForTimeout(600);
+      await page.evaluate((top) => scrollTo(0, top), top);
+      await page.waitForTimeout(300);
+      assert.ok((await page.evaluate(() => scrollY)) >= Math.min(top, 90), `${href} is long enough`);
+      assert.deepEqual(await leave(page, "#/projects"), { moved: [], wrong: 0, languages: [] }, `${href} from ${top}, ${size.width ?? 1280} px`);
+      await page.waitForFunction(() => !document.querySelector("[inert]"));
+    }
+    await page.evaluate((href) => (location.hash = href), strings);
     await s.row("key.59").locator(".cell").waitFor();
-    assert.equal(await page.locator('.srow[style*="content-visibility"]').count(), 0, "the page itself comes back whole");
+    assert.equal(await page.locator('.view:not([inert]) [style*="content-visibility"]').count(), 0, "the list itself comes back whole");
+    await s.close();
   }
-  await s.close();
 });
 
 test("a page is made ready while the pointer rests on its link, once", { skip: SKIP }, async () => {

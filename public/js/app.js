@@ -283,17 +283,13 @@ function pin(root, at) {
   root.scrollTop = -at.top;
 }
 
-// What nobody sees of `root`, such as the lines of a long list below the window, and how tall each is.
-function outOfSight(root) {
-  const all = [];
-  for (const x of root.children) {
-    const { top, bottom, height } = x.getBoundingClientRect();
-    if (!height || (top >= 0 && bottom <= innerHeight)) continue;
-    if (top >= innerHeight || bottom <= 0) all.push([x, height]);
-    else all.push(...outOfSight(x));
-  }
-  return all;
-}
+// The strings of a list that nobody sees, above or below the window, and how tall each is. Only they are that many, and
+// each has a line for itself: without what is in one of them nothing else moves.
+const outOfSight = (root) =>
+  [...root.querySelectorAll(".srow")]
+    .map((line) => [line, line.getBoundingClientRect()])
+    .filter(([, { top, bottom, height }]) => height && (top >= innerHeight || bottom <= 0))
+    .map(([line, { height }]) => [line, height]);
 // The browser goes through everything on a page that is laid over another one. Of these it only has to know how much
 // room they take.
 const skip = (all) => all.forEach(([x, height]) => Object.assign(x.style, { contentVisibility: "hidden", boxSizing: "border-box", height: `${height}px` }));
