@@ -13,7 +13,7 @@ import { openMenu } from "../ui/menu.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, emptyState, fieldError, pageBar, setBusy, sure, switchButton } from "../ui/widgets.js";
 import { makerForm, wireMaker } from "./owned.js";
-import { langName, languageName, openProject } from "./shared.js";
+import { isSameProject, langName, languageName, openProject } from "./shared.js";
 
 // from this many words on, there is a search
 const MANY = 12;
@@ -377,6 +377,15 @@ export async function render(ctx) {
     },
     { signal },
   );
+
+  ctx.renew = async () => {
+    const now = await openProject(ctx, "/glossary");
+    if (!now) return true;
+    entries = now[1].data;
+    paint();
+    // a form that is open goes on with the languages it began with
+    return isSameProject(project, now[0]);
+  };
 
   paint();
 }

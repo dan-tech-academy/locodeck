@@ -3,6 +3,7 @@
 import { api, projectPath, enc } from "../api.js";
 import { t } from "../i18n.js";
 import { baseLanguage, projectNeeds } from "../session.js";
+import { isKept, isSince, keep, read } from "../store.js";
 import { debounce, downloadText, esc, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
@@ -10,7 +11,7 @@ import { copyButton, errorBox, highlight, pageBar, setBusy, showErrorBox } from 
 import { may, writable } from "../rights.js";
 import { KINDS, fileInput, fileLook, importFile, leftOutNote } from "./file-in.js";
 import { OUT_STATES, exportData, exportName, formatOf, formatPicker, wireFormatPicker } from "./formats.js";
-import { langName, openProject } from "./shared.js";
+import { isSameProject, langName, openProject } from "./shared.js";
 import { filterChips, openTagFilter, projectTags, sameTag, writeTags } from "./tags.js";
 
 // lines of an export that are shown; the file always holds all of them
@@ -214,6 +215,13 @@ export async function render(ctx) {
   const out = { many: new Set(languages.map((l) => l.tag)), tag: [...mine, ...languages].find((l) => !l.is_base)?.tag || base?.tag, format: "json", namespace: "", state: "", tagged: [] };
   const tags = projectTags(slug, ctx.signal);
   const kept = new Map();
+  // what the page opened with is there when it opens again, and is read again behind it
+  const opening = projectPath(slug, "#preview");
+  let first = "";
+  if (isKept(opening)) {
+    const { query, file } = await read(opening);
+    kept.set(query, file);
+  }
   const saveBtn = $("[data-save]");
   const body = $("[data-body]");
   const outOops = $("[data-out-oops]");
@@ -250,7 +258,11 @@ export async function render(ctx) {
   // what a workbook holds is read as CSV, which has the same rows
   const load = async (query) => {
     const body = JSON.parse(query);
-    kept.set(query, await fetchFile(formatOf(body.format).bytes ? JSON.stringify({ ...body, format: "csv" }) : query));
+    const file = await fetchFile(formatOf(body.format).bytes ? JSON.stringify({ ...body, format: "csv" }) : query);
+    // an answer that breaks off when the page is left is none
+    ctx.signal.throwIfAborted();
+    kept.set(query, file);
+    if (query === first) keep(opening, { query, file });
   };
   const draw = () => {
     const { data, left_out: leftOut = [] } = kept.get(body.dataset.query);
@@ -278,6 +290,7 @@ export async function render(ctx) {
       ...(out.state ? { state: out.state } : {}),
     });
     body.dataset.query = query;
+    first ||= query;
     setHtml($("[data-out-held]"), html`${filterChips(out.tagged)}`);
     setHtml($("[data-out-left]"), "");
     setHtml($("[data-command]"), copyButton(command(), { label: t("files.copyCommand"), withLabel: true, variant: "text", size: "lg" }));
@@ -377,6 +390,21 @@ export async function render(ctx) {
     }, 300),
   );
 
+  ctx.renew = async () => {
+    const now = await openProject(ctx);
+    // a file that is here, or what became of one, stays
+    const holds = mine.length > 0 && !into.querySelector(".btn[data-choose]");
+    return !now || holds || isSameProject(project, now[0]);
+  };
+  const readBehind = async () => {
+    if (!kept.has(first) || isSince(opening, ctx.since)) return;
+    const was = JSON.stringify(kept.get(first));
+    // without an answer the page stays as it is
+    await load(first).catch(() => {});
+    if (!ctx.signal.aborted && body.dataset.query === first && JSON.stringify(kept.get(first)) !== was) draw();
+  };
+
   if (mine.length) paintIdle();
-  await show();
+  show();
+  readBehind();
 }

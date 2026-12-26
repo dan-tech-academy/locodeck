@@ -86,11 +86,12 @@ export async function read(path, { signal, fresh = false } = {}) {
 /**
  * For a part of a page that is read after the page: `draw(data)` runs at once with what is kept, and again when
  * the server says something else. Resolves when the server has answered; an error is thrown only while there
- * is nothing on show.
+ * is nothing on show. What it said at `since` or later (`ctx.since`: for this visit) is not asked for again.
  */
-export async function follow(path, draw, { signal } = {}) {
+export async function follow(path, draw, { signal, since = Infinity } = {}) {
   const shown = isKept(path);
   if (shown) draw(await read(path, { signal }), { again: false });
+  if (isSince(path, since)) return;
   let changed;
   try {
     changed = await ask(path);
@@ -99,6 +100,15 @@ export async function follow(path, draw, { signal } = {}) {
     return;
   }
   if (!signal?.aborted && (changed || !shown)) draw(await read(path, { signal }), { again: shown });
+}
+
+/**
+ * Keeps `data` as what is at `path`, for what no GET answers: a thing that takes a POST to read, or that a page
+ * worked out from many answers. Such a path has a # in it, and is only read while it is kept.
+ */
+export function keep(path, data) {
+  look(path);
+  Object.assign(entry(path), { text: JSON.stringify(data), at: Date.now(), wrong: false, error: null });
 }
 
 /** Changes what is kept, for a change that is on show before the server has it. */
@@ -110,7 +120,7 @@ export function patch(path, change) {
 }
 
 // a path itself, and what is below it or asks it for a part
-const isUnder = (path, start) => !start || path === start || path.startsWith(`${start}/`) || path.startsWith(`${start}?`);
+const isUnder = (path, start) => !start || path === start || ["/", "?", "#"].some((end) => path.startsWith(start + end));
 
 /** What is under `start`, or only `start` itself, may be out of date, also what is on its way. */
 export function outdate(start = "", { only = false } = {}) {

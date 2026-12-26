@@ -7,7 +7,8 @@ import { listOf, rich, t } from "../i18n.js";
 import { may } from "../rights.js";
 import { baseLanguage, projectNeeds } from "../session.js";
 import { origin } from "../snippets.js";
-import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, setHtml, timeAgo } from "../ui/dom.js";
+import { isSince, patch, read } from "../store.js";
+import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, setHtml, setNew, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -15,7 +16,7 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, codeBlock, copyButton, errorBox, fieldError, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
 import { FORMATS, GROUPS, formatOf } from "./formats.js";
 import { makerForm, wireMaker } from "./owned.js";
-import { langName, openProject } from "./shared.js";
+import { isSameProject, langName, openProject } from "./shared.js";
 import { filterChips, openTagFilter, projectTags, readTags, sameTag, writeTags } from "./tags.js";
 import { byWhom, messageBack } from "./undo.js";
 
@@ -409,7 +410,7 @@ function wireSites(tile, { path, manages, signal, sites }) {
   const opener = tile.querySelector("[data-site-new]");
   const paint = () => {
     sites.sort((a, b) => (a.origin < b.origin ? -1 : 1));
-    setHtml(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">${t("delivery.site.none")}</p>`);
+    setNew(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">${t("delivery.site.none")}</p>`);
   };
   const put = (site) => {
     // the same list as the page has, which goes by it whether the sites are shown
@@ -417,8 +418,12 @@ function wireSites(tile, { path, manages, signal, sites }) {
     if (!signal.aborted) paint();
   };
   const add = (origin) => api(path, { method: "POST", body: { origin } });
+  const take = (next) => {
+    sites.splice(0, sites.length, ...next);
+    paint();
+  };
   paint();
-  if (!manages) return;
+  if (!manages) return take;
 
   const shut = () => {
     shutForm(make);
@@ -477,6 +482,7 @@ function wireSites(tile, { path, manages, signal, sites }) {
     paint();
     (list.querySelectorAll("[data-site-off]")[Math.min(at, sites.length - 1)] || opener).focus({ preventScroll: true });
   });
+  return take;
 }
 
 // ---------- the page ----------
@@ -491,8 +497,13 @@ const FIRST_LOOK = 1500;
 const LOOKS_GROW = 1.6;
 const LAST_LOOK = 60_000;
 
+const versionsOf = (slug, id) => projectPath(slug, `/deliveries/${enc(id)}/versions`);
 /** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
-export const needs = ({ params }) => projectNeeds(params.slug, "/deliveries", "/sites");
+export const needs = async ({ params: { slug } }) => {
+  const paths = projectNeeds(slug, "/sites", "/deliveries");
+  const { data } = (await Promise.all(paths.map((path) => read(path)))).at(-1);
+  return [...paths, ...data.map(({ id }) => versionsOf(slug, id))];
+};
 
 export async function render(ctx) {
   const { slug } = ctx.params;
@@ -551,11 +562,15 @@ export async function render(ctx) {
     paintPast(view);
   };
 
-  const loadVersions = async (view) => {
+  const loadVersions = async (view, { again = false } = {}) => {
     const { id, version, live_version: live } = view.delivery;
+    const from = versionsOf(slug, id);
     view.of = `${version} ${live}`;
+    // the first ones are drawn from what is kept, which app.js asks for again
+    const fresh = again || (view.asked > 0 && !isSince(from, view.asked));
+    view.asked = Date.now();
     try {
-      const { data } = await api(`${path}/${enc(id)}/versions`, { signal });
+      const { data } = await read(from, { signal, fresh });
       if (signal.aborted || view.of !== `${version} ${live}`) return;
       Object.assign(view, { versions: data, failed: null });
     } catch (err) {
@@ -570,6 +585,7 @@ export async function render(ctx) {
   // Takes in the addresses as the server has them now.
   const show = (next) => {
     deliveries = next;
+    patch(path, (kept) => ({ ...kept, data: next }));
     const list = $("[data-all]");
     let lost = false;
     for (const [id, view] of views) {
@@ -581,7 +597,7 @@ export async function render(ctx) {
     for (const delivery of next) {
       let view = views.get(delivery.id);
       if (!view) {
-        view = { root: shell(delivery, manages), versions: null, all: false, open: null, use: "", failed: null, of: "" };
+        view = { root: shell(delivery, manages), versions: null, all: false, open: null, use: "", failed: null, of: "", asked: 0 };
         views.set(delivery.id, view);
         list.append(view.root);
       }
@@ -614,7 +630,7 @@ export async function render(ctx) {
   const reload = async () => {
     const mine = turn;
     // without an answer the page stays as it is
-    const res = await api(path, { signal }).catch(() => null);
+    const res = await read(path, { signal, fresh: true }).catch(() => null);
     if (res && !signal.aborted && mine === turn) show(res.data);
   };
   function watch() {
@@ -807,7 +823,7 @@ export async function render(ctx) {
     } else if (what === "versions") {
       view.failed = null;
       paintPast(view);
-      loadVersions(view);
+      loadVersions(view, { again: true });
     }
   });
   $("[data-all]").addEventListener("keydown", (e) => {
@@ -822,6 +838,16 @@ export async function render(ctx) {
     next.focus();
   });
 
-  wireSites($(".sites"), { path: projectPath(slug, "/sites"), manages, signal, sites });
+  const takeSites = wireSites($(".sites"), { path: projectPath(slug, "/sites"), manages, signal, sites });
+  ctx.renew = async () => {
+    const mine = turn;
+    const now = await openProject(ctx, "/deliveries", "/sites");
+    if (!now) return true;
+    takeSites(now[2].data);
+    // what was done here meanwhile is newer
+    if (mine === turn) show(now[1].data);
+    for (const view of views.values()) if (!view.asked || isSince(versionsOf(slug, view.delivery.id), view.asked)) loadVersions(view);
+    return isSameProject(project, now[0]);
+  };
   show(found);
 }

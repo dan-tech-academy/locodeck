@@ -2,7 +2,8 @@
 // what the API shows only once stays on top until the page is left, and "Revoke" asks once.
 import { api, enc } from "../api.js";
 import { listOf, rich, t } from "../i18n.js";
-import { fmtDay, html, setHtml, timeAgo } from "../ui/dom.js";
+import { follow, patch } from "../store.js";
+import { fmtDay, html, setHtml, setNew, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { toastError } from "../ui/toast.js";
 import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
@@ -101,8 +102,8 @@ export function wireMaker(form, { signal, busy, send, onDone }) {
 // `body(FormData)` returns makes one, DELETE below it takes one away. `form()` is the form, `fresh`
 // what is shown once for one just made, `row` an <li data-id>, `empty` the line for none, and `what`
 // the name for a screen reader. `only` picks what the tile lists out of what the API sends; `onPaint`
-// runs after every drawing of the list, with everything.
-export function owned(tile, { signal, path, form, body, busy = t("doing.making"), fresh, row, empty, what, only = () => true, onPaint = () => {} }) {
+// runs after every drawing of the list, with everything. `since` is that of the page (follow() in store.js).
+export function owned(tile, { signal, since, path, form, body, busy = t("doing.making"), fresh, row, empty, what, only = () => true, onPaint = () => {} }) {
   const $ = (sel) => tile.querySelector(sel);
   const [make, once, list, opener] = [$("[data-make]"), $("[data-fresh]"), $("[data-list]"), $("[data-new]")];
   let items = [];
@@ -110,15 +111,19 @@ export function owned(tile, { signal, path, form, body, busy = t("doing.making")
 
   const paint = () => {
     const listed = items.filter(only);
-    setHtml(list, listed.length ? html`<ul>${listed.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
+    setNew(list, listed.length ? html`<ul>${listed.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
     onPaint(items);
   };
   const load = async () => {
     try {
-      const res = await api(path, { signal });
-      if (signal.aborted) return;
-      items = res.data || [];
-      paint();
+      await follow(
+        path,
+        (res) => {
+          items = res.data || [];
+          paint();
+        },
+        { signal, since },
+      );
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
       setHtml(list, html`${errorBox({ box: true })}<p><button type="button" class="btn" data-again>${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button></p>`);
@@ -167,6 +172,7 @@ export function owned(tile, { signal, path, form, body, busy = t("doing.making")
   // Takes one away, and with it the secret still on screen that stopped working.
   const remove = async (id) => {
     await api(`${path}/${enc(id)}`, { method: "DELETE" });
+    patch(path, (kept) => ({ ...kept, data: kept.data.filter((i) => String(i.id) !== id) }));
     if (id === freshId) {
       once.hidden = true;
       once.replaceChildren();

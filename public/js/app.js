@@ -243,7 +243,7 @@ function showGoing() {
 }
 
 // The context a view draws itself with. It ends when the page is left or drawn anew.
-function openContext(root, { path, match, query, served = false }) {
+function openContext(root, { path, match, query, since, served = false }) {
   const controller = new AbortController();
   const ctx = {
     root,
@@ -251,6 +251,8 @@ function openContext(root, { path, match, query, served = false }) {
     query,
     route: match?.route,
     signal: controller.signal,
+    // what the server said at this time or later was read for this visit (follow() and isSince() in store.js)
+    since,
     served,
     setTitle: setTitle(path),
     navigate,
@@ -259,7 +261,8 @@ function openContext(root, { path, match, query, served = false }) {
     // a page that shows a project's strings, or figures of them, puts here how it reads them anew in place
     refresh: null,
     // A page that can take in what its `needs` read now without being drawn anew puts here how. Without it the
-    // page is drawn again in one go, where it stands.
+    // page is drawn again in one go, where it stands. That is also what happens when it answers false, since
+    // what changed is more than it can take in.
     renew: null,
   };
   // retry buttons rendered by errorState()
@@ -358,7 +361,7 @@ async function render() {
   }
   if (!firstRender) window.scrollTo(0, 0);
 
-  const shown = { saves, path, match, query, since, mod: null, ...openContext(root, { path, match, query, served: Boolean(drawn) }) };
+  const shown = { saves, path, match, query, since, mod: null, ...openContext(root, { path, match, query, since, served: Boolean(drawn) }) };
   current = shown;
   const { ctx } = shown;
 
@@ -422,10 +425,17 @@ async function keepUp(shown) {
   if (controller.signal.aborted || !news.some(Boolean)) return;
   await entrance;
   // nothing is taken from under a hand: not while somebody types or chooses, or something is on its way
-  while (!controller.signal.aborted && !isCalm(ctx)) await new Promise((go) => setTimeout(go, 250));
-  if (controller.signal.aborted) return;
-  if (ctx.renew) await ctx.renew();
-  else await redraw(shown);
+  const calm = async () => {
+    while (!controller.signal.aborted && !isCalm(ctx)) await new Promise((go) => setTimeout(go, 250));
+    return !controller.signal.aborted;
+  };
+  if (!(await calm())) return;
+  if (ctx.renew) {
+    if ((await ctx.renew()) !== false) return;
+    ctx.renew = null;
+    if (!(await calm())) return;
+  }
+  await redraw(shown);
 }
 
 function isCalm({ root, renew }) {
@@ -448,7 +458,8 @@ async function redraw(shown) {
   const root = old.cloneNode(false);
   shown.controller.abort();
   old.replaceWith(root);
-  const next = { ...shown, saves: false, ...openContext(root, shown) };
+  // the page that was left before this one may still be saving its text
+  const next = { ...shown, ...openContext(root, shown) };
   current = next;
   try {
     const drawing = next.mod.render(next.ctx);

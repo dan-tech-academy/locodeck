@@ -6,6 +6,7 @@ import { said } from "../errors.js";
 import { rich, t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { listProjects, takenBack } from "../session.js";
+import { isKept, isSince, read } from "../store.js";
 import { ownedProjects } from "../team.js";
 import { debounce, downloadText, el, esc, fmtNumber, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -65,20 +66,28 @@ export function filesOf(entries) {
 
 const bring = (body, going = () => true) => patiently(() => api("/v1/memory/import", { method: "POST", body }), { going });
 
+const listPath = (q, limit, from = "") => `/v1/memory?limit=${limit}${q ? `&search=${enc(q)}` : ""}${from ? `&cursor=${enc(from)}` : ""}`;
+// how many there are in all, which a list that is searched does not say
+const COUNT = "/v1/memory?limit=1";
+const askedIn = (query) => (query.get("q") || "").trim();
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = ({ query }) => [listPath(askedIn(query), PAGE), ...(askedIn(query) ? [COUNT] : [])];
+
 export async function render(ctx) {
-  let q = (ctx.query.get("q") || "").trim();
+  let q = askedIn(ctx.query);
   ctx.setTitle(t("shell.memory"));
   setHtml(ctx.root, html`${pageBar({ title: t("shell.memory") })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="memo bone"></li>`)}</ul></div>`);
   const listPaths = () => {
-    const held = q ? `&search=${enc(q)}` : "";
-    return (limit, from = "") => `/v1/memory?limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`;
+    const held = q;
+    return (limit, from) => listPath(held, limit, from);
   };
   // the one that the list on the page was read with: the rest of it is read the same way, whatever is typed
   let path = listPaths();
   let first;
   let whole;
   try {
-    [first, whole] = await Promise.all([api(path(PAGE), { signal: ctx.signal }), q ? api("/v1/memory?limit=1", { signal: ctx.signal }) : null]);
+    [first, whole] = await Promise.all(needs(ctx).map((it) => read(it, { signal: ctx.signal })));
   } catch (err) {
     if (!ctx.signal.aborted) setHtml(ctx.root, html`${pageBar({ title: t("shell.memory") })}${errorState(err)}`);
     return;
@@ -158,13 +167,22 @@ export async function render(ctx) {
     listing = request;
     const want = how === "again" ? Math.max(PAGE, items.length) : PAGE;
     const reads = how === "more" ? path : listPaths();
+    const start = reads(PAGE);
     const got = [];
     let next = how === "more" ? cursor : "";
     let count = how === "more" ? total : null;
+    // a list that was read before is there while it is read again
+    let shown = false;
     $("[data-loading]").hidden = false;
     try {
+      if (how === "new" && isKept(start)) {
+        const { data, total: n, next_cursor: rest } = await read(start, { signal: request.signal });
+        [total, path, shown] = [n, reads, true];
+        take(data, rest);
+      }
       do {
-        const page = await patiently(() => api(reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        const at = reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next);
+        const page = await patiently(() => (at === start ? read(at, { signal: request.signal, fresh: true }) : api(at, { signal: request.signal })), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor;
@@ -174,7 +192,7 @@ export async function render(ctx) {
       if (request.signal.aborted) return;
       listing = null;
       $("[data-loading]").hidden = true;
-      if (how !== "new") {
+      if (how !== "new" || shown) {
         toastError(err, t("oops.load"));
         return;
       }
@@ -204,9 +222,8 @@ export async function render(ctx) {
   };
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
-  // how many there are in all, which a list that is searched does not say
   const reload = async () => {
-    if (q) all = (await api("/v1/memory?limit=1", { signal: ctx.signal }).catch(() => ({ total: all }))).total;
+    if (q) all = (await read(COUNT, { signal: ctx.signal, fresh: !isSince(COUNT, ctx.since) }).catch(() => ({ total: all }))).total;
     if (!ctx.signal.aborted) await load("again");
   };
 
@@ -515,6 +532,17 @@ export async function render(ctx) {
   );
 
   ctx.refresh = () => reload();
+  ctx.renew = async () => {
+    // what is on its way, or being deleted, ends with a list of its own
+    if (listing || bar.running) return;
+    const [start, whole] = needs(ctx);
+    if (start !== path(PAGE) || items.length > PAGE) return reload();
+    const now = await read(start, { signal: ctx.signal });
+    all = whole ? (await read(whole, { signal: ctx.signal })).total : now.total;
+    if (listing || bar.running) return;
+    total = now.total;
+    take(now.data, now.next_cursor);
+  };
 
   total = first.total;
   take(first.data, first.next_cursor);
