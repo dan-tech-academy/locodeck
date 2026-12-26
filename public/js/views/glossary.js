@@ -372,7 +372,7 @@ export async function render(ctx) {
     const row = rows.get(idOf(entry.id));
     const near = visible();
     const next = near[near.indexOf(row) + 1] || near[near.indexOf(row) - 1];
-    row.classList.remove("is-open");
+    row?.classList.remove("is-open");
     const done = change(
       (list) => list.filter((e) => e.id !== idOf(entry.id)),
       // one that never got to the server has nothing to take away there

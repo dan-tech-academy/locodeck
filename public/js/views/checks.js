@@ -17,7 +17,7 @@ import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { flip } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, bones, coverageParts, emptyState, errorBox, errorState, pageBar, setBusy, share, showErrorBox } from "../ui/widgets.js";
+import { announce, bones, coverageParts, emptyState, errorBox, errorState, pageBar, share, showErrorBox } from "../ui/widgets.js";
 import { chosenBar } from "./choose.js";
 import { checkName, readingOn, setIgnored, severityIcon } from "./findings.js";
 import { isSameProject, langName, languageName, mtErrorMessage, openProject, patiently, sameAsTag, stringsHref } from "./shared.js";
