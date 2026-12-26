@@ -186,10 +186,15 @@ async function settleLanguage() {
 
 // ---------- another version ----------
 
+let isLoadingAnew = false;
 // Loads the app anew, unless that loses something: a change that is still to be sent, a text that only this tab
 // has, or a message on the screen, which can have the way back of an action.
-const startOver = () => (isLoadingAnew = !writing() && !holdsWork() && !hasMessage() && renew());
-let isLoadingAnew = false;
+const startOver = () => {
+  if (writing() || holdsWork() || hasMessage()) return false;
+  // said before it does: the browser can ask about what is not stored at once
+  isLoadingAnew = true;
+  return (isLoadingAnew = renew());
+};
 const hasMessage = () => Boolean(document.querySelector(".toast:not(.is-leaving)"));
 
 // Try again. The browser keeps a module that does not fit the others, so drawing its page once more fails like
