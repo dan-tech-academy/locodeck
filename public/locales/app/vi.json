@@ -147,7 +147,7 @@
   "editor.ignoreFailed": "Không bỏ qua được",
   "editor.insert": "Chèn {placeholder}",
   "editor.longer": "Dài hơn {n, plural, other {# ký tự}}",
-  "editor.neverTranslated": "Không dịch",
+  "editor.neverTranslated": "Không bao giờ dịch",
   "editor.noChanges": "Chưa có thay đổi nào",
   "editor.noText": "Chưa có nội dung",
   "editor.ofMost": "{n}/{most}",
