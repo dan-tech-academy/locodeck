@@ -1,9 +1,12 @@
-// What moves on a page that is only read (worker/pages/templates.ts): its copy buttons and hints.
+// What moves on a page that is only read (worker/pages/templates.ts): its copy buttons and hints, and the
+// list of languages.
 import { startLanguage, t } from "./i18n.js";
+import { installPageLanguages } from "./language-list.js";
 import { announce, copyText, installGlobalUi } from "./ui/widgets.js";
 
 installGlobalUi();
 await startLanguage(document.documentElement.lang);
+installPageLanguages();
 
 // The code beside the button is what it copies, so the page does not carry it twice.
 for (const b of document.querySelectorAll("[data-copy-code]")) b.dataset.copy = b.parentElement.querySelector("code").textContent;

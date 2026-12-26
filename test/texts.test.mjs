@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { NAMESPACES, textsOf } from "./speak.mjs";
 import { readCode } from "./hardcoded.mjs";
 import { BASE, LANGUAGES, pickFromHeader, pickLanguage } from "../public/js/languages.js";
@@ -15,6 +16,9 @@ const files = (folder, kinds) =>
   readdirSync(new URL(folder, ROOT), { recursive: true }).filter((name) => kinds.test(name)).map((name) => `${folder}${name.replaceAll("\\", "/")}`);
 const read = (file) => readFileSync(new URL(file, ROOT), "utf8");
 const dashboard = files("public/js/", /\.js$/);
+// What writes for people outside the browser: the public pages, the emails and the share images.
+const beside = [...files("worker/", /\.ts$/), "scripts/share-images.mjs"].filter((file) => /\bfrom "[^"]*\/i18n\.js"/.test(read(file)));
+const codeOf = (file) => (file.endsWith(".ts") ? stripTypeScriptTypes(read(file)) : read(file));
 
 // Files whose texts are not in public/locales/ yet, or never will be: what the API and the agents of
 // people read is English, and so are the examples of code.
@@ -96,8 +100,8 @@ test("nothing uses a dash that reads as written by a machine", () => {
 test("the code asks for texts that are there, and gives them what they need", () => {
   const all = Object.assign({}, ...Object.values(english));
   const wrong = [];
-  for (const file of dashboard) {
-    for (const { line, key, values, rich: draws } of readCode(read(file)).asked) {
+  for (const file of [...dashboard, ...beside]) {
+    for (const { line, key, values, rich: draws } of readCode(codeOf(file)).asked) {
       const at = `${file}:${line}`;
       if (!Object.hasOwn(all, key)) {
         wrong.push(`${at}: no text ${key}`);
@@ -115,7 +119,7 @@ test("the code asks for texts that are there, and gives them what they need", ()
 });
 
 test("every text is used", () => {
-  const code = [...dashboard, ...files("worker/", /\.ts$/)].map(read).join("\n");
+  const code = [...dashboard, ...files("worker/", /\.ts$/), "scripts/share-images.mjs"].map(read).join("\n");
   const named = new Set(code.match(/(?<=["'`])[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)+(?=["'`])/g));
   // `plan.per.${interval}` stands for all that begin so
   const begun = [...new Set(code.match(/(?<=`)[a-z][A-Za-z0-9]*\.(?:[A-Za-z0-9_-]+\.)*(?:[A-Za-z0-9_-]+)?(?=\$\{)/g))];

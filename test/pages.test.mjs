@@ -11,7 +11,8 @@ import { HOME_FAQ } from "../public/js/views/landing.js";
 import { PRICING_FAQ } from "../public/js/views/pricing.js";
 import { WELCOME_CREDITS as WELCOME_SHOWN, priceLabel, priceList } from "../public/js/plans.js";
 import { PLANS, WELCOME_CREDITS } from "../worker/plans.ts";
-import { RECORD, cards } from "../scripts/share-images.mjs";
+import { RECORD, allCards } from "../scripts/share-images.mjs";
+import { LANGUAGES, addressIn } from "../public/js/languages.js";
 
 const ROOT = new URL("../", import.meta.url);
 const read = (file) => readFileSync(new URL(file, ROOT), "utf8");
@@ -91,10 +92,12 @@ test("the prices in the questions are those of the plans", () => {
   assert.equal(answers[4], `Yes, by ${100 - Math.round((listed.pro.yearly.price.amount / listed.pro.price.amount / 12) * 100)}%. Plus is ${both("plus")}, and Pro is ${both("pro")}.`);
 });
 
-test("every page has the share image that shows its heading", () => {
-  const now = JSON.parse(JSON.stringify(cards()));
-  assert.deepEqual(JSON.parse(readFileSync(RECORD, "utf8")), now, "a heading or a look changed: run node scripts/share-images.mjs");
-  assert.deepEqual(Object.keys(now).sort(), [...site.pages.map((page) => page.path), "/home", "/pricing", "/terms", "/privacy"].sort());
+test("every page has the share image that shows its heading, in every language", () => {
+  const record = JSON.parse(readFileSync(RECORD, "utf8"));
+  assert.deepEqual(record, JSON.parse(JSON.stringify(allCards())), "a heading or a look changed: run node scripts/share-images.mjs");
+  const now = Object.assign({}, ...Object.values(record));
+  const paths = [...site.pages.map((page) => page.path), "/home", "/pricing", "/terms", "/privacy"];
+  assert.deepEqual(Object.keys(now).sort(), Object.keys(LANGUAGES).flatMap((tag) => paths.map((path) => addressIn(tag, path))).sort());
   const sizeOf = (file) => {
     const png = readFileSync(new URL(file, ROOT));
     return [png.toString("latin1", 1, 4), png.readUInt32BE(16), png.readUInt32BE(20)];

@@ -2,31 +2,33 @@
 // how each one looks. It works on the text of the files, so the Worker hands it the bundled ones
 // (content.ts) and the tests and scripts/share-images.mjs the ones on disk.
 
+import { t } from "../../public/js/i18n.js";
+import type { Texts } from "../i18n.ts";
 import { minutesOf, parseFront, parseText, plain, questionsOf, slugOf, type Question, type Source } from "./markdown.ts";
+import { bodyInWords, frontInWords, namespaceOf, placesOf } from "./words.ts";
 
 export type Kind = "docs" | "formats" | "features" | "compare" | "blog";
 
-// What a kind is called in menus, breadcrumbs and on share images, its color, and its pages in the
-// order they are listed. Every file in site/ stands here, which a test checks.
-export const KINDS: Record<Kind, { name: string; palette: string; pages: string[] }> = {
+// The color of a kind, and its pages in the order they are listed. Every file in site/ stands here, which a
+// test checks. `nameOf` is what a kind is called in menus, breadcrumbs and on share images.
+export const KINDS: Record<Kind, { palette: string; pages: string[] }> = {
   docs: {
-    name: "Docs",
     palette: "sky",
     pages: [
       "quick-start", "cli", "mobile-files", "github-actions", "mcp", "agent-setup", "in-context-editing", "delivery", "react", "rest-api",
       "file-formats", "ai-translation", "translation-memory", "glossary", "review-and-qa", "comments", "bulk-actions", "webhooks", "teams", "plans-and-limits", "support", "self-hosting",
     ],
   },
-  formats: { name: "Formats", palette: "lime", pages: ["android-strings-xml", "ios-strings", "xcstrings", "flutter-arb", "json", "xliff", "po", "csv"] },
-  features: { name: "Features", palette: "violet", pages: ["mcp-server", "cli", "in-context-editing", "ai-translation", "review", "qa-checks", "github-actions"] },
-  compare: { name: "Compare", palette: "amber", pages: ["tolgee", "localize", "lokalise", "crowdin", "weblate", "simplelocalize"] },
+  formats: { palette: "lime", pages: ["android-strings-xml", "ios-strings", "xcstrings", "flutter-arb", "json", "xliff", "po", "csv"] },
+  features: { palette: "violet", pages: ["mcp-server", "cli", "in-context-editing", "ai-translation", "review", "qa-checks", "github-actions"] },
+  compare: { palette: "amber", pages: ["tolgee", "localize", "lokalise", "crowdin", "weblate", "simplelocalize"] },
   blog: {
-    name: "Blog",
     palette: "pink",
     pages: ["translate-flutter-app-claude-code", "android-plurals-strings-xml", "translations-github-actions", "icu-plurals-by-language", "mcp-for-localization"],
   },
 };
 export const KIND_IDS = Object.keys(KINDS) as Kind[];
+export const nameOf = (kind: Kind): string => t(`site.${kind}`);
 
 // A page's shape with what stands in it, an icon or a few letters, on its card and its share image.
 export type Look = { palette: string; shape: string; icon?: string; mark?: string };
@@ -102,6 +104,8 @@ export type Page = Source & {
   look: Look;
   questions: Question[];
   minutes: number;
+  // what both cost, on a comparison
+  figures: { ours: number; theirs: number };
 };
 
 export type Library = { pages: Page[]; at: (path: string) => Page | undefined; of: (kind: Kind) => Page[]; hub: (kind: Kind) => Page };
@@ -118,6 +122,9 @@ export function lookOf(path: string): Look {
   return /^[a-z-]{3,}$/.test(sign) ? { palette, shape, icon: sign } : { palette, shape, mark: sign };
 }
 
+// 25000 of "from $25,000"
+const figureOf = (price = ""): number => Number(price.replace(/[^\d.]/g, ""));
+
 // What goes wrong in a file is told with its name.
 function inFile<T>(file: string, work: () => T): T {
   try {
@@ -127,16 +134,28 @@ function inFile<T>(file: string, work: () => T): T {
   }
 }
 
+type Options = {
+  // what is put into a text of a page before it is read, such as who runs the instance
+  finish?: (text: string) => string;
+  // the texts of another language: those of `pages`, and by its namespace those of a kind, asked for when a
+  // page of the kind is shown
+  words?: { pages: Texts; of: (namespace: string) => Texts };
+};
+
 // `read` gives the text of a file of site/, by its path there. The text of a page is read into its
 // parts when they are first asked for: one request shows one page, and all of them take too long.
-export function library(read: (file: string) => string): Library {
+export function library(read: (file: string) => string, { finish = (text) => text, words }: Options = {}): Library {
   const pages = PATHS.map(({ path, kind, hub, file }): Page =>
     inFile(file, () => {
-      const { meta, body } = parseFront(read(file));
+      const written = parseFront(read(file));
+      const front = words ? frontInWords(file, written.meta, words.pages) : written.meta;
+      const meta = Object.fromEntries(Object.entries(front).map(([name, value]) => [name, finish(value)]));
+      let whole: string | undefined;
+      const body = () => (whole ??= finish(words ? inFile(file, () => bodyInWords(file, written.body, words.of(namespaceOf(file)))) : written.body).trim());
       let known: Pick<Page, "lead" | "intro" | "sections" | "questions" | "minutes"> | undefined;
       const parts = () =>
         (known ??= inFile(file, () => {
-          const text = parseText(body);
+          const text = parseText(body(), words && placesOf(written.body));
           const { questions, rest } = questionsOf(text.sections);
           return { ...text, sections: rest, questions, minutes: minutesOf(text) };
         }));
@@ -146,7 +165,9 @@ export function library(read: (file: string) => string): Library {
       };
       return {
         meta,
-        body,
+        get body() {
+          return body();
+        },
         path,
         kind,
         hub,
@@ -159,6 +180,7 @@ export function library(read: (file: string) => string): Library {
         published: meta.published ?? "",
         next: (meta.next ?? "").split(",").map((to) => to.trim()).filter(Boolean),
         look: lookOf(path),
+        figures: { ours: figureOf(written.meta.ours), theirs: figureOf(written.meta.theirs) },
         get lead() {
           return parts().lead;
         },

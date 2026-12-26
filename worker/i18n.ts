@@ -20,7 +20,7 @@ useTexts(BASE, { ...common, ...site });
 const read = new Map<string, Texts>();
 
 // A language without its file, or a file that cannot be read now, leaves English.
-async function own(env: Bindings, namespace: Namespace, language: string): Promise<Texts> {
+async function own(env: Bindings, namespace: string, language: string): Promise<Texts> {
   const path = `/locales/${namespace}/${language}.json`;
   const known = read.get(path);
   if (known) return known;
@@ -42,10 +42,18 @@ async function textsOf(env: Bindings, namespaces: Namespace[], language: string)
   return Object.assign({}, ...english, ...others);
 }
 
-/** What `write` makes of the texts of these namespaces, in `language`, or in English where that is null or unknown. */
-export async function inLanguage<T>(env: Bindings, namespaces: Namespace | Namespace[], language: string | null, write: () => T): Promise<T> {
+/**
+ * What another language has of the texts of the pages in site/, whose English is in the pages themselves
+ * (worker/pages/words.ts). Nothing for English.
+ */
+export async function pageTexts(env: Bindings, namespaces: string[], language: string): Promise<Texts[]> {
+  return language === BASE ? [] : Promise.all(namespaces.map((namespace) => own(env, namespace, language)));
+}
+
+/** What `write` makes of the texts of a namespace and those that everything shares, in `language`, or in English where that is null or unknown. */
+export async function inLanguage<T>(env: Bindings, namespace: Namespace, language: string | null, write: () => T): Promise<T> {
   const tag = language && isLanguage(language) ? language : BASE;
-  return speak(tag, await textsOf(env, [namespaces].flat(), tag), write);
+  return speak(tag, await textsOf(env, ["common", namespace], tag), write);
 }
 
 /** The language of whoever sends a request, or null where it asks for none that locodeck speaks. */

@@ -5,7 +5,9 @@ import { useTexts } from "../public/js/i18n.js";
 
 const LOCALES = new URL("../public/locales/", import.meta.url);
 
-export const NAMESPACES = readdirSync(LOCALES);
+// The texts of the pages in site/ are Markdown and stand for themselves (worker/pages/words.ts).
+export const PAGE_NAMESPACES = ["pages", "docs", "formats", "features", "compare", "blog"];
+export const NAMESPACES = readdirSync(LOCALES).filter((name) => !PAGE_NAMESPACES.includes(name));
 export const textsOf = (namespace, language) => JSON.parse(readFileSync(new URL(`${namespace}/${language}.json`, LOCALES), "utf8"));
 /** The texts of all namespaces of a language, on top of the English ones. */
 export const allTexts = (language) => Object.assign({}, ...NAMESPACES.map((name) => textsOf(name, "en")), ...NAMESPACES.map((name) => textsOf(name, language)));

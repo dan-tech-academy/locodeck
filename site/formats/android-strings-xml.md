@@ -45,7 +45,7 @@ Polish needs four plural forms, so `values-pl/strings.xml` gets four:
 </plurals>
 ```
 
-In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} …}`. AI writes a sentence for every form the language has, so an English `one` and `other` become the four of Polish.
+In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} many {%d minut} other {%d minuty}}`. AI writes a sentence for every form the language has, so an English `one` and `other` become the four of Polish.
 
 ## What stays as it is
 

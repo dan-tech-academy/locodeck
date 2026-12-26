@@ -3,10 +3,11 @@
 // requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
-import { isUntold, keepLanguage, loadTexts, readerLanguage, startLanguage, t, wantedLanguage } from "./i18n.js";
-import { languageFoot, openLanguages } from "./language-list.js";
+import { isUntold, keepLanguage, language, loadTexts, readerLanguage, startLanguage, t, takeLanguage, wantedLanguage } from "./i18n.js";
+import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
 import { isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
+import { hrefIn } from "./site.js";
 import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, setMyLanguage } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
@@ -17,6 +18,7 @@ import { refusedDetail } from "./rights.js";
 
 const clean = withoutPolarToken(location.href);
 if (clean) history.replaceState(history.state, "", clean);
+takeLanguage();
 
 const app = document.getElementById("app");
 // the public page the Worker sent with this document, if it sent one, and its title
@@ -318,6 +320,21 @@ onRefused((err, slug) => {
 onTakenBack((slug) => (current && (current.ctx.params.slug ?? slug) === slug ? current.ctx.refresh?.() : undefined));
 
 on(app, "click", "[data-languages]", (_, btn) => openLanguages(btn, { onPick: pickLanguage }));
+installPageLanguages();
+
+// A public page that the app links to opens in the language of the app. The Worker writes the links of its
+// pages that way; here each one gets it before anybody can see where it leads or follow it.
+for (const type of ["pointerover", "focusin", "click"]) {
+  app.addEventListener(
+    type,
+    (e) => {
+      const a = e.target.closest?.('a[href^="/"]:not([hreflang])');
+      const href = a?.getAttribute("href");
+      if (a && hrefIn(language(), href) !== href) a.setAttribute("href", hrefIn(language(), href));
+    },
+    { capture: true },
+  );
+}
 
 installGlobalUi();
 startRouter(render, { page: page || "/" });

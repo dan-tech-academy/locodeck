@@ -215,6 +215,19 @@ export function keepLanguage(tag, { told = false } = {}) {
   kept.set(CHOSEN, tag);
   kept.set(UNTOLD, told ? null : "1");
 }
+
+/**
+ * A link out of a public page in another language says which: /?language=vi#/signup. It holds for whoever has
+ * not chosen a language here, until their account says another, and goes out of the address.
+ */
+export function takeLanguage() {
+  const url = new URL(location.href);
+  const said = url.searchParams.get("language");
+  if (said === null) return;
+  if (isLanguage(said) && !isLanguage(kept.get(CHOSEN))) keepLanguage(said, { told: true });
+  url.searchParams.delete("language");
+  history.replaceState(history.state, "", url);
+}
 export const isUntold = () => kept.get(UNTOLD) === "1";
 
 const files = new Map();

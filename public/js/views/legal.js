@@ -119,7 +119,7 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
     </div>`;
 }
 
-export const legalPage = (path, site, ways) => html`<div class="site">${siteTop()}${path === "/terms" ? terms(site) : privacy(site, ways)}${siteFoot(site)}</div>`;
+export const legalPage = (path, site, ways) => html`<div class="site">${siteTop()}${path === "/terms" ? terms(site) : privacy(site, ways)}${siteFoot(site, path)}</div>`;
 
 export async function render(ctx) {
   const path = ctx.route.pattern;

@@ -1,7 +1,8 @@
 // What the public pages share: their header and footer, the cards that lead to other pages and the
 // questions with their answers. The Worker draws these pages too (worker/pages/), so nothing here needs
 // a browser: whether someone is signed in only decides what the styles show (data-signed-in).
-import { t } from "./i18n.js";
+import { language, t } from "./i18n.js";
+import { BASE, LANGUAGES, addressIn } from "./languages.js";
 import { html, raw } from "./ui/dom.js";
 import { icon, logoMark } from "./ui/icons.js";
 
@@ -31,10 +32,26 @@ export function siteTop({ page = "", tone = "primary", cls = "top--page", site =
 
 const FOOT = ["docs", "formats", "features", "compare", "blog", "pricing", "terms", "privacy"];
 
-// `site` is who runs the instance, with the address of its status page if it has one.
-export function siteFoot(site) {
+/**
+ * Where a link of locodeck leads to in a language: to the public page in that language, and to the app with
+ * the language said, which app.js takes for somebody who has not chosen one.
+ */
+export function hrefIn(tag, href) {
+  if (tag === BASE) return href;
+  if (href.startsWith("/#/")) return `/?language=${tag}${href.slice(1)}`;
+  return href === "/" || FOOT.includes(/^\/(\w+)/.exec(href)?.[1]) ? addressIn(tag, href) : href;
+}
+
+// The other languages of the page at `page`, as links in a dropdown that needs no script. With one it is a
+// list like every other (language-list.js).
+const languages = (page) => html`<details class="tongues"><summary class="btn btn--text btn--sm" aria-label="${t("language.pickNow", { language: LANGUAGES[language()] })}">${icon("globe")}<span>${LANGUAGES[language()]}</span>${icon("chevron-down")}</summary>
+    <ul>${Object.entries(LANGUAGES).map(([tag, name]) => html`<li><a class="btn btn--text btn--sm" href="${addressIn(tag, page)}" hreflang="${tag}" lang="${tag}"${tag === language() ? raw(' aria-current="true"') : ""}>${name}</a></li>`)}</ul></details>`;
+
+// `page` is the address the foot stands on, without its language, and `site` who runs the instance, with the
+// address of its status page if it has one.
+export function siteFoot(site, page = "/") {
   const links = [...FOOT.map((page) => [`/${page}`, t(`site.${page}`)]), ...(site?.status_url ? [[site.status_url, t("site.status")]] : []), [REPO_URL, "GitHub"]];
-  return html`<footer class="foot"><span>locodeck</span>${links.map(([href, label]) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`)}</footer>`;
+  return html`<footer class="foot"><span>locodeck</span>${links.map(([href, label]) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`)}${languages(page)}</footer>`;
 }
 
 export const githubButton = (label = "GitHub", cls = "btn--ink btn--lg") => html`<a class="btn ${cls}" href="${REPO_URL}">${icon("github")}<span>${label}</span></a>`;

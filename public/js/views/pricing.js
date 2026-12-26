@@ -51,7 +51,7 @@ function pricesFor({ catalog, account = null, signedIn = false }) {
   return { plans, packs, current, sellsYears, sellsSeats: plans.some((p) => p.seat_price), from, cta };
 }
 
-const framed = (inner, site) => html`<div class="site">${siteTop({ page: "/pricing", site })}${inner}${site ? siteFoot(site) : ""}</div>`;
+const framed = (inner, site) => html`<div class="site">${siteTop({ page: "/pricing", site })}${inner}${site ? siteFoot(site, "/pricing") : ""}</div>`;
 
 // The page as it looks before anyone touches it, for one person paying by the year. `site` is who runs
 // the instance, or null where it has no public pages.

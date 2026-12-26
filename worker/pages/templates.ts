@@ -2,18 +2,20 @@
 // sample or its picture, a comparison with both prices and the reasons, a docs page stands beside the menu, and
 // a guide reads as one column.
 import "../i18n.ts";
+import { dateLocale, formatter, language, t } from "../../public/js/i18n.js";
 import { html, raw, esc } from "../../public/js/ui/dom.js";
+import { addressIn } from "../../public/js/languages.js";
 import { icon } from "../../public/js/ui/icons.js";
 import { langShape } from "../../public/js/ui/look.js";
 import { highlight } from "../../public/js/ui/widgets.js";
 import { card, faqSection, siteFoot, siteTop } from "../../public/js/site.js";
 import { WAYS, catchDemo } from "../../public/js/views/landing.js";
-import { KINDS, plain, type Library, type Page } from "./library.ts";
+import { KINDS, nameOf, plain, type Library, type Page } from "./library.ts";
 import { pieces, textOf, type Block, type Section } from "./markdown.ts";
-import { breadcrumbs, faqPage, ogImage, organization, readingDocument, website, type Head, type Markup, type Owner } from "./document.ts";
+import { PLANS } from "../plans.ts";
+import { addressOf, breadcrumbs, faqPage, ogImage, organization, readingDocument, website, type Head, type Markup, type Owner } from "./document.ts";
 
-const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-export const dayOf = (date: string): string => dayFormat.format(new Date(`${date}T00:00:00Z`));
+export const dayOf = (date: string): string => formatter(Intl.DateTimeFormat, dateLocale(), { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
 
 // ---------- blocks ----------
 
@@ -45,7 +47,7 @@ const sample = ({ code, lang }: { code: string; lang: string }) =>
 const codeOf = (block: { code: string; lang: string }) =>
   block.lang === "text"
     ? sample(block)
-    : html`<div class="cmd${block.code.includes("\n") ? " cmd--tall" : ""}">${sample(block)}<button type="button" class="btn btn--text btn--icon copy-btn" data-copy-code aria-label="Copy" data-tip="Copy">${icon("copy")}</button></div>`;
+    : html`<div class="cmd${block.code.includes("\n") ? " cmd--tall" : ""}">${sample(block)}<button type="button" class="btn btn--text btn--icon copy-btn" data-copy-code aria-label="${t("do.copy")}" data-tip="${t("do.copy")}">${icon("copy")}</button></div>`;
 
 function block(b: Block, { ticks = false } = {}): Markup {
   switch (b.type) {
@@ -75,20 +77,20 @@ const cardOf = (page: Page) => card({ href: page.path, label: page.label, text: 
 
 const nextSection = (page: Page, library: Library) =>
   page.next.length
-    ? html`<section class="tile onward"><h2 class="t-head">Next</h2><div class="cards cards--3">${page.next.map((path) => {
-        if (path === "/pricing") return card({ href: path, label: "Pricing", text: "What each plan costs, and what is free.", look: { palette: "mint", shape: "cookie12", icon: "credit-card" } });
+    ? html`<section class="tile onward"><h2 class="t-head">${t("read.next")}</h2><div class="cards cards--3">${page.next.map((path) => {
+        if (path === "/pricing") return card({ href: path, label: t("site.pricing"), text: t("read.pricing"), look: { palette: "mint", shape: "cookie12", icon: "credit-card" } });
         const to = library.at(path);
         if (!to) throw new Error(`${page.path}: no page at ${path}`);
         return cardOf(to);
       })}</div></section>`
     : "";
 
-const questionSection = (page: Page) => (page.questions.length ? faqSection("Questions", page.questions.map((q) => ({ question: inline(q.question), answer: blocks(q.answer) }))) : "");
+const questionSection = (page: Page) => (page.questions.length ? faqSection(t("read.questions"), page.questions.map((q) => ({ question: inline(q.question), answer: blocks(q.answer) }))) : "");
 
 // Where the page stands. The hub is a step back, the page itself no link.
-const crumbs = (page: Page) => html`<nav class="crumbs" aria-label="Breadcrumb"><a href="/${page.kind}">${KINDS[page.kind].name}</a><span aria-hidden="true">/</span><span aria-current="page">${page.label}</span></nav>`;
+const crumbs = (page: Page) => html`<nav class="crumbs" aria-label="${t("read.where")}"><a href="/${page.kind}">${nameOf(page.kind)}</a><span aria-hidden="true">/</span><span aria-current="page">${page.label}</span></nav>`;
 
-const ctas = (page: Page) => html`<div class="row"><a class="btn btn--lang btn--lg" href="/#/signup">Start free</a><a class="btn btn--veil btn--lg" href="${page.next.find((to) => to.startsWith("/docs/")) ?? "/docs"}">Read the docs</a></div>`;
+const ctas = (page: Page) => html`<div class="row"><a class="btn btn--lang btn--lg" href="/#/signup">${t("site.start")}</a><a class="btn btn--veil btn--lg" href="${page.next.find((to) => to.startsWith("/docs/")) ?? "/docs"}">${t("read.docs")}</a></div>`;
 
 // A section is wide when a table, long code or much text stands in it; the others stand in pairs.
 const isWide = ({ blocks: list }: Section) =>
@@ -116,7 +118,7 @@ const ART: Record<string, () => Markup> = {
   rows: () => html`<div class="stage l-pink">${WAYS.Dashboard}</div>`,
   fill: () => html`<div class="stage"><ul class="fills">${row("ja", "日本語", 100)}${row("vi", "Tiếng Việt", 75)}${row("de", "Deutsch", 88)}${row("fr", "Français", 38)}</ul></div>`,
   catch: () => html`<div class="stage catch">${catchDemo(false)}</div>`,
-  edit: () => html`<div class="stage l-coral"><div class="edits"><p class="edits__text"><span>Nhắc tôi</span>${icon("cursor", { size: 34 })}</p><div class="edits__sheet"><span class="mono">home.remind</span><b class="t-title">Remind me</b><p class="edits__field"><small>Tiếng Việt</small>Nhắc tôi nhé</p><span class="btn btn--lang btn--lg">Save</span></div></div></div>`,
+  edit: () => html`<div class="stage l-coral"><div class="edits"><p class="edits__text"><span>Nhắc tôi</span>${icon("cursor", { size: 34 })}</p><div class="edits__sheet"><span class="mono">home.remind</span><b class="t-title">Remind me</b><p class="edits__field"><small>Tiếng Việt</small>Nhắc tôi nhé</p><span class="btn btn--lang btn--lg">${t("do.save")}</span></div></div></div>`,
 };
 
 // ---------- layouts ----------
@@ -124,7 +126,7 @@ const ART: Record<string, () => Markup> = {
 function hubPage(page: Page, library: Library): Markup {
   const compare = page.kind === "compare";
   const cards = html`<section class="cards${compare ? " cards--3" : ""}" aria-label="${page.label}">${library.of(page.kind).map(cardOf)}</section>`;
-  return html`<section class="page__head"><h1 class="t-hero">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>${compare ? html`<a class="btn btn--primary btn--lg" href="/#/signup">Start free</a>` : ""}</section>
+  return html`<section class="page__head"><h1 class="t-hero">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>${compare ? html`<a class="btn btn--primary btn--lg" href="/#/signup">${t("site.start")}</a>` : ""}</section>
     ${compare ? "" : cards}
     ${page.intro.length ? html`<section class="tile part">${blocks(page.intro, { ticks: true })}</section>` : ""}
     ${sectionTiles(page.sections)}
@@ -155,11 +157,10 @@ function showPage(page: Page, library: Library): Markup {
 }
 
 // The two prices as bars, as long as each is high. The short one still has room for its words.
-function priceBars({ meta }: Page): Markup {
-  const figure = (price: string) => Number(price.replace(/[^\d.]/g, ""));
-  const most = Math.max(figure(meta.ours), figure(meta.theirs));
-  const bar = (name: string, price: string, cls = "") => html`<div class="bar${cls}" style="--part:${Math.round((figure(price) / most) * 100)}"><dt>${name}</dt><dd class="num">${price}</dd></div>`;
-  return html`<div class="stage bars"><p class="t-sub">${meta.cost}</p><dl>${bar("locodeck", meta.ours, " is-ours")}${bar(meta.rival, meta.theirs)}</dl></div>`;
+function priceBars({ meta, figures }: Page): Markup {
+  const most = Math.max(figures.ours, figures.theirs);
+  const bar = (name: string, price: string, figure: number, cls = "") => html`<div class="bar${cls}" style="--part:${Math.round((figure / most) * 100)}"><dt>${name}</dt><dd class="num">${price}</dd></div>`;
+  return html`<div class="stage bars"><p class="t-sub">${meta.cost}</p><dl>${bar("locodeck", meta.ours, figures.ours, " is-ours")}${bar(meta.rival, meta.theirs, figures.theirs)}</dl></div>`;
 }
 
 const REASON_COLORS = ["mint", "sky", "amber", "pink", "lime", "peri"];
@@ -171,31 +172,34 @@ function reasonTiles({ id, title, blocks: list }: Section): Markup {
 }
 
 const closing = () =>
-  html`<section class="tile close"><h2 class="t-hero">20,000 words free.</h2><div class="row"><a class="btn btn--block btn--xl" href="/#/signup"><span>Start free</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="/docs/self-hosting">Host it yourself</a></div></section>`;
+  html`<section class="tile close"><h2 class="t-hero">${t("read.wordsFree", { n: PLANS.free.words })}</h2><div class="row"><a class="btn btn--block btn--xl" href="/#/signup"><span>${t("site.start")}</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="/docs/self-hosting">${t("read.selfHost")}</a></div></section>`;
 
 function comparePage(page: Page, library: Library): Markup {
   const [reasons, ...others] = page.sections;
-  const sources = others.find((s) => s.title === "Sources");
+  const sources = others.find((s) => s.id === "sources");
   return html`<section class="hero split l-${KINDS.compare.palette}">
       <div class="split__say">${crumbs(page)}<h1 class="t-display">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>
-        <div class="row"><a class="btn btn--lang btn--lg" href="/#/signup">Start free</a><span class="t-sub">Checked ${dayOf(page.meta.checked)}</span></div></div>
+        <div class="row"><a class="btn btn--lang btn--lg" href="/#/signup">${t("site.start")}</a><span class="t-sub">${t("read.checked", { day: dayOf(page.meta.checked) })}</span></div></div>
       ${priceBars(page)}
     </section>
     ${reasonTiles(reasons)}
     ${sectionTiles(others.filter((s) => s !== sources))}
     ${questionSection(page)}
     ${closing()}
-    ${sources ? html`<section class="tile part sources"><h2 class="t-title" id="${sources.id}">Sources</h2>${blocks(sources.blocks)}</section>` : ""}
+    ${sources ? html`<section class="tile part sources"><h2 class="t-title" id="${sources.id}">${inline(sources.title)}</h2>${blocks(sources.blocks)}</section>` : ""}
     ${nextSection(page, library)}`;
 }
 
 const article = (page: Page) => html`<p class="lead">${inline(page.lead)}</p>${blocks(page.intro)}${page.sections.map((s) => html`<h2 class="t-head" id="${s.id}">${inline(s.title)}</h2>${blocks(s.blocks)}`)}`;
 
-const copyPage = (page: Page) => html`<div class="row row--tight"><button type="button" class="btn btn--sm" data-copy-page="${page.path}.md">${icon("copy")}<span>Copy as Markdown</span></button><a class="btn btn--text btn--sm mono" href="${page.path}.md">${page.path}.md</a></div>`;
+const copyPage = (page: Page) => {
+  const file = `${addressIn(language(), page.path)}.md`;
+  return html`<div class="row row--tight"><button type="button" class="btn btn--sm" data-copy-page="${file}">${icon("copy")}<span>${t("read.copy")}</span></button><a class="btn btn--text btn--sm mono" href="${file}">${file}</a></div>`;
+};
 
 function docsPage(page: Page, library: Library): Markup {
   const places = page.sections.length > 3 ? html`<ul>${page.sections.map((s) => html`<li><a href="#${s.id}">${plain(s.title)}</a></li>`)}</ul>` : "";
-  const menu = html`<nav class="docs__nav" aria-label="Docs"><ul>${library.of("docs").map((to) => html`<li>${to === page ? html`<a class="btn btn--text btn--sm" href="${to.path}" aria-current="page">${to.label}</a>${places}` : html`<a class="btn btn--text btn--sm" href="${to.path}">${to.label}</a>`}</li>`)}</ul></nav>`;
+  const menu = html`<nav class="docs__nav" aria-label="${nameOf("docs")}"><ul>${library.of("docs").map((to) => html`<li>${to === page ? html`<a class="btn btn--text btn--sm" href="${to.path}" aria-current="page">${to.label}</a>${places}` : html`<a class="btn btn--text btn--sm" href="${to.path}">${to.label}</a>`}</li>`)}</ul></nav>`;
   // the text comes first for who reads it by ear or by keyboard, and stands beside the menu
   return html`<div class="docs">
       <div class="docs__page">
@@ -208,7 +212,7 @@ function docsPage(page: Page, library: Library): Markup {
 }
 
 const guidePage = (page: Page, library: Library, { site }: Owner): Markup => html`<article class="tile prose prose--guide">${crumbs(page)}<h1 class="t-display">${page.heading}</h1>
-      <p class="t-sub muted">${site.operator}, <time datetime="${page.published}">${dayOf(page.published)}</time>, <span class="nowrap">${page.minutes} min</span></p>${article(page)}</article>
+      <p class="t-sub muted">${site.operator}, <time datetime="${page.published}">${dayOf(page.published)}</time>, <span class="nowrap">${t("read.minutes", { n: page.minutes })}</span></p>${article(page)}</article>
     ${questionSection(page)}
     ${nextSection(page, library)}`;
 
@@ -216,17 +220,17 @@ const layoutOf = (page: Page) => (page.hub ? hubPage : page.kind === "docs" ? do
 
 // ---------- the whole document ----------
 
-const framed = (main: Markup, { site }: Owner, page = "") => html`<div class="site">${siteTop({ page })}<main class="site">${main}</main>${siteFoot(site)}</div>`;
+const framed = (main: Markup, { site }: Owner, page = "") => html`<div class="site">${siteTop({ page })}<main class="site">${main}</main>${siteFoot(site, page || "/")}</div>`;
 
 function dataOf(page: Page, library: Library, owner: Owner): object[] {
   const { origin } = owner;
-  const url = `${origin}${page.path}`;
+  const url = addressOf(page.path, owner);
   const about = {
     "@id": url,
     url,
     name: page.title,
     description: page.description,
-    inLanguage: "en",
+    inLanguage: language(),
     dateModified: page.updated,
     image: `${origin}${ogImage(page.path)}`,
     isPartOf: { "@id": `${origin}/#website` },
@@ -234,14 +238,14 @@ function dataOf(page: Page, library: Library, owner: Owner): object[] {
   };
   const written = { headline: page.title, mainEntityOfPage: url };
   const self = page.hub
-    ? { "@type": "CollectionPage", ...about, mainEntity: { "@type": "ItemList", itemListElement: library.of(page.kind).map((to, i) => ({ "@type": "ListItem", position: i + 1, name: to.label, url: `${origin}${to.path}` })) } }
+    ? { "@type": "CollectionPage", ...about, mainEntity: { "@type": "ItemList", itemListElement: library.of(page.kind).map((to, i) => ({ "@type": "ListItem", position: i + 1, name: to.label, url: addressOf(to.path, owner) })) } }
     : page.kind === "docs"
       ? { "@type": "TechArticle", ...about, ...written, author: { "@id": `${origin}/#organization` } }
       : page.kind === "blog"
         ? { "@type": "BlogPosting", ...about, ...written, datePublished: page.published, author: { "@type": "Person", name: owner.site.operator } }
         : { "@type": "WebPage", ...about };
   const hub = library.hub(page.kind);
-  const trail: [string, string][] = [[KINDS[page.kind].name, hub.path]];
+  const trail: [string, string][] = [[nameOf(page.kind), hub.path]];
   if (!page.hub) trail.push([page.label, page.path]);
   const faq = page.questions.map((q) => ({ question: plain(q.question), answer: q.answer.map(textOf).join(" ") }));
   return [organization(owner), website(owner), self, breadcrumbs(owner, trail), ...(faq.length ? [faqPage(owner, page.path, faq)] : [])];
@@ -265,6 +269,6 @@ export const notFoundDocument = (owner: Owner): string =>
   readingDocument(
     null,
     owner,
-    framed(html`<section class="tile lost l-violet"><span class="shape s-cookie9" aria-hidden="true">${icon("search")}</span><h1 class="t-display">Nothing here.</h1><div class="row"><a class="btn btn--primary btn--lg" href="/docs">Docs</a><a class="btn btn--lg" href="/">Home</a></div></section>`, owner),
-    "Page not found",
+    framed(html`<section class="tile lost l-violet"><span class="shape s-cookie9" aria-hidden="true">${icon("search")}</span><h1 class="t-display">${t("read.nothing")}</h1><div class="row"><a class="btn btn--primary btn--lg" href="/docs">${nameOf("docs")}</a><a class="btn btn--lg" href="/">${t("read.home")}</a></div></section>`, owner),
+    t("read.notFound"),
   );

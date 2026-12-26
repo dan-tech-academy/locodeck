@@ -124,7 +124,7 @@ In ICU, a straight apostrophe before a brace starts quoted text. The French `L'{
 
 ### The sentence is cut into pieces
 
-`You have {count, plural, ...} in your cart` leaves no room for a language that changes the verb or the word order. Put the whole sentence in each form.
+`You have {count, plural, one {# item} other {# items}} in your cart` leaves no room for a language that changes the verb or the word order. Put the whole sentence in each form.
 
 ## Test ten numbers
 
