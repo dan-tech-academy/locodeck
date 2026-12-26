@@ -39,6 +39,8 @@ Out of scope: layout, colours and copy as they are; working offline; several peo
 - A view says with `export const needs = ({ params, query }) => [paths]` what it is drawn from (or a promise of it). `app.js` reads that before it shows the page and while a pointer rests on the link, draws the page in one go, and asks again behind it. When something is different, `ctx.renew()` takes it in where the view has one, and otherwise the page is drawn again in place, in one go and without its entrances, as soon as nobody types, chooses or waits there. `drawFrom(paths)` and `isNews()` in the store tell the two apart: they compare what the page was drawn from with what the server says now, so a page that was opened while a change was on its way takes it back when that is refused. `[data-mine]` marks what drawing again may not take, such as a form that is open or a secret that shows once.
 - A page whose code and data are here opens without asking which version of locodeck is live (`js/version.js`). The answers to what is asked behind it say so, and the next change of page loads the tab anew, never while a change is still to be sent.
 - `public/js/writes.js`: `send(key, work)` sends behind what is on show, one after the other for the same `key`. `live({ value, show, save, failed })` is a value that somebody switches, chooses or names. The tab asks before it closes while something is on its way.
+- `public/js/texts.js` holds each text that somebody typed until the server has it, with the reason when it was refused, also over a change of page and over loading the tab anew. What is sent without a press, because the network is back or the page is left, is sent only for whoever typed it and only when the string still has the text that it was typed over. Between that look and the write somebody else can still store a text: closing the gap needs a write with a condition in the API.
+- `public/js/strings.js` holds what the server calls each string, by its id. A page shows a new key before the server has said yes to it, so every write asks there for the name when it is sent.
 - `public/js/ui/motion.js` is all motion that JavaScript starts: `enter`, `enterAll`, `pop`, `shake`, `leave`, `partWith`, `flip`, `settle`, `unfold`. The document is always at once as it will be; what goes is a picture that nobody can press, in a layer of its own. How long things take is `--t-out`, `--t-in`, `--t-move` and `--t-page` in `css/tokens.css`, all made from the one number `--pace`.
 - Two elements with the same `data-same` on two pages are the same thing: it opens out of where it stood.
 
@@ -47,7 +49,7 @@ Out of scope: layout, colours and copy as they are; working offline; several peo
 | | What | State |
 |---|---|---|
 | 1 | Groundwork: store, writes, motion, the way from page to page, dialogs, menus, messages | done |
-| 2 | Strings: saving, approving, deleting, tags, comments, long lists | in progress |
+| 2 | Strings: saving, approving, deleting, tags, comments, long lists | done |
 | 3 | Overview, projects, settings, team, notifications | done |
 | 4 | Glossary, memory, checks, files, delivery, connect, plan | done |
 | 5 | Public pages | done |
