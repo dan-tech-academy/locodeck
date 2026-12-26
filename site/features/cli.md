@@ -69,4 +69,4 @@ Set `LOCODECK_API_KEY`, `LOCODECK_PROJECT` and `LOCODECK_BASE_URL`, and skip the
 
 ### Is there a size limit?
 
-Not for a file. `push` sends one with more than 2,000 strings in parts and answers as for one. If it stops half-way, run it again: what is in stays.
+Not for a file. `push` sends one with more than 500 strings in parts and answers as for one. If it stops half-way, run it again: what is in stays.

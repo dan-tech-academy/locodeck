@@ -40,6 +40,7 @@ import {
   reqString,
   optString,
   uuid,
+  rowId,
   nowIso,
   checkLangTag,
   checkKey,
@@ -218,7 +219,7 @@ catalogRoutes.post("/:slug/keys", async (c) => {
   if (await getKey(c.env.DB, project.id, namespace, key)) throw taken();
   await checkTagRoom(c.env.DB, project.id, tags);
 
-  const id = uuid();
+  const id = rowId();
   const results = await c.env.DB
     .batch<{ tags: string }>([
       c.env.DB
@@ -797,7 +798,7 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
   if (existing.state !== state) {
     const there = sql`FROM translations t WHERE t.id = ${existing.id} AND t.text <> '' AND t.state <> ${state}`;
     await c.env.DB.batch([
-      cellHistory(sql`${uuid()}`, actorLabel(a), null, sql`t.text`, there).on(c.env.DB),
+      cellHistory(sql`${rowId()}`, actorLabel(a), null, sql`t.text`, there).on(c.env.DB),
       sql`UPDATE translations SET state = ${state}, updated_at = ${nowIso()} WHERE id IN (SELECT t.id ${there})`.on(c.env.DB),
     ]);
     fireWebhooks(c.executionCtx, c.env, project, "translation.updated", {

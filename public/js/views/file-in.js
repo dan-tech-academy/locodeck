@@ -186,7 +186,7 @@ export async function lookInto(slug, file, { format = "", language, namespace = 
 }
 
 /**
- * Puts a file into the languages `tags`, one after another and in parts, as a request takes 2,000 strings.
+ * Puts a file into the languages `tags`, one after another and in the parts that the server makes of it.
  * Resolves to what the project got from it, or to null when `going` said to stop. Strings that the project
  * does not have are added with `createKeys` and counted in `skipped` without it. `onStep` hears how much of
  * it is in, from 0 to 1, where `total` says how many strings the file has.

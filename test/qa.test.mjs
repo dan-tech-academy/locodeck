@@ -379,6 +379,21 @@ test("the words of the glossary", () => {
   ]);
   // in any of its forms
   assert.deepEqual(check("Buy 5 tickets with Night Pass", "Kup 5 biletów z Night Pass", "pl", { terms }), []);
+  // a word that is code or part of an address is none of the text, and does not stand in for one
+  assert.deepEqual(check("See `ticket.json` in [Help](/ticket#line)", "Zobacz `ticket.json` w [Pomocy](/ticket#line)", "pl", { terms }), []);
+  assert.deepEqual(check("A ticket: `bilet`, [help](/bilet)", "Przejazd: `bilet`, [pomoc](/bilet)", "pl", { terms }).map(({ detail }) => detail), ['"ticket" is "bilet" in the glossary']);
+  assert.deepEqual(check("[A ticket](/buy)", "[Bilet](/buy)", "pl", { terms }), []);
+  assert.deepEqual(check("Open `https://x.io` and buy a ticket in `settings`", "Otwórz `https://x.io` i kup bilet w `settings`", "pl", { terms }), []);
+  // what is never translated stays as it is in code too, where nothing else compares it
+  const kept = [{ term: "main", keep: true, text: "" }];
+  const lost = ['The glossary keeps "main" as it is'];
+  const details = (base, text) => check(base, text, "pl", { terms: kept }).filter(({ code }) => code === "glossary_term").map(({ detail }) => detail);
+  assert.deepEqual(details("Push to `main` to publish", "Wypchnij do `główna`, aby opublikować"), lost);
+  assert.deepEqual(details("Push to `main` to publish", "Wypchnij do `main`, aby opublikować"), []);
+  assert.deepEqual(details("Push to `main`, see [more](/main)", "Wypchnij do `główna`, zobacz [więcej](/main)"), lost);
+  assert.deepEqual(details("Send `{ main, other }` with it", "Wyślij z tym `{ main, other }`"), []);
+  assert.deepEqual(details("The main.json file", "Plik `main.json`"), []);
+  assert.deepEqual(details("The main branch, see [more](/main)", "Gałąź główna, zobacz [więcej](/main)"), lost);
 });
 
 test("length", () => {

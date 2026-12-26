@@ -28,7 +28,7 @@ import {
   wordsAccount,
 } from "../worker/plans.ts";
 import { translateTexts } from "../worker/translate.ts";
-import { MAX_SLUG_LENGTH, sha256hex, slugify, slugsFor, toItsEnd } from "../worker/util.ts";
+import { ApiError, MAX_SLUG_LENGTH, errorResponse, overloadOf, rowId, sha256hex, slugify, slugsFor, toItsEnd } from "../worker/util.ts";
 import { checkWebhookUrl } from "../worker/webhook-url.ts";
 import { slugify as slugifyInDashboard } from "../public/js/ui/dom.js";
 
@@ -287,6 +287,59 @@ test("an import looks up the strings of its file, not every string of the projec
     assert.ok(at(/^SCAN j\b/) >= 0 && at(/^SCAN j\b/) < at(/^SEARCH k\b/), `${text}\n${plan.join("\n")}`);
     assert.match(plan.join(), /SEARCH k USING (?:COVERING )?INDEX \S+ \(project_id=\? AND namespace=\? AND key=\?\)/);
   }
+});
+
+test("IDs of rows are UUIDs in the order they are made, whatever the clock does", (t) => {
+  const start = Date.now() + 60_000;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  // more in one moment than the counter holds, then a clock that goes back, then one that goes on
+  const ids = Array.from({ length: 300_000 }, rowId);
+  now -= 5000;
+  ids.push(rowId(), rowId());
+  now += 10_000;
+  ids.push(rowId());
+  for (const id of [ids[0], ids[70], ids[299_999], ids.at(-1)]) assert.match(id, /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  assert.equal(parseInt(ids[0].replaceAll("-", "").slice(0, 12), 16), start);
+  assert.ok(ids.every((id, i) => i === 0 || ids[i - 1] < id));
+});
+
+// With random IDs each row went to a page of its own, and one import of 2,000 strings kept the live database
+// busy for 14 seconds.
+test("strings that go in together stand together in the tables and their indexes", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  await writeCells(db, "project-1", Array.from({ length: 300 }, (_, i) => cell(`k${i}`, "en", `Text ${i}`)), ACTOR);
+  await writeCells(db, "project-1", Array.from({ length: 300 }, (_, i) => cell(`k${i}`, "vi", `Chữ ${i}`)), ACTOR);
+  await fillCells(db, [{ keyId: db.sqlite.prepare("SELECT id FROM keys WHERE key = 'k0'").get().id, languageId: "lang-vi", text: "x", words: 1 }], MACHINE, null);
+  for (const [table, rows] of Object.entries({ keys: 300, translations: 600, translation_history: 600 })) {
+    const ids = db.sqlite.prepare(`SELECT id FROM ${table} ORDER BY rowid`).all().map((row) => row.id);
+    assert.equal(ids.length, rows);
+    assert.deepEqual(ids, [...ids].sort(), table);
+  }
+});
+
+test("an overloaded database is a 503 that says when to come back, and any other error stays one of ours", async (t) => {
+  const said = overloadOf(new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window."));
+  assert.ok(said instanceof ApiError);
+  const { retry_after: wait } = said.details;
+  assert.ok(wait >= 10 && wait <= 15, String(wait));
+  assert.deepEqual([said.status, said.code, said.headers], [503, "overloaded", { "retry-after": String(wait) }]);
+  assert.equal(said.message, `The database has too much to do at the moment. Wait ${wait} seconds, and look whether a change went in before you make it again.`);
+  for (const other of [new Error("D1_ERROR: no such table: keys: SQLITE_ERROR"), "D1 DB is overloaded", null]) assert.equal(overloadOf(other), null);
+
+  // as the Worker answers it, and as it shows in the log
+  const log = t.mock.method(console, "error", () => {});
+  const ask = async (message) => {
+    const res = errorResponse(new Error(message), "/v1/projects");
+    return [res.status, (await res.json()).error, res.headers.get("retry-after")];
+  };
+  t.mock.method(Math, "random", () => 0.5);
+  const [status, error, header] = await ask("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+  assert.deepEqual([status, error.code, error.details, header], [503, "overloaded", { retry_after: 13 }, "13"]);
+  assert.match(log.mock.calls.at(-1).arguments[0], /"path":"\/v1\/projects".*D1 DB is overloaded/);
+  assert.deepEqual(await ask("D1_ERROR: something else"), [500, { code: "internal", message: "Internal error" }, null]);
+  assert.equal(errorResponse(said, "/").status, 503);
+  assert.equal(log.mock.callCount(), 2, "a refusal is no failure of ours");
 });
 
 test("words are counted with the language's word boundaries", () => {

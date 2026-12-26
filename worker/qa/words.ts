@@ -1,5 +1,5 @@
 // Words: the capital a text begins with, a word that stands twice, and the words of the glossary.
-import { termsIn } from "../../public/js/terms.js";
+import { termsIn, withoutAddresses, withoutMarkdown } from "../../public/js/terms.js";
 import { HOLE } from "./code.ts";
 import type { Found } from "./findings.ts";
 import { hasNounCapitals, isDoubledByMistake, isSpaced, neverDoubles, tongueOf } from "./languages.ts";
@@ -128,14 +128,19 @@ export function checkTerms({ view, base }: Pair, terms: QaTerm[], language: stri
   const source = fold(base.text);
   const likely = terms.filter((entry) => (entry.keep || entry.text) && mayHold(source, entry));
   if (!likely.length) return [];
-  const text = fold(view.plain);
+  // a word that stands only in code or in an address is not used, as it does not count in the base text
+  const kept = fold(withoutAddresses(view.plain));
+  const text = fold(withoutMarkdown(view.plain));
+  const prose = withoutMarkdown(base.text);
   const found: Found[] = [];
   const hits = termsIn(base.text, likely) as { entry: QaTerm; start: number; end: number }[];
   // "@room" and "/session" are names that the text has as they are
   const words = hits.filter(({ start, end }) => !/[@#/_]/.test(base.text[start - 1] ?? "") || !view.text.includes(base.text.slice(start - 1, end)));
   for (const entry of new Set(words.map(({ entry }) => entry))) {
     if (entry.keep) {
-      if (!text.includes(fold(entry.term).trim())) found.push({ code: "glossary_term", detail: `The glossary keeps "${entry.term}" as it is` });
+      // what the base text has only in code may stand in what an app fills in there: `{ project, key }`
+      const isCode = words.every((it) => it.entry !== entry || prose.slice(it.start, it.end) !== base.text.slice(it.start, it.end));
+      if (!(isCode ? fold(withoutAddresses(view.text)) : kept).includes(fold(entry.term).trim())) found.push({ code: "glossary_term", detail: `The glossary keeps "${entry.term}" as it is` });
     } else if (!entry.text.split(/[;/,]/).some((way) => way.trim() && uses(text, way, language))) {
       found.push({ code: "glossary_term", detail: `"${entry.term}" is "${entry.text}" in the glossary` });
     }

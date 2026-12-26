@@ -41,7 +41,7 @@ The address starts with `http://` or `https://`, has 1,000 characters at most an
 | `comment.resolved` | A thread was closed | `{thread, namespace, key, language}` |
 | `delivery.published` | The address of a [delivery](/docs/delivery) shows another version: a new one, or an older one that was brought back | `{id, name, version}` |
 
-An import sends one event and not one for each string. A bulk action sends one for each request of up to 500 strings, and a bulk deletion sends `key.deleted` for each namespace too. A batch sends one `import.completed` for each language and namespace in it. Changing or deleting a comment and opening a thread again send nothing.
+An import sends one event and not one for each string, and a large file that goes in part by part sends one for each part. A bulk action sends one for each request of up to 500 strings, and a bulk deletion sends `key.deleted` for each namespace too. A batch sends one `import.completed` for each language and namespace in it. Changing or deleting a comment and opening a thread again send nothing.
 
 ## What arrives
 
