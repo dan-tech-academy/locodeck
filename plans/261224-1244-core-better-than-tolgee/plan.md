@@ -1,6 +1,6 @@
 # The core, better than Tolgee: 0.8.0 to 0.13.0
 
-Status: 0.8.0 to 0.13.0 are live. One point is not reached: the AI measure in point 2 below, 68.7% where 70% was agreed. It is for the owner to decide ([release-0.13.0.md](release-0.13.0.md))
+Status: done. 0.8.0 to 0.13.0 are live. The AI measure in point 2 below came to 68.7% where 70% was agreed, and the owner accepted that on 2026-12-26 ([release-0.13.0.md](release-0.13.0.md))
 
 Objective: ten features that a small app team uses daily, each better than Tolgee's at a point that anybody can check against Tolgee's docs, live on https://locodeck.app in five releases. The preview the owner confirmed is [reports/261224-1225-advise-better-than-tolgee-preview.html](../reports/261224-1225-advise-better-than-tolgee-preview.html).
 

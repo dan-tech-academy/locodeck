@@ -1,6 +1,6 @@
 # 0.13.0: a stronger model for AI translation
 
-Status: live since 2026-12-26, 00:57 UTC. The owner loaded the credits and asked for the three makers to be turned on. The 70% of [plan.md](plan.md), point 2, was not reached with them (68.7%), and whether to go on tuning is for the owner to decide. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google.
+Status: live since 2026-12-26, 00:57 UTC. The owner loaded the credits and asked for the three makers to be turned on. The 70% of [plan.md](plan.md), point 2, was not reached with them (68.7%), and the owner accepted that on 2026-12-26. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google.
 
 On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account had none until the evening of that day, so the first table is that of stand-ins.
 
@@ -95,5 +95,4 @@ A text on its own costs more: about 0.003 USD for each language, since the instr
 
 - Whether free accounts get the frontier models too. As written, everybody does.
 - Whether 5 USD a day is still the right bound.
-- Whether to go on tuning for the 70% of point 2: 68.7% was measured.
 - Whether a text that is saved on its own should get a frontier model: one such text costs about 0.003 USD for each language, which is more than a credit pack pays for one word.
