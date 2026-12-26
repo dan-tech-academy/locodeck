@@ -36,7 +36,8 @@ Out of scope: layout, colours and copy as they are; working offline; several peo
 ## How it is built
 
 - `public/js/store.js` keeps the API's answers by path. `read(path)` answers with what is kept, or asks. `follow(path, draw)` is for a part of a page that is read after it: it draws what is kept at once and again when the server says something else. `patch(path, change)` puts a change into what is kept. A write of the app marks what it can have changed as out of date (`api.js` tells it).
-- A view says with `export const needs = ({ params, query }) => [paths]` what it is drawn from (or a promise of it). `app.js` reads that before it shows the page and while a pointer rests on the link, draws the page in one go, and asks again behind it. When something is different, `ctx.renew()` takes it in where the view has one, and otherwise the page is drawn again in place, in one go and without its entrances, as soon as nobody types, chooses or waits there.
+- A view says with `export const needs = ({ params, query }) => [paths]` what it is drawn from (or a promise of it). `app.js` reads that before it shows the page and while a pointer rests on the link, draws the page in one go, and asks again behind it. When something is different, `ctx.renew()` takes it in where the view has one, and otherwise the page is drawn again in place, in one go and without its entrances, as soon as nobody types, chooses or waits there. `drawFrom(paths)` and `isNews()` in the store tell the two apart: they compare what the page was drawn from with what the server says now, so a page that was opened while a change was on its way takes it back when that is refused. `[data-mine]` marks what drawing again may not take, such as a form that is open or a secret that shows once.
+- A page whose code and data are here opens without asking which version of locodeck is live (`js/version.js`). The answers to what is asked behind it say so, and the next change of page loads the tab anew, never while a change is still to be sent.
 - `public/js/writes.js`: `send(key, work)` sends behind what is on show, one after the other for the same `key`. `live({ value, show, save, failed })` is a value that somebody switches, chooses or names. The tab asks before it closes while something is on its way.
 - `public/js/ui/motion.js` is all motion that JavaScript starts: `enter`, `enterAll`, `pop`, `shake`, `leave`, `partWith`, `flip`, `settle`, `unfold`. The document is always at once as it will be; what goes is a picture that nobody can press, in a layer of its own. How long things take is `--t-out`, `--t-in`, `--t-move` and `--t-page` in `css/tokens.css`, all made from the one number `--pace`.
 - Two elements with the same `data-same` on two pages are the same thing: it opens out of where it stood.
@@ -45,9 +46,9 @@ Out of scope: layout, colours and copy as they are; working offline; several peo
 
 | | What | State |
 |---|---|---|
-| 1 | Groundwork: store, writes, motion, the way from page to page, dialogs, menus, messages | in progress |
-| 2 | Strings: saving, approving, deleting, tags, comments, long lists | |
-| 3 | Overview, projects, settings, team, notifications | |
-| 4 | Glossary, memory, checks, files, delivery, connect, plan | |
-| 5 | Public pages | |
-| 6 | Measuring, review by somebody who did not write it, videos, pull request | |
+| 1 | Groundwork: store, writes, motion, the way from page to page, dialogs, menus, messages | done |
+| 2 | Strings: saving, approving, deleting, tags, comments, long lists | in progress |
+| 3 | Overview, projects, settings, team, notifications | done |
+| 4 | Glossary, memory, checks, files, delivery, connect, plan | done |
+| 5 | Public pages | done |
+| 6 | Measuring, review by somebody who did not write it, videos, pull request | in progress |
