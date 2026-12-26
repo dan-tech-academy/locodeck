@@ -166,7 +166,8 @@ test("a table goes in for the languages that it has and that somebody leaves on"
   await submit(s).click();
   await s.page.locator(".tally").waitFor();
   const sent = asked.filter((b) => !b.dry_run);
-  assert.deepEqual(sent.map((b) => `${b.language} ${b.offset}`).sort(), ["ja 0", "ja 2000", "vi 0", "vi 2000"]);
+  const offsets = (tag) => sent.filter((b) => b.language === tag).map((b) => b.offset);
+  assert.deepEqual([offsets("vi"), offsets("ja"), sent.length], [[0, 500, 1000, 1500, 2000], [0, 500, 1000, 1500, 2000], 10]);
   assert.match(await s.text(".tally"), /4,150 new|new 4,150/);
   await s.page.locator("[data-reset]").click();
 

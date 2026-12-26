@@ -869,8 +869,22 @@ test("a call that a limit or an error ends half-way says what is done and how to
   assert.deepEqual([waiting.changed, waiting.next_cursor], [499, "abc"]);
   assert.equal(
     waiting.note,
-    'Not all of it is done yet. Wait 7 seconds, as the rate limit is reached, then call bulk_update again with the same arguments, operation "op-1" and cursor "abc".',
+    'Not all of it is done yet. Wait 7 seconds, then call bulk_update again with the same arguments, operation "op-1" and cursor "abc".',
   );
+  const busy = await bulkUpdate(ending(refusal("overloaded", { retry_after: 12 }), page), "", args);
+  assert.match(busy.note, /Wait 12 seconds, then call bulk_update again/);
+  // the memory gave one of two texts, and asking AI for the other one has to wait: there is no cursor to go on from yet
+  const half = { translated: 1, from_memory: 1, failed_keys: [], deferred_keys: ["b"], operation: "op-2" };
+  const rows = { data: ["a", "b"].map((key) => ({ key, namespace: "default", base_text: key, text: "", language: "vi" })), next_cursor: null };
+  let asked = 0;
+  const filling = async (method) => {
+    if (method === "GET") return rows;
+    if (asked++) throw refusal("overloaded", { retry_after: 12 });
+    return half;
+  };
+  const filled = await bulkUpdate(filling, "", { action: "fill", languages: ["vi"], filter: {} });
+  assert.deepEqual([filled.changed, filled.next_cursor], [1, null]);
+  assert.equal(filled.note, 'Not all of it is done yet. Wait 12 seconds, then call bulk_update again with the same arguments and operation "op-2".');
   const used = refusal("quota_exceeded");
   await assert.rejects(bulkUpdate(ending(used, page), "", args), {
     message: 'Refused (quota_exceeded) Before that, 499 were changed: undo_operation with operation "op-1" takes them back.',

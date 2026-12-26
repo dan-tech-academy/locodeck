@@ -32,7 +32,7 @@ const ATTRIBUTES = /(?:\s(?:[^<>"']|"[^"<]*"|'[^'<]*')*)?/.source;
 const TAGS = `</?(?:[A-Za-z][\\w.:-]*|\\d+)${ATTRIBUTES}/?>|<!--[^<>]*-->`;
 // Letters of other scripts end a link: "请访问https://example.com。"
 // It has a host: "the https:// prefix" is none.
-const LINKS = /(?:https?:\/\/|www\.)(?=[a-zA-Z\d{%[])(?:[^\s<>"'(){}\u0080-\uFFFF]|\{[^{}\s]*\})+/.source;
+const LINKS = /(?:https?:\/\/|www\.)(?=[a-zA-Z\d{%[])(?:[^\s<>"'`(){}\u0080-\uFFFF]|\{[^{}\s]*\})+/.source;
 const HOLES = /%?\{\{\{?[^{}]*\}\}\}?|%?\{[^{}]*\}|%\([^()\s]{1,100}\)[a-zA-Z]|%[A-Za-z_][\w.]{2,60}%(?![\w$(])|\$t\([^()]*\)/.source;
 const REST = `\\\\[nrt]|&(?:[a-zA-Z]{2,8}|#\\d{1,6}|#x[\\da-fA-F]{1,6});|${PRINTF.source}`;
 const CODE = new RegExp(`${TAGS}|${LINKS}|${HOLES}|${REST}`, "g");

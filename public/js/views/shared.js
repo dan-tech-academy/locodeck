@@ -252,6 +252,7 @@ export function mtErrorMessage(err, title = t("ai.notFilled")) {
   if (isPlanLimit(err)) return { title: planLimitTitle(err), detail: err.message };
   if (err?.code === "quota_exceeded") return enoughForToday(err);
   if (err?.code === "rate_limited") return { title: t("ai.tooFast"), detail: err.message };
+  if (err?.code === "overloaded") return { title, detail: err.message };
   if (err?.code === "mt_unavailable" || err?.status === 503 || err?.status === 502) {
     return { title: t("ai.silent"), detail: t("ai.unchanged") };
   }
@@ -285,7 +286,7 @@ export async function patiently(ask, { going, onWait = () => {} }) {
     try {
       return await ask();
     } catch (err) {
-      const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
+      const wait = ["rate_limited", "overloaded"].includes(err?.code) ? Number(err.details?.retry_after) : NaN;
       if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
       onWait(true);
       await pause(wait * 1000, going);

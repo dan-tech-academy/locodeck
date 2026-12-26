@@ -82,4 +82,4 @@ Yes. Their ICU messages are stored as one text each and come back unchanged. Tha
 
 ### How many strings fit in one file?
 
-As many as 10 MB hold. The dashboard and `locodeck push` send more than 2,000 strings in parts.
+As many as 10 MB hold. The dashboard and `locodeck push` send more than 500 strings in parts.

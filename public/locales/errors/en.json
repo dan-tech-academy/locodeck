@@ -249,6 +249,7 @@
   "refused.limit.codes": "Too many login codes asked for from your network. Wait a minute, then try again.",
   "refused.limit.comments.owner": "The account that owns this project has written {max} comments today, which is all it may. Go on after 00:00 UTC.",
   "refused.limit.comments.yours": "Your account has written {max} comments today, which is all it may. Go on after 00:00 UTC.",
+  "refused.limit.overloaded": "The database has too much to do at the moment. Wait {n} seconds, and look whether a change went in before you make it again.",
   "refused.limit.requests.account": "Too many requests for your account. Wait {n} seconds, then try again.",
   "refused.limit.requests.apiKey": "Too many requests for this API key. Wait {n} seconds, then try again.",
   "refused.limit.requests.network": "Too many requests for your network. Wait {n} seconds, then try again.",

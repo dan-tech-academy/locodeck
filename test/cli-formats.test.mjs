@@ -461,7 +461,7 @@ test("a large file of a new format goes up part by part, and answers as one", as
   const app = folder(p, { "locales/en.yaml": `${rows.map(([key, text]) => `${key}: ${text}`).join("\n")}\nnumber: 5\n` });
   const pushed = await app.run("push", "--format", "yaml", "--prune", "--force", "--json");
   assert.equal(pushed.status, 0, pushed.stdout);
-  assert.equal(pushed.stderr, "note: locales/en.yaml has more than 2000 strings, so it goes up in 3 parts\n");
+  assert.equal(pushed.stderr, "note: locales/en.yaml has more than 500 strings, so it goes up in 9 parts\n");
   const { results: [one], pruned_keys: pruned } = JSON.parse(pushed.stdout);
   assert.deepEqual([one.total_entries, one.created_keys, one.inserted, one.left_out.map((l) => l.key), pruned], [4100, 4100, 4100, ["number"], ["old"]]);
   assert.ok(!("next_offset" in one));

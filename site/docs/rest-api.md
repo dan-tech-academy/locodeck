@@ -92,6 +92,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 | 410 | `expired` | A code, a link or a sign-in request ran out |
 | 413 | `too_large` | A file of more than 10 MB. Split it. |
 | 429 | `rate_limited`, `quota_exceeded` | Wait. See [limits](#limits). |
+| 503 | `overloaded` | The database has too much to do at the moment. Wait as long as `Retry-After` says. Then send again what only reads, an export or an import. Any other write may have been done already, so look first. |
 | 502, 503 | `mt_unavailable`, `billing_unavailable`, `database_unavailable`, `read_only` and others | A service behind the instance does not answer, or is turned off |
 
 ## Lists
@@ -105,7 +106,7 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 | What | Most |
 |---|---|
 | Texts in one batch | 500, in up to 10 pairs of language and namespace |
-| Strings in one import | 2,000, and more with `offset` |
+| Strings in one import | 2,000, or a whole file in parts of 500 with `offset` |
 | File in one import or export | 10 MB |
 | Keys in one delete, one request of a bulk action or one restore | 500 |
 | Texts in one request of a bulk action | 5,000, which is keys times languages |
@@ -272,7 +273,7 @@ An import answers with counters: `inserted`, `updated`, `unchanged` and `created
 
 - `file_name`, such as `config/locales/vi.yml`, stands in for `format`: the name and the content tell it. Every answer says the `format`. A name that tells nothing is a 400 with `details.field` `format`.
 - `data` is the text of the file, or for JSON formats the object. An `.xlsx` file goes in as base64. More than 10 MB is a 413 `too_large`.
-- A file with more than 2,000 strings goes in part by part. Send it with `offset: 0`, then again with the `next_offset` of each answer, until that is `null`. Each answer counts its own part, except `total_entries`, which is the whole file. Without `offset`, such a file is a 400.
+- A file with more than 2,000 strings goes in part by part, 500 at a time. Send it with `offset: 0`, then again with the `next_offset` of each answer, until that is `null`. Each answer counts its own part, except `total_entries`, which is the whole file. Without `offset`, such a file is a 400.
 - For `csv`, `xlsx` and `xcstrings`, a `dry_run` without `language` answers with `file_languages`, a list of `{tag, language}`. `tag` is what the file says, and `language` is the tag in your project, or `null` when it has none like it.
 
 The POST export takes every format, and `keys` picks the strings by name. `data` is the file as it is now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. A name leaves the file too when its key was deleted, renamed or moved in the last 30 days, unless it is the base language's file of a phone app. The answer is `{format, language, namespace, encoding, data, total_entries, left_out}`, and the `read` scope is enough. `encoding` is `base64` for `xlsx` and `text` for the others. GET gives the file itself.

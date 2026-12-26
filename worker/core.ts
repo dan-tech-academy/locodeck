@@ -19,7 +19,7 @@ import { FULL_ACCESS, readAccess } from "./permissions.ts";
 import type { Access } from "./permissions.ts";
 import type { Bindings } from "./types.ts";
 import { sql, type Sql } from "./sql.ts";
-import { err, uuid, nowIso, D1_LIST_CHUNK, listsThatFit } from "./util.ts";
+import { err, nowIso, rowId, D1_LIST_CHUNK, listsThatFit } from "./util.ts";
 
 // What the caller is in a project: its owner, a member of the owner's team working in it, or null
 // for a project API key, which belongs to the project.
@@ -271,7 +271,7 @@ const insertCell = (db: D1Database, id: string, it: Cell, state: string | null, 
 const recordCell = (db: D1Database, id: string, it: Cell, by: HistoryActor, state: string | null, fills: 0 | 1, part?: OperationPart) =>
   db
     .prepare(RECORD_CELL)
-    .bind(`${part?.stamp ?? ""}${uuid()}`, id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills, part?.id ?? null, it.context ?? null);
+    .bind(`${part?.stamp ?? ""}${rowId()}`, id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills, part?.id ?? null, it.context ?? null);
 const updateCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null, fills: 0 | 1) =>
   db.prepare(UPDATE_CELL).bind(it.text, state, it.mt, now, it.keyId, it.languageId, id, words, fills);
 
@@ -302,7 +302,7 @@ export async function fillCells(
   const field = (n: number) => sql`json_extract(j.value, ${`$[${n}]`})`;
   const isOfNow = baseId ? hasText(field(1), baseId, field(7)) : sql`true`;
   const statements = listsThatFit(cells, ({ text, context = "", source = "" }) => text.length + context.length + source.length).flatMap((list) => {
-    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [uuid(), it.keyId, it.languageId, it.text, it.words, uuid(), it.context ?? null, it.source ?? null]))}) j`;
+    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [rowId(), it.keyId, it.languageId, it.text, it.words, rowId(), it.context ?? null, it.source ?? null]))}) j`;
     const counted = list.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1, it.source]);
     // as in RECORD_CELL: the row this write inserts has nothing before it
     const record = (before: Sql, row: Sql) => sql`INSERT INTO translation_history
@@ -420,7 +420,7 @@ async function planTranslationWrites(
       change.growth += words - found;
     }
     // the id this write gives a cell it inserts; for a cell that existed it matches no row
-    const id = existing ? "" : uuid();
+    const id = existing ? "" : rowId();
     let insertAt = -1;
     if (!existing) {
       insertAt = cellStatements.length;
@@ -610,7 +610,7 @@ async function writeCellsOnce(
   for (const [namespace, key] of names) {
     const name = keyName(namespace, key);
     if (keyIds.has(name) || !createKeys) continue;
-    const id = uuid();
+    const id = rowId();
     keyIds.set(name, id);
     created.add(name);
     keyWrites.push(
