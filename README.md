@@ -75,9 +75,12 @@ npx wrangler deploy
 
 ```bash
 npm install
+npx wrangler d1 migrations apply locodeck --local    # makes the tables of the local database
 npm run dev     # http://localhost:8787, with a local database
 npm test        # the real Worker with a local database and bucket, and stand-ins for Polar, Google and GitHub
 ```
+
+[Contributing](CONTRIBUTING.md) says how to report a bug, what a change needs and how to send it.
 
 | Folder | What is in it |
 |---|---|
