@@ -30,7 +30,7 @@ export function twinId(project, projects) {
 
 // What the server calls people who are gone (worker/core.ts, worker/mentions.ts): no name, but words of ours.
 const GONE = { "Deleted account": "word.deletedAccount", "Former member": "word.formerMember", someone: "word.someone" };
-export const nameSaid = (name) => (GONE[name] ? t(GONE[name]) : String(name ?? "").trim());
+export const nameSaid = (name) => (Object.hasOwn(GONE, name) ? t(GONE[name]) : String(name ?? "").trim());
 
 // A person as a list shows them: their name, or their email when they have no name.
 export function personLabel(person) {

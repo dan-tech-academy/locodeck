@@ -1,7 +1,7 @@
 // Small reusable widgets rendered as markup: copy buttons, code, empty and error states, chips,
 // switches, and buttons that ask "Sure?". Global behaviour (copy, tooltips) is installed once
 // through installGlobalUi().
-import { t } from "../i18n.js";
+import { speaks, t } from "../i18n.js";
 import { html, raw, esc, nextId } from "./dom.js";
 import { icon } from "./icons.js";
 import { BILLING_HREF, isPlanLimit, planLimitTitle, planLimitActionLabel } from "../plans.js";
@@ -355,6 +355,7 @@ export function installGlobalUi() {
     if (!b) return;
     e.preventDefault();
     const ok = await copyText(b.getAttribute("data-copy") || "");
+    if (!speaks()) return;
     const label = b.getAttribute("aria-label") || t("do.copy");
     const idle = b.innerHTML;
     if (ok) {

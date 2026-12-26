@@ -4,9 +4,9 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
-import { isUntold, keepLanguage, loadTexts, readerLanguage, startLanguage, t, wantedLanguage } from "./i18n.js";
+import { isUntold, keepLanguage, readTexts, readerLanguage, startLanguage, t, wantedLanguage } from "./i18n.js";
 import { languageFoot, openLanguages } from "./language-list.js";
-import { isLanguage } from "./languages.js";
+import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, setMyLanguage } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
@@ -111,16 +111,21 @@ async function redirectOf(path, query, route) {
 const pageLanguage = document.documentElement.lang;
 let spoken = "";
 
-async function speak(path) {
-  const wanted = path === page ? pageLanguage : readerLanguage();
+// While the texts are on their way somebody can go on or choose another language: then nothing changes here.
+async function speak(path, isNewest) {
+  const served = path === page;
+  const wanted = served ? pageLanguage : readerLanguage();
+  // what the server says shows in English where these do not come
+  const sentences = served || wanted === BASE ? null : readTexts(wanted, ["errors"]).catch(() => {});
+  const [texts] = await Promise.all([readTexts(wanted, served ? ["common"] : ["common", "app"]), sentences]);
+  if (!isNewest()) return;
+  startLanguage(wanted, texts);
   if (wanted !== spoken) {
-    await startLanguage(wanted);
     spoken = wanted;
     shell?.unmount();
     shell = null;
   }
-  // the pages in front of the app bring their own
-  if (path !== page) await Promise.all([loadTexts("app"), loadSentences()]);
+  if (!served) await loadSentences();
 }
 
 // Kept in this browser and with the account, and the page is drawn again in it.
@@ -143,7 +148,8 @@ async function settleLanguage() {
   if (isUntold() || !me.language) return here ? tellLanguage(here) : undefined;
   if (!isLanguage(me.language) || me.language === here) return;
   keepLanguage(me.language, { told: true });
-  if (me.language !== spoken) await render();
+  // what somebody has begun by now is worth more: the next page has the language then
+  if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
 }
 
 async function render() {
@@ -165,12 +171,14 @@ async function render() {
     navigate(elsewhere, { replace: true });
     return;
   }
+  // on its way with the texts; what goes wrong with it is said below
+  route?.view().catch(() => {});
   try {
-    await speak(path);
+    await speak(path, () => mySeq === seq);
   } catch (e) {
     console.warn(e);
-    // without its texts a page has no words of its own
-    if (mySeq === seq) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
+    // Without its texts a page has no words of its own. One that the Worker sent has them.
+    if (mySeq === seq && !(firstRender && path === page)) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
     return;
   }
   if (mySeq !== seq) return;

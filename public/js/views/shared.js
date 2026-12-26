@@ -34,14 +34,14 @@ export function languageName(tag, locale = language()) {
 }
 
 // "Tiếng Việt" for vi: the name as its own readers write it. Without data for the language the
-// browser would answer in another one, so that falls back to English.
+// browser would answer in another one, so that falls back to English: the name is stored for the whole team.
 export function nativeName(tag) {
   try {
-    if (!Intl.DisplayNames.supportedLocalesOf([tag]).length) return languageName(tag);
+    if (!Intl.DisplayNames.supportedLocalesOf([tag]).length) return languageName(tag, "en");
     const name = names(tag)?.of(tag);
-    return name && !sameAsTag(name, tag) ? name.replace(/^\p{Ll}/u, (c) => c.toLocaleUpperCase(tag)) : languageName(tag);
+    return name && !sameAsTag(name, tag) ? name.replace(/^\p{Ll}/u, (c) => c.toLocaleUpperCase(tag)) : languageName(tag, "en");
   } catch {
-    return languageName(tag);
+    return languageName(tag, "en");
   }
 }
 

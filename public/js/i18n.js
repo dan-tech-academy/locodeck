@@ -32,6 +32,9 @@ function spoken() {
 
 export const language = () => spoken().language;
 
+/** Whether there is a language yet: a page can be read and used before its texts for the script are here. */
+export const speaks = () => Boolean(now);
+
 // English numbers are written as in the US and dates as in Britain ("21 January 2026"), as locodeck always did.
 export const numberLocale = () => (language() === "en" ? "en-US" : language());
 export const dateLocale = () => (language() === "en" ? "en-GB" : language());
@@ -228,22 +231,22 @@ function file(namespace, tag) {
   return files.get(path);
 }
 
-// What the language lacks is there in English.
-async function textsIn(namespace, tag) {
-  const own = tag === BASE ? {} : file(namespace, tag).catch((err) => (complain(err.message), {}));
-  const [english, others] = await Promise.all([file(namespace, BASE), own]);
-  return { ...english, ...others };
+/** The texts of these namespaces in `tag`. What the language lacks is there in English. */
+export async function readTexts(tag, namespaces) {
+  const all = await Promise.all(
+    namespaces.map(async (namespace) => {
+      const own = tag === BASE ? {} : file(namespace, tag).catch((err) => (console.warn(err), {}));
+      const [english, others] = await Promise.all([file(namespace, BASE), own]);
+      return { ...english, ...others };
+    }),
+  );
+  return Object.assign({}, ...all);
 }
 
-/** Adds the texts of a namespace to the ones this page has. */
-export async function loadTexts(namespace) {
-  const { language: tag, texts } = spoken();
-  Object.assign(texts, await textsIn(namespace, tag));
-}
-
-/** Makes this a page in `tag`, with the texts that every page needs. */
-export async function startLanguage(tag) {
-  useTexts(tag, await textsIn("common", tag));
+/** Makes this a page in `tag` with these texts, beside the ones it has in that language already. */
+export function startLanguage(tag, texts) {
+  if (now?.language === tag) Object.assign(now.texts, texts);
+  else useTexts(tag, texts);
   document.documentElement.lang = tag;
   document.documentElement.dir = directionOf(tag);
 }

@@ -52,7 +52,7 @@ export async function render(ctx) {
   };
   const home = html`<a class="btn btn--lang btn--xl" href="#/projects">${t("word.projects")}</a>`;
   // one of the reasons says itself what to do; `said` is how the API put it, before it was in the language of the page
-  const gone = (err) => problem(t("authorize.tooLate"), /start again/i.test(err.said ?? err.message) ? err.message : t("authorize.connectAgain", { reason: err.message }), home);
+  const gone = (err) => problem(t("authorize.tooLate"), /start again/i.test(err.said ?? err.message) ? err.message : t("authorize.connectAgain", { reason: err.message.replace(/\.$/, "") }), home);
 
   const showSignIn = (mode = "login") => {
     paint({

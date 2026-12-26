@@ -47,7 +47,8 @@ export async function newWorld(texts, { name = "trip", languages = ["vi", "ja"] 
 
 /**
  * A page of the dashboard, at `path` of the project or, when that begins with "#", at that address. `language`
- * is what the browser asks for. `mayFail` is for a test that breaks something the page then complains about.
+ * is what the browser asks for. `mayFail` is for a test that breaks something the page then complains about;
+ * a text that is not there or lacks a value (public/js/i18n.js) is wrong in any of them.
  */
 export async function open(user, slug, path, { width = 1280, height = 900, touch = false, language = "en-US", mayFail = false, before = () => {} } = {}) {
   const context = await browser.newContext({ locale: language, viewport: { width, height }, reducedMotion: "reduce", serviceWorkers: "block", hasTouch: touch, isMobile: touch, acceptDownloads: true });
@@ -58,7 +59,7 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
   const asked = [];
   page.on("pageerror", (err) => errors.push(String(err)));
   // a refusal that a test is about is an error of the network, and none of the page
-  page.on("console", (m) => m.type() === "error" && !mayFail && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
+  page.on("console", (m) => m.type() === "error" && (!mayFail || m.text().startsWith("i18n: ")) && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
   page.on("request", (r) => r.url().includes("/v1/") && asked.push(`${r.method()} ${r.url().split(/\/v1/)[1]}`));
   await before(page);
   await page.goto(`${BASE}/${path.startsWith("#") ? path : `#/p/${slug}${path}`}`);

@@ -299,6 +299,52 @@ test("the app takes over the pages it was sent without changing them", { skip: N
   }
 });
 
+test("a page that is come back to keeps its language, also when another one arrives late", { skip: NO_BROWSER }, async () => {
+  const { context, page, wrong } = await open("/", { locale: "vi-VN" });
+  await page.waitForLoadState("networkidle");
+  const held = [];
+  await page.route("**/locales/**/vi.json", (route) => new Promise((go) => held.push(go)).then(() => route.continue()));
+  const spoken = () => page.evaluate(async () => [document.documentElement.lang, (await import("/js/i18n.js")).language()]);
+  await page.evaluate(() => (location.hash = "#/login"));
+  while (!held.length) await page.waitForTimeout(20);
+  await page.goBack();
+  await page.locator("#served-page h1, main h1").first().waitFor();
+  await page.waitForTimeout(200);
+  for (const go of held.splice(0)) go();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(await spoken(), ["en", "en"]);
+  // and going on speaks the one of the reader
+  await page.evaluate(() => (location.hash = "#/login"));
+  await page.locator('html[lang="vi"] .auth').waitFor();
+  assert.deepEqual(await spoken(), ["vi", "vi"]);
+  assert.deepEqual(wrong, []);
+  await context.close();
+});
+
+test("a page can be read, and copied from, where the texts for its script do not come", { skip: NO_BROWSER }, async () => {
+  const context = await browser.newContext({ reducedMotion: "reduce", permissions: ["clipboard-read", "clipboard-write"] });
+  const page = await context.newPage();
+  const wrong = [];
+  page.on("pageerror", (e) => wrong.push(e.message));
+  await page.route("**/locales/**", (route) => route.abort());
+  for (const path of APP_PAGES) {
+    await page.goto(`${BASE}${path}`);
+    await page.waitForLoadState("networkidle");
+    assert.deepEqual(await page.locator("h1").allInnerTexts().then((all) => all.length), readingOf(pages.get(path).text).h1.length, path);
+    assert.equal(await page.getByText("locodeck did not load").count(), 0, path);
+  }
+  await page.goto(`${BASE}/docs/cli`);
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "Copy as Markdown" }).click();
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("# "));
+  const box = page.locator(".cmd").first();
+  const code = (await box.locator("pre").innerText()).trim();
+  await box.getByRole("button").click();
+  await page.waitForFunction(async (code) => (await navigator.clipboard.readText()).trim() === code, code);
+  assert.deepEqual(wrong, []);
+  await context.close();
+});
+
 test("the addresses the app had before lead to the pages", { skip: NO_BROWSER }, async () => {
   for (const path of ["/pricing", "/terms", "/privacy"]) {
     const { context, page } = await open(`/#${path}`);

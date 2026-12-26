@@ -6,6 +6,7 @@ import { api, enc, projectPath } from "../api.js";
 import { listOf, rich, t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
+import { nameSaid } from "../team.js";
 import { debounce, el, fold, html, modKey, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape, personShape } from "../ui/look.js";
@@ -46,7 +47,7 @@ export function commentText({ text, mentions = [] }, me = "") {
   const out = [];
   let from = 0;
   for (const { user_id: id, start, end } of mentions) {
-    out.push(linked(text.slice(from, start)), html`<b class="named${id && id === me ? " named--you" : ""}">${text.slice(start, end)}</b>`);
+    out.push(linked(text.slice(from, start)), html`<b class="named${id && id === me ? " named--you" : ""}">@${nameSaid(text.slice(start + 1, end))}</b>`);
     from = end;
   }
   return html`${[...out, linked(text.slice(from))]}`;

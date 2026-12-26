@@ -38,14 +38,17 @@ const EVENTS = [
   get label() {
     return t(`settings.event.${id}`);
   },
+  // in the middle of a line
+  get inside() {
+    return t(`settings.heard.${id}`);
+  },
 }));
 
 // What a webhook hears about, in the words of its form: "Text changes, key added", or "Every change".
 export function heard(events) {
-  const labels = EVENTS.filter((e) => events.includes(e.id)).map((e) => e.label);
-  if (labels.length === EVENTS.length) return t("settings.everyChange");
-  // in the middle of a line only what is written in capitals, such as AI, begins with one
-  return listOf(labels.map((label, i) => (i && !/^\p{Lu}{2}/u.test(label) ? label[0].toLowerCase() + label.slice(1) : label)), "unit");
+  const those = EVENTS.filter((e) => events.includes(e.id));
+  if (those.length === EVENTS.length) return t("settings.everyChange");
+  return listOf(those.map((e, i) => (i ? e.inside : e.label)), "unit");
 }
 
 // deliveries drawn in a webhook's row, and webhooks whose deliveries are read side by side

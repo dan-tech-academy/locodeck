@@ -47,8 +47,10 @@ export function getMe() {
 
 /** Stores the language of the signed-in account, which its emails are written in. */
 export async function setMyLanguage(language) {
+  const token = getToken();
   const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
-  mePromise = Promise.resolve(user);
+  // somebody else can have signed in since
+  if (getToken() === token) mePromise = Promise.resolve(user);
 }
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing

@@ -229,6 +229,13 @@ export async function render(ctx) {
   });
   $("[data-dock]").replaceWith(bar.el);
 
+  // `still` is what to say to somebody who starts something else before this is done
+  let still = "";
+  const run = ({ still: words, ...how }, job) => {
+    still = words;
+    return bar.run(how, job);
+  };
+
   // What was deleted goes back in as files, also when the page is left meanwhile.
   const bringBack = async (entries) => {
     let back = 0;
@@ -242,7 +249,7 @@ export async function render(ctx) {
           step((done += count));
         }
       };
-      await (ctx.signal.aborted || bar.running ? send({ step() {} }) : bar.run({ say: t("memory.takingBack"), total: entries.length, stop: false, back: true }, send));
+      await (ctx.signal.aborted || bar.running ? send({ step() {} }) : run({ say: t("memory.takingBack"), still: t("undo.stillRunning"), total: entries.length, stop: false, back: true }, send));
       toast(t("memory.back", { n: back }));
     } finally {
       await takenBack("");
@@ -260,7 +267,7 @@ export async function render(ctx) {
     const gone = [];
     let error = null;
     let ended = false;
-    await bar.run({ say: t("doing.deleting"), total: most }, async ({ going, step, wait }) => {
+    await run({ say: t("doing.deleting"), still: t("bulk.still.delete"), total: most }, async ({ going, step, wait }) => {
       try {
         for (let next = everything ? from : null; next && chosen.length < most; ) {
           const page = await patiently(() => api(reads(MOST_LISTED, next), { signal: ctx.signal }), { going, onWait: wait });
@@ -362,7 +369,7 @@ export async function render(ctx) {
   };
   const send = async (files, { conflict = "keep", btn = chooseBtn } = {}) => {
     if (sending || !files.length) return;
-    if (bar.running) return void toast(t("choose.still", { doing: bar.running.toLowerCase() }), { type: "info" });
+    if (bar.running) return void toast(still, { type: "info" });
     sending = true;
     const sum = { files: 0, added: 0, replaced: 0, kept: 0, unread: new Map(), unformatted: 0, replaces: conflict === "replace", error: null };
     setBusy(btn, true, t("doing.importing"));
