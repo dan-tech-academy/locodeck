@@ -347,6 +347,8 @@ a.lang--more:hover .shape { --s: var(--shape-circle); }
 .strings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .srow { display: grid; grid-template-columns: var(--tracks); gap: 6px; }
 .srow, .srow :is(.src, .slot, [data-nav], .newrow) { scroll-margin-block: 104px 24px; }
+/* what is out of sight keeps its place until it is drawn */
+.srow.is-coming { min-height: var(--row, 78px); }
 .srow.is-going { opacity: 0.4; pointer-events: none; }
 .srow.is-editing { display: block; }
 .srow.is-editing > :not(.srow__form) { display: none; }

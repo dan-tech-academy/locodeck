@@ -5,9 +5,11 @@ import { t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { may } from "../rights.js";
 import { invalidateProject, projectNeeds } from "../session.js";
+import { isKept, isWrong, read } from "../store.js";
 import { debounce, el, fmtDay, fmtNumber, html, parseDate, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
+import { flip } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, emptyState, errorState, isAsking, pageBar, setBusy, sure, unask } from "../ui/widgets.js";
 import { chooser, chosenBar, paintTopBox, pickBox, topBox } from "./choose.js";
@@ -51,7 +53,8 @@ export async function render(ctx) {
   const { slug } = ctx.params;
   let q = searched(ctx.query);
   ctx.setTitle(t("trash.title"));
-  setHtml(ctx.root, html`${pageBar({ title: t("trash.title") })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="gone bone"></li>`)}</ul></div>`);
+  // what is kept is there before anybody sees this
+  if (!isKept(projectPath(slug, trashOf(q, PAGE)))) setHtml(ctx.root, html`${pageBar({ title: t("trash.title") })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="gone bone"></li>`)}</ul></div>`);
   // what reads the list with the search of now
   const listPaths = () => {
     const held = q;
@@ -125,8 +128,11 @@ export async function render(ctx) {
   };
 
   let listing = null;
+  // resolves when the list that was asked for last is on the page
+  let loading = Promise.resolve();
   ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
-  const load = async (how = "new") => {
+  const load = (how = "new", { kept = false } = {}) => (loading = readList(how, kept));
+  const readList = async (how, kept) => {
     listing?.abort();
     const request = new AbortController();
     listing = request;
@@ -139,7 +145,7 @@ export async function render(ctx) {
     try {
       let page;
       do {
-        page = await patiently(() => api(reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        page = await patiently(() => read(reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal, fresh: !kept }), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor;
@@ -175,8 +181,12 @@ export async function render(ctx) {
     cursor = next;
     choice.keep();
     choice.recount(total);
-    paint();
+    // the first ones come in with their page
+    if (isBegun) flip(() => list.children, paint);
+    else paint();
+    isBegun = true;
   };
+  let isBegun = false;
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
 
@@ -398,6 +408,18 @@ export async function render(ctx) {
   );
 
   ctx.refresh = () => load("again");
+  // app.js has asked again for what the page was drawn from.
+  ctx.renew = async () => {
+    const now = await read(projectPath(slug), { signal: ctx.signal });
+    // what somebody may do here is all over the page
+    if (JSON.stringify([now.name, now.access]) !== JSON.stringify([project.name, project.access])) return false;
+    await loading;
+    const opening = projectPath(slug, trashOf(searched(ctx.query), PAGE));
+    // another list was read after that, or an action goes on that reads it when it is over
+    if (ctx.signal.aborted || q !== searched(ctx.query) || bar.running) return true;
+    await load("again", { kept: !isWrong(opening) && items.length <= PAGE });
+    return true;
+  };
 
   total = first.total;
   take(first.data, first.next_cursor);

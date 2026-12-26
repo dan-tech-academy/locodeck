@@ -4,10 +4,13 @@ import { api, enc, projectPath } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { baseLanguage, getMe, invalidateProject, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
+import { isKept, isWrong, patch, read } from "../store.js";
+import { writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
+import { flip } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
 import { isPlanLimit, parseWholeNumber } from "../plans.js";
@@ -37,6 +40,13 @@ const MEMORY_MS = 250;
 const MOST_CHARS = 100_000;
 // how far down the page has to go on, so that scrolling can make up for what comes in above an open text
 const ROOM_TO_SCROLL = 120;
+// how high a string with short texts is, beside its languages and above them
+const [ROW, HEAD, LINE] = [78, 68, 66];
+// How many parts of strings are drawn before the browser gets a turn: a source or a cell is one. With their
+// layout that is well under a frame.
+const SLICE = 40;
+// what the tools cover at the top of the window
+const UNDER_TOOLS = 90;
 // how wide a cell opens when its column is narrower, and the most of the row it takes for that
 const OPEN_WIDTH = 460;
 const OPEN_SHARE = 0.62;
@@ -83,27 +93,128 @@ const COMING = html`<div class="strings" style="--tracks: minmax(0, 1fr) minmax(
 
 const statsOf = (ns) => `/stats${ns ? `?namespace=${enc(ns)}` : ""}`;
 
+// How wide a page beside the rail is, also while the one before is still there.
+const pageWidth = () => {
+  const page = document.querySelector(".page");
+  if (!page) return innerWidth;
+  const { paddingLeft, paddingRight } = getComputedStyle(page);
+  return page.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+};
+// how many languages stand beside the source; more of them go below it
+const roomIn = (width) => Math.floor((width - 260) / 250);
+
+const inOrder = (stats, tags, most) => stats.languages.filter((l) => !l.is_base && tags.includes(l.tag)).map((l) => l.tag).slice(0, most);
+
+// What the list is held to when the page opens. The address names the languages to show; without that they are
+// the ones shown here before, or the first ones. The base language alone shows the source without translations.
+const beginning = ({ slug, query, project, stats }) => {
+  const { tag: base } = baseLanguage(project);
+  // for whoever writes the source too it is one of them, with what the checks find in it
+  const writesBase = mayWrite(project.access, baseLanguage(project));
+  const mostShown = writesBase ? MOST_SHOWN - 1 : MOST_SHOWN;
+  const named = (query.get("langs") || "").split(",");
+  let shown = inOrder(stats, named, mostShown);
+  if (!shown.length && !named.includes(base)) {
+    shown = inOrder(stats, shownLanguages(slug) || [], mostShown);
+    if (!shown.length) shown = stats.languages.filter((l) => !l.is_base).map((l) => l.tag).slice(0, Math.max(1, Math.min(3, roomIn(pageWidth()))));
+  }
+  const filter = filterOf(query);
+  return {
+    base,
+    writesBase,
+    mostShown,
+    named,
+    shown,
+    // the one namespace that is shown; empty for all of them
+    ns: query.get("namespace") || "",
+    q: (query.get("q") || "").trim(),
+    filter,
+    // the one check whose findings are shown, when the filter is for what there is to fix
+    only: filter === "fix" && query.get("fix") !== "1" ? query.get("fix") : "",
+    // whether what there is to fix in the source text counts there; a link to the texts of a language leaves it out
+    sourceCounts: filter !== "fix" || query.get("source") !== "0",
+    tagged: readTags(query.get("tag")),
+  };
+};
+
+// How the list is read with all that it is held to. Whoever reads page after page stays with it, also when
+// another one is chosen meanwhile.
+const listOf = (slug, { base, writesBase, shown, ns, q, filter, only, sourceCounts, tagged }) => {
+  const looked = shown.length ? shown : [base];
+  // the languages whose texts come with their findings: the shown ones, and the source for whoever may change it
+  const checked = writesBase ? [...shown, base] : looked;
+  // whether the filter is for the state of translations, which the source has none of
+  const byState = filter === "missing" || Boolean(STATES[filter]);
+  // the languages that the filter looks at: those the list is asked for
+  const filtered = byState ? looked : checked;
+  // whether the filter looks at texts, and so at the languages that are shown
+  const looksAtTexts = filter !== "all" || Boolean(q);
+  // whether what there is to fix in the source text is listed as well
+  const fixesSource = writesBase && (sourceCounts || !shown.length);
+  // the languages with something to fix; none for somebody who may not change the source text that is there alone
+  const fixes = [...shown, ...(fixesSource ? [base] : [])];
+  const held = `${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}`;
+  // `languages` says which texts to bring along where the filter leaves that open, ten of them at the most
+  const path = (limit, from, languages = null) =>
+    projectPath(slug, `/translations/matrix?languages=${enc((languages && !looksAtTexts ? languages.slice(0, MOST_SHOWN) : filtered).join(","))}&limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
+  // A page of it with what the checks found, "" for nothing to ask for. For what there is to fix the strings are
+  // looked through twice, for errors and then for warnings, a limited number at a time: a page can hold few
+  // strings or none while there are more to come. Where it goes on says in which round that is.
+  const page = (limit, from) => {
+    if (filter !== "fix") return `${path(limit, from)}&checks=1`;
+    if (!fixes.length) return "";
+    const round = roundOf(from);
+    return `${path(LOOKED_THROUGH, from.slice(round.length + 1))}&checks=1&findings=${round}${only ? `&codes=${enc(only)}` : ""}`;
+  };
+  // where it goes on after that page, "" at the end
+  const after = (from, { next_cursor }) => (filter !== "fix" ? next_cursor || "" : next_cursor ? `${roundOf(from)}:${next_cursor}` : roundOf(from) === "error" ? "warning:" : "");
+  return { checked, filtered, looksAtTexts, fixesSource, fixes, path, page, after, first: page(PAGE, ""), sourceApart: writesBase && byState && shown.length > 0 };
+};
+// what the page knows of a project from the start
+const isSameProject = (a, b) => {
+  const known = ({ name, access, languages, auto_mt, memory_fill }) => JSON.stringify([name, access, languages, auto_mt, memory_fill]);
+  return known(a) === known(b);
+};
+const roundOf = (from) => (from.startsWith("warning:") ? "warning" : "error");
+// What the checks find in the source texts of a list that goes by the state of translations: named in that filter,
+// the source would be one of the languages it looks at.
+const sourceFindings = (slug, base, rows) => projectPath(slug, `/qa?language=${enc(base)}&missing=0&limit=200&ids=${rows.map((r) => r.key_id).join(",")}`);
+
 /** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
-export const needs = ({ params, query }) => projectNeeds(params.slug, statsOf(query.get("namespace")));
+export const needs = async ({ params: { slug }, query }) => {
+  const paths = projectNeeds(slug, statsOf(query.get("namespace")));
+  const [project, stats] = await Promise.all(paths.slice(1).map((path) => read(path)));
+  const at = beginning({ slug, query, project, stats });
+  const { first, page, after, sourceApart } = listOf(slug, at);
+  if (!first) return paths;
+  if (at.filter === "fix") {
+    // as much of it as was found before
+    for (let from = "", path = first; path; path = from && isKept(page(PAGE, from)) ? page(PAGE, from) : "") {
+      paths.push(path);
+      from = after(from, await read(path));
+    }
+    return paths;
+  }
+  if (!sourceApart) return [...paths, first];
+  const { data } = await read(first);
+  return [...paths, first, ...(data.length ? [sourceFindings(slug, at.base, data)] : [])];
+};
 
 export async function render(ctx) {
   const { slug } = ctx.params;
-  // the one namespace that is shown; empty for all of them
-  let ns = ctx.query.get("namespace") || "";
-  const statsPath = () => statsOf(ns);
   ctx.setTitle(t("word.strings"));
-  setHtml(
-    ctx.root,
-    html`${pageBar({ title: t("word.strings") })}<div class="texts">${COMING}</div>`,
-  );
-  const loaded = await openProject(ctx, statsPath());
+  // what is kept is there before anybody sees this
+  if (!isKept(projectPath(slug))) setHtml(ctx.root, html`${pageBar({ title: t("word.strings") })}<div class="texts">${COMING}</div>`);
+  const loaded = await openProject(ctx, statsOf(ctx.query.get("namespace")));
   if (!loaded) return;
   const [project] = loaded;
   let stats = loaded[1];
   const base = baseLanguage(project);
   const { access } = project;
   const edits = may(access, "edit");
-  const writesBase = mayWrite(access, base);
+  const { writesBase, mostShown, named, ...at } = beginning({ slug, query: ctx.query, project, stats });
+  let { shown, ns, q, filter, only, sourceCounts, tagged } = at;
+  const statsPath = () => statsOf(ns);
   ctx.setTitle(t("word.strings"), project.name);
   let me = null;
   getMe().then(
@@ -115,29 +226,13 @@ export async function render(ctx) {
 
   const targets = () => stats.languages.filter((l) => !l.is_base);
   const find = (tag) => stats.languages.find((l) => l.tag === tag);
-  // for whoever writes the source too it is one of them, with what the checks find in it
-  const mostShown = writesBase ? MOST_SHOWN - 1 : MOST_SHOWN;
-  const inOrder = (tags) => targets().map((l) => l.tag).filter((t) => tags.includes(t)).slice(0, mostShown);
-  // how many languages stand beside the source; more of them go below it
-  const room = () => Math.floor((ctx.root.clientWidth - 260) / 250);
-
-  // The address names the languages to show; without that they are the ones shown here before, or the
-  // first ones. The base language alone shows the source without translations.
-  const named = (ctx.query.get("langs") || "").split(",");
   let inAddress = Boolean(ctx.query.get("langs"));
-  let shown = inOrder(named);
-  if (!shown.length && !named.includes(base.tag)) {
-    shown = inOrder(shownLanguages(slug) || []);
-    if (!shown.length) shown = targets().map((l) => l.tag).slice(0, Math.max(1, Math.min(3, room())));
-  }
-
-  let q = (ctx.query.get("q") || "").trim();
-  let filter = filterOf(ctx.query);
-  // the one check whose findings are shown, when the filter is for what there is to fix
-  let only = filter === "fix" && ctx.query.get("fix") !== "1" ? ctx.query.get("fix") : "";
-  // whether what there is to fix in the source text counts there; a link to the texts of a language leaves it out
-  let sourceCounts = filter !== "fix" || ctx.query.get("source") !== "0";
-  let tagged = readTags(ctx.query.get("tag"));
+  // The languages that the strings are drawn with. One that was just switched on is not among them until its
+  // texts are there.
+  let columns = shown;
+  // the list as it is held now
+  const list = () => listOf(slug, { base: base.tag, writesBase, shown, ns, q, filter, only, sourceCounts, tagged });
+  const opening = list().first;
 
   // ---------- strings ----------
 
@@ -236,7 +331,7 @@ export async function render(ctx) {
     </div>
     <div data-new></div>
     <div class="strings" role="grid" aria-label="${t("word.strings")}" aria-multiselectable="true"></div>
-    ${COMING}
+    ${isKept(opening) ? "" : COMING}
     <div data-dock></div>
     <div data-none></div>
     <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-action="more-rows">${t("do.more")}</button></div>
@@ -245,6 +340,9 @@ export async function render(ctx) {
   const $ = (sel) => ctx.root.querySelector(sel);
   const grid = $(".strings");
   const search = $(".search input");
+  // Measured before there are strings and whenever it changes: asking for it after they were drawn would lay all
+  // of them out at once.
+  let width = ctx.root.clientWidth;
 
   // ---------- the bar ----------
 
@@ -352,12 +450,15 @@ export async function render(ctx) {
   // Every part of a row is drawn again only when what it shows is new, so nothing blinks and the
   // keyboard stays where it is while strings come in.
   const drawn = new WeakMap();
+  // how many parts were drawn so far
+  let parts = 0;
   const draw = (box, shows, markup) => {
     const now = JSON.stringify(shows);
     if (drawn.get(box) === now) return;
     const focused = box.contains(document.activeElement) ? document.activeElement.dataset.nav : "";
     setHtml(box, markup());
     drawn.set(box, now);
+    parts += 1;
     if (focused) (box.querySelector(`[data-nav="${CSS.escape(focused)}"]`) || box.querySelector(FIRST))?.focus({ preventScroll: true });
   };
   // Whether a string is chosen is said on what is there, so the box can change its shape.
@@ -372,12 +473,26 @@ export async function render(ctx) {
     paintTopBox($('[data-action="pick-shown"]'), choice, listed().length);
     bulk.paint();
   };
-  const paintRow = (row) => {
+  // The line of a string. A new one keeps its place and has nothing in it until it is drawn.
+  const placeOf = (row) => {
     let line = lines.get(row.key_id);
     if (!line) {
-      line = el(html`<div class="srow" role="row" data-id="${row.key_id}"><div class="src" role="rowheader" data-tag="${base.tag}"></div></div>`);
+      line = el(html`<div class="srow is-coming" role="row" data-id="${row.key_id}"><div class="src" role="rowheader" data-tag="${base.tag}"></div></div>`);
       lines.set(row.key_id, line);
     }
+    return line;
+  };
+  // strings that are not drawn as they are now
+  const undrawn = new Set();
+  // the same for whoever needs what is in it at once
+  const lineOf = (row) => {
+    if (undrawn.has(row)) paintRow(row);
+    return row && lines.get(row.key_id);
+  };
+  const paintRow = (row) => {
+    undrawn.delete(row);
+    const line = placeOf(row);
+    line.classList.remove("is-coming");
     const source = line.firstElementChild;
     const editing = open?.row === row ? open.tag : "";
     const picture = editing ? pictures.get(row.key_id) || "" : "";
@@ -389,7 +504,7 @@ export async function render(ctx) {
     paintPick(row, line);
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
     let last = source;
-    for (const tag of shown) {
+    for (const tag of columns) {
       const slot = old.get(tag) || el(html`<div class="slot" role="gridcell" data-tag="${tag}"></div>`);
       old.delete(tag);
       if (last.nextElementSibling !== slot) last.after(slot);
@@ -404,8 +519,14 @@ export async function render(ctx) {
     for (const slot of old.values()) slot.remove();
     return line;
   };
+  // What is in sight is drawn at once. The rest follows a part at a time, so that a press or a key in between
+  // does not wait for a hundred strings.
   const paintRows = () => {
     several ||= rows.some((r) => r.namespace !== "default");
+    const from = isAbove() ? [...grid.children].findIndex((line) => line.getBoundingClientRect().bottom > 0) : 0;
+    const to = from + Math.ceil(innerHeight / rowHeight()) + 1;
+    // the place that the others keep
+    grid.style.setProperty("--row", `${rowHeight()}px`);
     // what goes is taken out first: then what stays need not move, and keeps the keyboard
     const keep = new Set(rows.map((r) => r.key_id));
     for (const line of [...grid.children]) {
@@ -414,31 +535,72 @@ export async function render(ctx) {
       lines.delete(line.dataset.id);
       forms.delete(byId.get(line.dataset.id));
     }
+    undrawn.clear();
     let last = null;
-    for (const row of rows) {
-      const line = paintRow(row);
+    rows.forEach((row, n) => {
+      const line = placeOf(row);
       if (!last && grid.firstElementChild !== line) grid.prepend(line);
       else if (last && last.nextElementSibling !== line) last.after(line);
       last = line;
-    }
+      if (n >= from && n < to) paintRow(row);
+      else undrawn.add(row);
+    });
     grid.hidden = !rows.length;
     layout();
     holdTab();
+    drawRest();
+  };
+  const isAbove = () => Boolean(grid.firstElementChild) && grid.getBoundingClientRect().top < 0;
+  // After a frame, so that what was drawn is laid out by itself. One that nobody sees has none.
+  const nextTurn = () => new Promise((go) => (document.hidden ? setTimeout(go) : requestAnimationFrame(() => setTimeout(go))));
+  let isDrawing = false;
+  const drawRest = async () => {
+    if (isDrawing || !undrawn.size) return;
+    isDrawing = true;
+    while (undrawn.size) {
+      await nextTurn();
+      if (ctx.signal.aborted) return;
+      inPlace(() => {
+        const enough = parts + SLICE;
+        for (const row of undrawn) {
+          if (parts >= enough) break;
+          paintRow(row);
+        }
+      });
+    }
+    isDrawing = false;
+  };
+  // Strings that are drawn above what somebody looks at do not move it: the page scrolls along. The open text
+  // comes first, then the string at the top of the window.
+  const inPlace = (change) => {
+    const isIn = (at) => at.bottom > UNDER_TOOLS && at.top < innerHeight;
+    let held = null;
+    if (open && isIn(open.editor.el.getBoundingClientRect())) held = open.editor.el;
+    else if (isAbove()) held = [...grid.children].find((line) => line.getBoundingClientRect().bottom > UNDER_TOOLS) ?? null;
+    const top = held?.getBoundingClientRect().top;
+    const answer = change();
+    if (held?.isConnected) {
+      const moved = held.getBoundingClientRect().top - top;
+      if (moved) window.scrollBy(0, moved);
+    }
+    return answer;
   };
 
   // The languages stand beside the source as long as each has the width a sentence needs. In the row
   // with an open cell that cell takes the width it needs from the others.
   const tracks = (at = -1) => {
-    const sizes = [1, ...shown.map(() => 1)];
+    const sizes = [1, ...columns.map(() => 1)];
     const all = sizes.reduce((a, b) => a + b, 0);
-    const width = grid.clientWidth;
     const wide = Math.min(OPEN_WIDTH, width * OPEN_SHARE);
     return sizes.map((n, i) => (i === at && (width * n) / all < wide ? `${Math.round(wide)}px` : `minmax(0, ${n}fr)`)).join(" ");
   };
+  // with more languages than there is room for they stand below the source
+  const isStacked = () => columns.length > roomIn(width);
+  const rowHeight = () => (isStacked() ? HEAD + LINE * Math.ceil(columns.length / Math.max(1, Math.floor((width + 4) / 234))) : ROW);
   const layout = () => {
-    grid.classList.toggle("strings--many", shown.length > room());
+    grid.classList.toggle("strings--many", isStacked());
     grid.style.setProperty("--tracks", tracks());
-    if (open) lines.get(open.row.key_id)?.style.setProperty("--tracks", tracks([base.tag, ...shown].indexOf(open.tag)));
+    if (open) lines.get(open.row.key_id)?.style.setProperty("--tracks", tracks([base.tag, ...columns].indexOf(open.tag)));
   };
 
   // Nothing to show: no strings at all, none that match, or none left to do.
@@ -506,26 +668,6 @@ export async function render(ctx) {
 
   // ---------- loading ----------
 
-  // whether the filter looks at texts, and so at the languages that are shown
-  const looksAtTexts = () => filter !== "all" || Boolean(q);
-  const looked = () => (shown.length ? shown : [base.tag]);
-  // the languages whose texts come with their findings: the shown ones, and the source for whoever may change it
-  const checked = () => (writesBase ? [...shown, base.tag] : looked());
-  // the languages that the filter looks at: those the list is asked for
-  const filtered = () => (byState() ? looked() : checked());
-  // whether what there is to fix in the source text is listed as well
-  const fixesSource = () => writesBase && (sourceCounts || !shown.length);
-  // whether the filter is for the state of translations, which the source has none of
-  const byState = () => filter === "missing" || Boolean(STATES[filter]);
-  // What reads the list as the filter is now: whoever reads page after page stays with it, also when
-  // another one is chosen meanwhile. `languages` says which texts to bring along where the filter leaves
-  // that open, ten of them at the most.
-  const listPaths = () => {
-    const [free, seen] = [!looksAtTexts(), filtered()];
-    const held = `${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}`;
-    return (limit, from, languages = null) =>
-      projectPath(slug, `/translations/matrix?languages=${enc((languages && free ? languages.slice(0, MOST_SHOWN) : seen).join(","))}&limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
-  };
   // the same filter as the actions on many strings take it
   const listFilter = () => ({
     ...(ns ? { namespace: ns } : {}),
@@ -534,43 +676,37 @@ export async function render(ctx) {
     ...(filter === "missing" ? { missing: true } : {}),
     ...(STATES[filter] ? { state: STATES[filter] } : {}),
     ...(filter === "talk" ? { comments: "open" } : {}),
-    ...(looksAtTexts() ? { languages: filtered() } : {}),
+    ...(list().looksAtTexts ? { languages: list().filtered } : {}),
   });
-  // What reads a page of the list with what the checks found, `from` where the one before ended. For what there
-  // is to fix the strings are looked through twice, for errors and then for warnings, a limited number at a
-  // time: a page can hold few strings or none while there are more to come. Where it goes on says in which
-  // round that is.
-  const pageReader = () => {
-    const path = listPaths();
-    if (filter !== "fix") {
-      const apart = writesBase && byState() && shown.length > 0;
-      return async (size, from, signal) => {
-        const page = await api(`${path(size, from)}&checks=1`, { signal });
-        return apart ? withSource(page, signal) : page;
-      };
-    }
+  // the lists that this page has read
+  const readLists = new Set();
+  // What reads a page of the list, `from` where the one before ended, with `get` for the answers.
+  const pageReader = (get) => {
+    const { page: pathOf, after, sourceApart, fixes } = list();
+    const ask = (size, from) => {
+      const path = pathOf(size, from);
+      readLists.add(path);
+      return get(path);
+    };
+    if (filter !== "fix") return async (size, from) => (sourceApart ? withSource(await ask(size, from), get) : ask(size, from));
     const code = only;
-    const tags = [...shown, ...(fixesSource() ? [base.tag] : [])];
-    const has = (r, severity) => tags.some((tag) => openFindings(r.issues?.[tag], code).some((it) => it.severity === severity));
-    return async (_, from, signal) => {
-      // the source text alone, for somebody who may not change it
-      if (!tags.length) return { data: [], next_cursor: null };
-      const round = from.startsWith("warning:") ? "warning" : "error";
-      const page = await api(`${path(LOOKED_THROUGH, from.slice(round.length + 1))}&checks=1&findings=${round}${code ? `&codes=${enc(code)}` : ""}`, { signal });
+    const has = (r, severity) => fixes.some((tag) => openFindings(r.issues?.[tag], code).some((it) => it.severity === severity));
+    return async (size, from) => {
+      if (!fixes.length) return { data: [], next_cursor: null };
+      const round = roundOf(from);
+      const page = await ask(size, from);
       return {
         // one with both was there in the first round
         data: page.data.filter((r) => has(r, round) && (round === "error" || !has(r, "error"))),
-        next_cursor: page.next_cursor ? `${round}:${page.next_cursor}` : round === "error" ? "warning:" : null,
+        next_cursor: after(from, page),
       };
     };
   };
-  // A page of a list that goes by the state of translations, with what the checks find in its source texts:
-  // named in that filter, the source would be one of the languages it looks at. Without an answer about the
-  // source the strings are there all the same.
-  const withSource = async (page, signal) => {
+  // Without an answer about the source texts the strings are there all the same.
+  const withSource = async (page, get) => {
     if (!page.data.length) return page;
-    const found = await api(projectPath(slug, `/qa?language=${enc(base.tag)}&missing=0&limit=200&ids=${page.data.map((r) => r.key_id).join(",")}`), { signal }).catch((err) => {
-      if (signal.aborted) throw err;
+    const found = await get(sourceFindings(slug, base.tag, page.data)).catch((err) => {
+      if (err?.name === "AbortError") throw err;
       return null;
     });
     if (!found) return page;
@@ -578,12 +714,36 @@ export async function render(ctx) {
     for (const r of page.data) r.issues = { ...r.issues, [base.tag]: issues.get(`${r.namespace} ${r.key}`) || [] };
     return page;
   };
+  // What was changed here goes into what is kept as well, so the page opens again as it was left.
+  const gone = new Set();
+  ctx.signal.addEventListener(
+    "abort",
+    () => {
+      const isNew = [...byId.values()].filter((row) => stored.has(row));
+      if (!isNew.length && !gone.size) return;
+      const known = new Map(isNew.map((row) => [row.key_id, row]));
+      const asItIs = (r) => {
+        const row = known.get(r.key_id);
+        if (!row) return r;
+        const { key, namespace, description, max_length, tags, base_text, comments } = row;
+        const of = (from) => Object.fromEntries(Object.keys(r.translations).map((tag) => [tag, from?.[tag] ?? null]));
+        return { ...r, key, namespace, description, max_length, tags, base_text, comments, translations: of(row.translations), issues: { ...r.issues, ...row.issues } };
+      };
+      for (const path of readLists) patch(path, (list) => ({ ...list, data: list.data.filter((r) => !gone.has(r.key_id)).map(asItIs) }));
+      patch(projectPath(slug, statsPath()), () => ({ ...stats, languages: stats.languages.map(({ stuck, ...l }) => l) }));
+    },
+    { once: true },
+  );
   let listing = null;
+  // resolves when the list that was asked for last is on the page
+  let loading = Promise.resolve();
   ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
 
   // "new" starts over, "more" adds the next page, and "again" asks for what is on the page as it is
-  // now. Whatever was still being asked for is given up.
-  const load = async (how = "new") => {
+  // now. Whatever was still being asked for is given up. `kept` takes what is there already and nothing was
+  // written since, or with "any" whatever is there, for app.js asks for that again.
+  const load = (how = "new", { kept = "" } = {}) => (loading = readList(how, kept));
+  const readList = async (how, kept) => {
     listing?.abort();
     const request = new AbortController();
     listing = request;
@@ -591,9 +751,18 @@ export async function render(ctx) {
     // what there is to fix is shown as it is found
     const least = filter === "fix" ? 0 : PAGE;
     const want = how === "again" ? Math.max(rows.length, least) : least;
-    const read = pageReader();
+    const isThere = (path) => isKept(path) && (kept === "any" || (kept && !isWrong(path) && !writing()));
+    const pageOf = pageReader((path) => read(path, { signal: request.signal, fresh: kept !== "any" && !isThere(path) }));
+    const { page: pathOf } = list();
     const got = [];
     let next = how === "more" ? cursor : "";
+    let pages = 0;
+    const goesOn = () => {
+      if (filter !== "fix" || how !== "new") return got.length < want;
+      // A page that opens shows what is there of what there is to fix. On one that is open the strings before stay
+      // until the first is found, but not for long.
+      return isBegun ? !got.length && pages < 3 : isThere(pathOf(PAGE, next));
+    };
     $("[data-loading]").hidden = false;
     grid.setAttribute("aria-busy", "true");
     if (broke) {
@@ -605,14 +774,21 @@ export async function render(ctx) {
       do {
         const size = Math.min(200, Math.max(PAGE, want - got.length));
         // an action on many strings can use up what one may ask in ten seconds
-        const page = await patiently(() => read(size, next, request.signal), { going: () => !request.signal.aborted });
+        const page = await patiently(() => pageOf(size, next), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor || "";
-      } while (next && got.length < want);
+        pages += 1;
+      } while (next && goesOn());
     } catch (err) {
       if (request.signal.aborted) return;
       loadingOver();
+      if (how === "new" && pages) {
+        // what was found before that is there, and the rest is asked for again where that is said
+        [cursor, broke] = [next, err];
+        take(got, how, askedAt);
+        return;
+      }
       const gaps = rows.some((r) => shown.some((t) => stateOf(r, t) === "loading"));
       if (how === "more" || (how === "again" && !gaps)) {
         if (how === "more") toastError(err, t("oops.load"));
@@ -624,6 +800,7 @@ export async function render(ctx) {
       }
       rows = inUse(how);
       cursor = "";
+      columns = shown;
       paintRows();
       paintMore();
       $("[data-hits]").hidden = true;
@@ -681,12 +858,29 @@ export async function render(ctx) {
       beside = new Set(stay);
       choice.keep();
     }
-    paint();
+    if (isBegun) inMotion(() => (how === "new" ? paint() : inPlace(paint)), { gone: how === "new" ? "fade" : "aside" });
+    else paint();
+    isBegun = true;
     // an undo can have brought back what the open text was before
     open?.editor.renew(dataOf(open.row, open.tag));
     open?.editor.check(slipsFor(open.row, open.tag));
     const found = listed().length;
     if (how === "new" && (found || !cursor)) announce(t(cursor ? "strings.countMore" : "strings.count", { n: found }));
+  };
+  // The first list comes in with its page. After that strings go to their new places, come in and leave, and with
+  // other languages their cells do.
+  let isBegun = false;
+  const inMotion = (change, { gone = "aside" } = {}) => {
+    if (columns.join() === shown.join()) return flip(() => grid.children, change, { gone });
+    const cells = () => grid.querySelectorAll(".srow:not(.is-coming) > :is(.src, .slot)");
+    return flip(
+      cells,
+      () => {
+        columns = shown;
+        change();
+      },
+      { fresh: "pop", gone: "fade", key: (cell) => `${cell.parentElement?.dataset.id} ${cell.dataset.tag}` },
+    );
   };
   // The first string with these letters in its key that `fits`, as the server has it now, or null. More of
   // them than a page holds can have the same letters.
@@ -710,7 +904,7 @@ export async function render(ctx) {
     const it = (r) => r.key === key && r.namespace === namespace;
     if (rows.some(it)) return rows.find(it);
     const askedAt = moment();
-    const now = await readString(checked(), namespace, key, it);
+    const now = await readString(list().checked, namespace, key, it);
     if (!now) return null;
     const row = merge(now, askedAt);
     rows.unshift(row);
@@ -734,19 +928,21 @@ export async function render(ctx) {
   const refreshStats = async () => {
     const of = ns;
     try {
-      const now = await patiently(() => api(projectPath(slug, statsPath()), { signal: ctx.signal }), { going: () => !ctx.signal.aborted });
+      const now = await patiently(() => read(projectPath(slug, statsPath()), { signal: ctx.signal, fresh: true }), { going: () => !ctx.signal.aborted });
       // figures of a namespace that is not the one shown any more
-      if (ctx.signal.aborted || of !== ns) return;
-      const stuck = new Set(stats.languages.filter((l) => l.stuck).map((l) => l.tag));
-      stats = now;
-      for (const l of stats.languages) l.stuck = stuck.has(l.tag) && coverageParts(l).missing > 0;
+      if (!ctx.signal.aborted && of === ns) takeStats(now);
     } catch {
-      return;
+      // the figures stay as they are
     }
+  };
+  const takeStats = (now) => {
+    const stuck = new Set(stats.languages.filter((l) => l.stuck).map((l) => l.tag));
+    stats = now;
+    for (const l of stats.languages) l.stuck = stuck.has(l.tag) && coverageParts(l).missing > 0;
     // one of the languages on the page can be gone from the project by now
     if (!shown.every(find)) {
       if (open && !find(open.tag)) dropOpen();
-      shown = shown.filter(find);
+      [shown, columns] = [shown.filter(find), columns.filter(find)];
       paintRows();
     }
     paintCounts();
@@ -983,7 +1179,7 @@ export async function render(ctx) {
   // ---------- the open cell ----------
 
   const boxOf = (row, tag) => {
-    const line = lines.get(row.key_id);
+    const line = lineOf(row);
     return (tag === base.tag ? line?.firstElementChild : line?.querySelector(`:scope > .slot[data-tag="${CSS.escape(tag)}"]`)) || null;
   };
   // False when the open cell has to stay: what is in it could not be stored. While this waits for it
@@ -1294,7 +1490,7 @@ export async function render(ctx) {
 
   const editString = async (row) => {
     if (!(await settle())) return;
-    const line = lines.get(row.key_id);
+    const line = lineOf(row);
     if (!line || line.querySelector(".newrow")) return;
     const close = () => {
       cell.remove();
@@ -1323,7 +1519,7 @@ export async function render(ctx) {
           several ||= row.namespace !== "default";
           paintRow(row);
           if (ns && body.namespace) refreshStatsSoon();
-          checkSoon(row, checked());
+          checkSoon(row, list().checked);
         }
         if (now.text !== was.text) await storeSource(row, now.text);
         close();
@@ -1358,6 +1554,7 @@ export async function render(ctx) {
     const i = rows.indexOf(row);
     rows = rows.filter((r) => r !== row);
     byId.delete(row.key_id);
+    gone.add(row.key_id);
     forgetPicture(row);
     choice.keep();
     recount(row, -1);
@@ -1386,7 +1583,7 @@ export async function render(ctx) {
     signal: ctx.signal,
     choice,
     tags,
-    list: { languages: () => stats.languages, shown: () => shown, source: fixesSource, rows: () => rows, filter: listFilter, paths: listPaths, more: () => filter !== "fix" && Boolean(cursor), check: () => only },
+    list: { languages: () => stats.languages, shown: () => shown, source: () => list().fixesSource, rows: () => rows, filter: listFilter, paths: () => list().path, more: () => filter !== "fix" && Boolean(cursor), check: () => only },
     settle: () => settle(),
     onChoice: () => {
       paintChoice();
@@ -1509,7 +1706,13 @@ export async function render(ctx) {
     // from further down, back to where the list starts
     const start = $(".bar").getBoundingClientRect().bottom;
     if (start < 0) window.scrollBy(0, start);
-    load("new");
+    // What this list was a moment ago is there at once, unless something was written since, and what others did
+    // meanwhile comes in behind it.
+    const { first } = list();
+    const wasThere = filter !== "fix" && isKept(first) && !isWrong(first) && !writing();
+    const mine = load("new", { kept: wasThere ? "right" : "" });
+    await mine;
+    if (wasThere && loading === mine && !ctx.signal.aborted) await load("again");
   };
   const searchSoon = debounce(() => show({ q: search.value.trim() }), 200);
 
@@ -1520,14 +1723,15 @@ export async function render(ctx) {
       return;
     }
     if (!(await settle())) return;
-    shown = inOrder(on ? shown.filter((t) => t !== tag) : [...shown, tag]);
+    shown = inOrder(stats, on ? shown.filter((t) => t !== tag) : [...shown, tag], mostShown);
     inAddress = true;
     if (shown.length) setShownLanguages(slug, shown);
     keepAddress();
-    if (looksAtTexts()) choice.clear();
+    if (list().looksAtTexts) choice.clear();
     bulk.forget();
     paintCounts();
-    paintRows();
+    // one whose texts are not here yet comes in with them
+    if (shown.every((l) => rows.every((row) => stateOf(row, l) !== "loading"))) inMotion(() => inPlace(paintRows));
     paintChoice();
     // which strings there are to fix is another question in another language
     load(filter === "fix" ? "new" : "again");
@@ -1565,14 +1769,14 @@ export async function render(ctx) {
   let tabbed = null;
   let place = null;
   const holdTab = (node = tabbed?.isConnected ? tabbed : null) => {
-    if (!node && place) node = lines.get(place.id)?.querySelector(`[data-nav="${CSS.escape(place.nav)}"]`);
+    if (!node && place) node = lineOf(byId.get(place.id))?.querySelector(`[data-nav="${CSS.escape(place.nav)}"]`);
     node ??= grid.querySelector(FIRST);
     if (tabbed && tabbed !== node) tabbed.tabIndex = -1;
     tabbed = node;
     if (node) node.tabIndex = 0;
   };
   const focusOn = (row, nav) => {
-    const line = lines.get(row.key_id);
+    const line = lineOf(row);
     const node = line?.querySelector(`[data-nav="${CSS.escape(nav)}"]`) || line?.querySelector(FIRST);
     node?.focus({ preventScroll: true });
     node?.scrollIntoView({ block: "nearest" });
@@ -1598,7 +1802,7 @@ export async function render(ctx) {
     const here = [...all[line].querySelectorAll("[data-nav]")];
     const i = here.indexOf(node);
     const inLine = (n) => {
-      const other = all[Math.max(0, Math.min(all.length - 1, n))];
+      const other = lineOf(rowOf(all[Math.max(0, Math.min(all.length - 1, n))]));
       return other.querySelector(`[data-nav="${CSS.escape(node.dataset.nav)}"]`) || other.querySelector(FIRST);
     };
     let to = null;
@@ -1762,11 +1966,29 @@ export async function render(ctx) {
     },
     { signal: ctx.signal },
   );
-  const resized = new ResizeObserver(layout);
+  const resized = new ResizeObserver(([{ contentRect }]) => {
+    if (contentRect.width === width) return;
+    width = contentRect.width;
+    layout();
+  });
   resized.observe(ctx.root);
   ctx.signal.addEventListener("abort", () => resized.disconnect(), { once: true });
 
   ctx.refresh = () => afterMany("undo");
+  // app.js has asked again for what the page was drawn from.
+  let opened = "";
+  ctx.renew = async () => {
+    const [again, figures] = await Promise.all(["", statsPath()].map((path) => read(projectPath(slug, path), { signal: ctx.signal })));
+    // rights and languages are all over the page
+    if (!isSameProject(project, again)) return false;
+    takeStats(figures);
+    await loading;
+    // another list was read after that
+    if (ctx.signal.aborted || !opening || list().first !== opening) return true;
+    const isAsItWas = filter !== "fix" && !list().sourceApart && !isWrong(opening) && JSON.stringify(await read(opening, { signal: ctx.signal })) === opened;
+    if (!isAsItWas) await load("again", { kept: "right" });
+    return true;
+  };
 
   // ---------- the first look ----------
 
@@ -1777,8 +1999,9 @@ export async function render(ctx) {
   const namespace = ctx.query.get("open");
   // one from the bell or an email names a thread as well: in its language, or on the string as a whole
   const thread = ctx.query.get("thread") || "";
-  await load("new");
+  await load("new", { kept: "any" });
   if (ctx.signal.aborted) return;
+  if (opening && isKept(opening)) opened = JSON.stringify(await read(opening));
   if (ctx.query.get("new")) $("[data-new] form")?.elements.key.focus({ preventScroll: true });
   if (namespace) {
     let row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
@@ -1786,7 +2009,7 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     if (row && thread) openCell(row, shown.find((t) => named.includes(t)) || base.tag, { part: "talk", thread });
     else if (!row && thread) toast(t("strings.gone"), { type: "info" });
-    else if (row) openCell(row, checked().find((t) => (filter === "fix" ? slipsFor(row, t).length : t !== base.tag && FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
+    else if (row) openCell(row, list().checked.find((t) => (filter === "fix" ? slipsFor(row, t).length : t !== base.tag && FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
   }
   keepAddress();
 }

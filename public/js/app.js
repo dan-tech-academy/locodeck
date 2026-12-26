@@ -258,8 +258,8 @@ function openContext(root, { path, match, query, served = false }) {
     rerender: () => (controller.signal.aborted ? undefined : render()),
     // a page that shows a project's strings, or figures of them, puts here how it reads them anew in place
     refresh: null,
-    // A page that can take in what its `needs` read now without being drawn anew puts here how. Without it the
-    // page is drawn again in one go, where it stands.
+    // A page that can take in what its `needs` read now without being drawn anew puts here how. Without it, or
+    // when it answers false, the page is drawn again in one go, where it stands.
     renew: null,
   };
   // retry buttons rendered by errorState()
@@ -424,8 +424,10 @@ async function keepUp(shown) {
   // nothing is taken from under a hand: not while somebody types or chooses, or something is on its way
   while (!controller.signal.aborted && !isCalm(ctx)) await new Promise((go) => setTimeout(go, 250));
   if (controller.signal.aborted) return;
-  if (ctx.renew) await ctx.renew();
-  else await redraw(shown);
+  // a page can find that what is new goes beyond what it can take in
+  if (ctx.renew && (await ctx.renew()) !== false) return;
+  while (!controller.signal.aborted && !isCalm({ root: ctx.root })) await new Promise((go) => setTimeout(go, 250));
+  if (!controller.signal.aborted) await redraw(shown);
 }
 
 function isCalm({ root, renew }) {

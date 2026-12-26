@@ -130,11 +130,16 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
   </section>`);
   const $ = (sel) => bar.querySelector(sel);
   const ask = $("[data-ask]");
-  // messages and the end of the list keep clear of it
-  const root = document.documentElement.style;
-  const height = new ResizeObserver(() => (bar.offsetHeight ? root.setProperty("--dock", `${bar.offsetHeight}px`) : root.removeProperty("--dock")));
+  // Messages and the end of the list keep clear of it. The document says that it is there: a style that looks for it
+  // from the list up would be worked out anew for all strings with each one that is drawn.
+  const root = document.documentElement;
+  const show = (on) => {
+    bar.hidden = !on;
+    root.toggleAttribute("data-dock", on);
+  };
+  const height = new ResizeObserver(() => (bar.offsetHeight ? root.style.setProperty("--dock", `${bar.offsetHeight}px`) : root.style.removeProperty("--dock")));
   height.observe(bar);
-  signal.addEventListener("abort", () => (height.disconnect(), root.removeProperty("--dock")), { once: true });
+  signal.addEventListener("abort", () => (height.disconnect(), root.style.removeProperty("--dock"), root.removeAttribute("data-dock")), { once: true });
   let running = null;
   let shown = 0;
   let says = "";
@@ -144,7 +149,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
     /** `total` is everything the filter finds, when that is more than what is shown; 0 when there is nothing to offer. */
     paint({ size, everything, total = 0 }) {
       if (!size && !running) free(bar);
-      bar.hidden = !size && !running;
+      show(size > 0 || Boolean(running));
       const marks = { n: size, b: (words) => html`<b class="num" data-n>${words}</b>`, s: (words) => html`<span>${words}</span>` };
       const count = String(everything ? rich("choose.countAll", marks) : rich("choose.count", marks));
       if (count !== says) setHtml($("[data-chosen]"), (says = count));
@@ -207,7 +212,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
       if (!keep) self.close();
       row.hidden = true;
       run.hidden = false;
-      bar.hidden = false;
+      show(true);
       meter.setAttribute("aria-label", say);
       $("[data-say]").textContent = say;
       const end = $("[data-stop]");

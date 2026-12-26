@@ -320,9 +320,9 @@ button.tag:hover { border-radius: 13px; background: var(--primary-container); co
 .dock__run .chip { background: color-mix(in srgb, var(--block) 70%, transparent); color: inherit; }
 
 /* messages and the end of the list keep clear of it (js/views/choose.js says how high it is) */
-body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); }
-.texts:has(.dock:not([hidden])) { padding-bottom: calc(var(--dock, 80px) + 20px); }
-.texts:has(.dock:not([hidden])) .srow, .texts:has(.dock:not([hidden])) .srow :is(.src, .slot, [data-nav]) { scroll-margin-bottom: calc(var(--dock, 80px) + 32px); }
+[data-dock] .toasts { bottom: calc(var(--dock, 80px) + 32px); }
+[data-dock] .texts { padding-bottom: calc(var(--dock, 80px) + 20px); }
+[data-dock] .srow, [data-dock] .srow :is(.src, .slot, [data-nav]) { scroll-margin-bottom: calc(var(--dock, 80px) + 32px); }
 
 /* ---------- the trash ---------- */
 
@@ -523,8 +523,8 @@ form.note:is(:hover, :focus-within) .shape { background: var(--l-bg); }
   .tick--all { margin-inline: 0 -4px; }
 
   /* the bar stands where the rail does as long as it is there */
-  body:has(.dock:not([hidden])) .rail { display: none; }
-  body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 140px) + 22px); }
+  [data-dock] .rail { display: none; }
+  [data-dock] .toasts { bottom: calc(var(--dock, 140px) + 22px); }
   .dock, .dock:has(.dock__ask:not([hidden])) { right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); left: 8px; width: auto; min-width: 0; max-width: 720px; border-radius: 34px; }
   .dock__row { flex-wrap: wrap; gap: 4px 8px; padding: 8px; }
   .dock__n { margin-inline: 14px auto; }
