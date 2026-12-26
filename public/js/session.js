@@ -51,7 +51,9 @@ export async function setMyLanguage(language) {
   const token = getToken();
   const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
   // somebody else can have signed in since
-  if (getToken() === token) mePromise = Promise.resolve(user);
+  if (getToken() !== token) return;
+  mePromise = Promise.resolve(user);
+  forgetOthers(user.id);
 }
 
 /**
@@ -300,7 +302,7 @@ function keepUnsaved() {
     if (owned.length) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(owned));
     else sessionStorage.removeItem(UNSAVED_KEY);
     // one that was typed before the server said who is here has nobody to be stored for
-    isUnsavedKept = [...unsaved].every(ownerOf);
+    isUnsavedKept = [...unsaved].every((entry) => writer && ownerOf(entry));
   } catch {
     // without room in the browser they last as long as the page
     isUnsavedKept = false;

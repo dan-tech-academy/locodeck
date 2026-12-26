@@ -9,7 +9,7 @@ import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.document ??= {};
 const { commentText, moveNames, nameBefore, peopleFor, saysNobody } = await import("../public/js/views/comments.js");
-const { begunComments, clearSession, dropText, getMe, holdsWork, keepText, keptText } = await import("../public/js/session.js");
+const { begunComments, clearSession, dropText, getMe, holdsWork, keepText, keptText, setMyLanguage } = await import("../public/js/session.js");
 
 // ---------- the pure parts ----------
 
@@ -146,6 +146,13 @@ test("a text that could not be stored stays in the tab for its writer, and nobod
   assert.match(JSON.stringify([...store]), /Secret/);
   assert.doesNotMatch(JSON.stringify([...store]), /Other/);
   dropText(place);
+  // somebody new, whose language is stored before anything asks who they are
+  clearSession();
+  globalThis.fetch = async () => Response.json({ user: { id: "cy" } });
+  await setMyLanguage("vi");
+  keepText(["cy", "shop", "k1", "vi"], { text: "New", over: "" });
+  assert.match(JSON.stringify([...store]), /New/);
+  assert.equal(holdsWork(), false);
   // before the server said who is here, it is kept in the page alone, which then has to stay
   keepText([null, "shop", "k1", "vi"], { text: "Secret", over: "" });
   assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
