@@ -349,7 +349,7 @@ export function stringEditor(options) {
       err?.status === 403 || err?.status === 404
         ? { label: t("editor.copyText"), onClick: async () => ((await copyText(text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) }
         : { label: t("do.open"), onClick: () => navigate(stringsHref(slug, { langs: tag, q: row.key, open: row.namespace })) };
-    toast(t("editor.saveFailed"), { type: "error", detail: err?.message, error: err, duration: 15_000, action: isPlanLimit(err) ? null : action });
+    toast(t("oops.save"), { type: "error", detail: err?.message, error: err, duration: 15_000, action: isPlanLimit(err) ? null : action });
   };
   // One request at a time; the text cannot change under it. A button that waits cannot keep the
   // focus, so the text takes it.
@@ -366,7 +366,7 @@ export function stringEditor(options) {
       // the page may be gone by now, and the text with it
       if (box.isConnected) fail(err);
       else if (changed()) leftBehind(err);
-      else toastError(err, t("editor.saveFailed"));
+      else toastError(err, t("oops.save"));
       return false;
     } finally {
       setBusy(btn, false);

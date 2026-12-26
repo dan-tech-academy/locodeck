@@ -93,12 +93,14 @@ export function fmtRelative(s) {
   const d = parseDate(s);
   if (!d) return "";
   const rtf = formatter(Intl.RelativeTimeFormat, numberLocale(), { numeric: "auto" });
+  // it stands inside sentences, and some languages have "Yesterday" with a capital
+  const ago = (n, unit) => rtf.format(n, unit).replace(/^./u, (first) => first.toLocaleLowerCase(numberLocale()));
   const sec = Math.round((d.getTime() - Date.now()) / 1000);
   const abs = Math.abs(sec);
   if (abs < 45) return t("time.now");
-  if (abs < 3600) return rtf.format(Math.round(sec / 60), "minute");
-  if (abs < 86400) return rtf.format(Math.round(sec / 3600), "hour");
-  if (abs < 86400 * 30) return rtf.format(Math.round(sec / 86400), "day");
+  if (abs < 3600) return ago(Math.round(sec / 60), "minute");
+  if (abs < 86400) return ago(Math.round(sec / 3600), "hour");
+  if (abs < 86400 * 30) return ago(Math.round(sec / 86400), "day");
   return fmtDay(s);
 }
 
@@ -125,10 +127,6 @@ export function hostOf(url) {
   } catch {
     return String(url || "");
   }
-}
-
-export function plural(n, one, many = `${one}s`) {
-  return `${fmtNumber(n)} ${Number(n) === 1 ? one : many}`;
 }
 
 // How texts are compared in a search: without case or accents, so "tieng" finds Tiếng Việt.

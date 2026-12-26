@@ -9,7 +9,7 @@ import { html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { bones, chip, copyButton, errorBox, showErrorBox } from "../ui/widgets.js";
 import { openDialog } from "../ui/dialog.js";
-import { agentSetupPrompt } from "../snippets.js";
+import { agentSetupPrompt } from "../agent-prompt.js";
 
 const POLL_MS = 4000;
 const POLL_FOR_MS = 30 * 60 * 1000;
