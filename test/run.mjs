@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { CLIENTS } from "./providers-stand-in.mjs";
 
@@ -170,8 +170,11 @@ function inPart(name) {
 // auto-translate, checks-api, context-api, dashboard, error-texts, file-formats, formats, frontier, icu, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, react-package, status, texts, translate, turnstile.
 const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "error-texts", "file-formats", "format-routes", "formats", "frontier", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-languages", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "texts", "translate", "trash", "turnstile"];
-const alone = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
-const runs = chosen([parallel, ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"], ["limits"], ["writes"]]);
+const oneByOne = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"];
+// on the server with billing on, which is described where it starts
+const withBilling = ["plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
+const alone = [...oneByOne, "limits", "writes", ...withBilling];
+const runs = chosen([parallel, oneByOne, ["limits"], ["writes"]]);
 let status = 0;
 for (const names of runs) {
   const dev = startServer({ port: PORT, state: STATE, vars: VARS });
@@ -196,7 +199,7 @@ for (const names of runs) {
 // deletes accounts that pay. The plan-page suite opens the dashboard in a browser, and the public-pages
 // suite reads the pages that search engines read, with the prices that the stand-in has. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
-const billingRuns = chosen([["plans"], ["billing"], ["seats"], ["account-billing"], ["plan-page"], ["public-pages"]]);
+const billingRuns = chosen(withBilling.map((name) => [name]));
 const billing = billingRuns.length ? startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS }) : null;
 if (billing) {
   await waitReady(billing);
@@ -218,6 +221,11 @@ const known = [...parallel, ...alone];
 const unknown = wanted.filter((name) => !known.includes(name));
 if (unknown.length) {
   console.error(`no suite in test/run.mjs is called ${unknown.join(", ")}`);
+  status = 1;
+}
+const unlisted = readdirSync(new URL(".", import.meta.url)).filter((file) => file.endsWith(".test.mjs") && !known.includes(file.slice(0, -".test.mjs".length)));
+if (unlisted.length) {
+  console.error(`no list in test/run.mjs has ${unlisted.join(", ")}, so it never runs`);
   status = 1;
 }
 process.exit(status);

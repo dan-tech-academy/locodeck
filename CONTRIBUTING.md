@@ -34,7 +34,7 @@ npm test -- cli mcp     # only test/cli.test.mjs and test/mcp.test.mjs
 - Do not edit `worker/`, `public/` or `site/` while tests run. The server starts anew when a file there changes, and tests fail for that reason alone.
 - Tests in a browser are skipped without Playwright: `npm install --no-save playwright && npx playwright install chromium`.
 - Tests that render React are skipped without its packages: `npm ci --prefix packages/react`.
-- A new suite needs its name in the lists of `test/run.mjs`.
+- A new suite needs its name in one of the lists of `test/run.mjs`, which say what it runs beside.
 
 ## What belongs to a change
 
