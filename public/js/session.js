@@ -53,16 +53,20 @@ export async function setMyLanguage(language) {
   if (getToken() === token) mePromise = Promise.resolve(user);
 }
 
-/** The same for one that this browser has chosen, which counts as told once the account has it. */
-export async function tellLanguage(tag) {
-  try {
-    await setMyLanguage(tag);
+/**
+ * The same for the one that this browser has now, which counts as told once the account has it. One goes after the
+ * other, so the last that is chosen is the last that is stored.
+ */
+export function tellLanguage(tag) {
+  telling = telling.then(async () => {
     // another one can have been chosen by now
+    if (readerLanguage() !== tag) return;
+    await setMyLanguage(tag);
     if (readerLanguage() === tag) keepLanguage(tag, { told: true });
-  } catch (err) {
-    console.warn(err);
-  }
+  }).catch((err) => console.warn(err));
+  return telling;
 }
+let telling = Promise.resolve();
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
 // is on, whether a lost password can be reset by email, whether a code by email and which of Google and

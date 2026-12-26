@@ -240,4 +240,3 @@ test("a translation that changed here goes to locodeck, but not over what somebo
   assert.deepEqual(send({ since: [{ x: "first" }, { x: "new" }], there: { x: "first" } }), { x: "new" });
   assert.deepEqual(send({ before: {}, synced: {}, since: [{ x: "first" }], there: { x: "first" } }), { x: "new" }, "also of a text that is new");
 });
-});
