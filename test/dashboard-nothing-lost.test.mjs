@@ -141,6 +141,36 @@ test("a list that was changed and left at once shows again what the server refus
   await s.close();
 });
 
+test("what was just added stays when a page that was left hears of its own change only now", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("POST", "/deliveries", { name: "Web" });
+  const s = await slow(world.owner, world.slug, "/delivery");
+  const { page, at, go, whole } = s;
+  const home = `#/p/${world.slug}`;
+  await whole(".delivery");
+  await page.route(/\/deliveries\/[^/]+$/, (route) => setTimeout(() => route.fallback().catch(() => {}), route.request().method() === "PATCH" ? 40 * LAG : 0));
+  await at('.delivery [data-do="change"]').click();
+  await at('.delivery form input[name="name"]').fill("Renamed");
+  await page.keyboard.press("Enter");
+  await go(`${home}/settings`);
+  await at("[data-name] input").waitFor();
+  await go(`${home}/delivery`);
+  await at(".delivery").first().waitFor();
+  await at("[data-new]").first().click();
+  await at('form input[name="name"]').last().fill("Phone");
+  await page.keyboard.press("Enter");
+  const names = () => at(".delivery h2").allInnerTexts();
+  await holds(names, (all) => all.includes("Phone"));
+  const seen = [];
+  for (let i = 0; i < 60; i++) {
+    seen.push((await names()).includes("Phone"));
+    await page.waitForTimeout(200);
+  }
+  assert.ok(seen.every(Boolean), `there or not: ${seen.map(Number).join("")}`);
+  assert.deepEqual((await names()).toSorted(), ["Phone", "Renamed"]);
+  await s.close();
+});
+
 test("news from elsewhere waits for a secret that shows once, and for a form in which something was only chosen", { skip: SKIP, timeout: 120_000 }, async () => {
   const world = await newWorld(TRIP);
   await world.project.ok("POST", "/webhooks", { url: "https://example.com/one", events: ["translation.updated"] });

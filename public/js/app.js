@@ -12,7 +12,7 @@ import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
 import { installQuestions } from "./site-motion.js";
 import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, holdsWork, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
-import { ask, drawFrom, isGone, isKept, isNews, isSince } from "./store.js";
+import { ask, drawFrom, isGone, isKept, isNews, isSince, isWrong } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended, setBusy } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { arrive, fold, isSeen, partWith, play, unfold } from "./ui/motion.js";
@@ -591,6 +591,9 @@ async function keepUp(shown) {
     return !ctx.isLeft;
   };
   const isFree = () => !writing() && !document.querySelector("dialog[open], .menu");
+  if (!(await calm(isFree)) || !isNews()) return;
+  // it can be the word of a page that was left, which knows nothing of what was done here since
+  await Promise.all(from.filter(isWrong).map((path) => ask(path).catch(() => {})));
   if (!(await calm(isFree)) || !isNews()) return;
   try {
     if (ctx.renew && (await ctx.renew()) !== false) {

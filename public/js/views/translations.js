@@ -883,11 +883,14 @@ export async function render(ctx) {
     const want = how === "again" ? Math.max(rows.length, least) : least;
     const isThere = (path) => isKept(path) && (kept === "any" || (kept && !isWrong(path) && !writing()));
     let said = "";
+    // whether some of it is from before the last change
+    let isOld = false;
     const pageOf = pageReader(async (path) => {
       const fresh = kept !== "any" && !isThere(path);
       const page = await read(path, { signal: request.signal, fresh });
       // what is kept can be older than the name that a string has now
       if (fresh || !isWrong(path)) heardOf(page.data, fresh ? askedAt : Infinity);
+      else isOld = true;
       if (path === opening) said = JSON.stringify(page);
       return page;
     });
@@ -927,7 +930,7 @@ export async function render(ctx) {
       if (how === "new" && pages) {
         // what was found before that is there, and the rest is asked for again where that is said
         [cursor, broke] = [next, err];
-        take(got, how, askedAt);
+        take(got, how, askedAt, isOld);
         return;
       }
       const gaps = rows.some((r) => shown.some((t) => stateOf(r, t) === "loading"));
@@ -952,7 +955,7 @@ export async function render(ctx) {
     loadingOver();
     cursor = next;
     if (said) opened = said;
-    take(got, how, askedAt);
+    take(got, how, askedAt, isOld);
   };
   const loadingOver = () => {
     listing = null;
@@ -960,9 +963,9 @@ export async function render(ctx) {
     $("[data-loading]").hidden = true;
     grid.removeAttribute("aria-busy");
   };
-  const merge = (r, askedAt) => {
+  const merge = (r, askedAt, isOld = false) => {
     // it is not in the trash any more
-    for (const cell of textsOf(me?.id, slug)) if (cell.isInTrash && cell.key_id === r.key_id) setInTrash(cell, false);
+    if (!isOld) for (const cell of textsOf(me?.id, slug)) if (cell.isInTrash && cell.key_id === r.key_id) setInTrash(cell, false);
     r.comments = talk.counts(r.comments);
     const row = byId.get(r.key_id);
     if (!row) {
@@ -989,8 +992,8 @@ export async function render(ctx) {
   // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
   // would be gone without a word. For another list a form in which nothing was typed is let go.
   const inUse = (how) => rows.filter((row) => open?.row === row || row.made || returning.has(row) || forms.get(row)?.typed() || [base.tag, ...shown].some((tag) => unsaved(row, tag)) || (how !== "new" && forms.has(row)));
-  const take = (got, how, askedAt) => {
-    const now = got.filter((r) => !(gone.get(r.key_id) > askedAt)).map((r) => merge(r, askedAt));
+  const take = (got, how, askedAt, isOld) => {
+    const now = got.filter((r) => !(gone.get(r.key_id) > askedAt)).map((r) => merge(r, askedAt, isOld));
     if (how === "more") {
       const have = new Set(rows);
       rows = [...rows, ...now.filter((r) => !have.has(r))];
@@ -1213,13 +1216,12 @@ export async function render(ctx) {
     return Boolean(at) && at.bottom > UNDER_TOOLS && at.top < innerHeight;
   };
   // Shows a text at once and sends it. Resolves to whether it is stored.
-  const store = (row, tag, { text, approved = null, held = dataOf(row, tag) }) => {
+  const store = (row, tag, { text, approved = null, held = dataOf(row, tag), isPressed = true }) => {
     if (tag === base.tag && text) for (const l of stats.languages) l.stuck = false;
-    return storeText(
-      { user: me?.id, slug, key_id: row.key_id, tag },
-      // a page that is left stores what is typed in it, and nobody pressed anything for that
-      { name: () => nameOf(row), stored: storedAs(held), wanted: { text, approved }, isAsked: !ctx.signal.aborted, left: leftBehind },
-    );
+    // A page that is left stores what is typed in it, and nobody pressed anything for that. The same for a cell that is
+    // left with a text that was refused: it can have waited there for long.
+    const isAsked = !ctx.signal.aborted && (isPressed || !lostText(row, tag));
+    return storeText({ user: me?.id, slug, key_id: row.key_id, tag }, { name: () => nameOf(row), stored: storedAs(held), wanted: { text, approved }, isAsked, left: leftBehind });
   };
   const storedAs = ({ text, state, mt, updated_at }) => ({ text: text || "", state, mt, updated_at });
   // One that is sent once more can be from a visit before, so the page says what the string is now.
@@ -1292,7 +1294,9 @@ export async function render(ctx) {
         const says = () => open?.row === row && open.tag === tag && shake(open.editor.el);
         const isOpen = open?.row === row && open.tag === tag;
         // closing the cell gives up what is in the field: another text than this one leaves this one there
-        if (isOpen && open.editor.refused({ ...cell, stored })) open.typed = cell;
+        if (isOpen && open.editor.refused(cell)) open.typed = cell;
+        // where nothing is typed it shows what somebody else stored
+        if (isOpen && err.now) open.editor.renew(stored);
         // it is sent once more when the next page is there, and what comes of that is said then
         if (ctx.isLeft) return;
         if (isOpen) return says();
@@ -1529,7 +1533,8 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
-    const next = !leaving && writes(tag) && nextAfter(done, how);
+    // the language can be gone from the project
+    const next = !leaving && find(tag) && writes(tag) && nextAfter(done, how);
     const shut = () => {
       line.classList.remove("is-open");
       line.style.removeProperty("--tracks");
@@ -2095,6 +2100,10 @@ export async function render(ctx) {
             if (!(await deleted.then(() => true, () => false))) return null;
             return (await deleted) ? job({ step() {} }) : fromTrash(slug, key_id);
           });
+        } catch (err) {
+          // it is still in the trash, unless the next answer says something else
+          setAside(true);
+          throw err;
         } finally {
           if (returning.get(row) === mine) returning.delete(row);
         }

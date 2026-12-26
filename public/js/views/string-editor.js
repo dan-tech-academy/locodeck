@@ -175,7 +175,7 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
 // comes with `unknown` and is asked for with `look()`. `words` are those of the glossary in the source
 // text, and `slips` what the checks found in the stored one. Without `mayWrite` the cell is only to read, and
 // without `mayReview` nothing is approved. `store` takes { text, approved, held } and sends it behind the cell, which
-// is closed by then; `approved` is null when only the text counts. What does not get through comes back: `typed` is
+// is closed by then; `approved` is null when only the text counts, and `isPressed` false when the cell was only left. What does not get through comes back: `typed` is
 // { text, err } of a text that was typed here and could not be stored, and `kept` one of those in whose place
 // another one was stored meanwhile, which is only offered. The other callbacks answer with the new data: `save`
 // (text) once it is stored, `fill` (the machine's text) and `fix` (the text without this finding, and whether that
@@ -388,7 +388,7 @@ export function stringEditor(options) {
     if (over) return Promise.resolve(true);
     if (busy) return busy;
     const approves = how === "approve";
-    if (changed()) store({ text: area.value, approved: approves && area.value ? true : null, held });
+    if (changed()) store({ text: area.value, approved: approves && area.value ? true : null, held, isPressed: how !== "leave" });
     else if (approves && held.state !== "reviewed") store({ text: held.text, approved: true, held });
     finish(how);
     return Promise.resolve(true);
@@ -627,7 +627,7 @@ export function stringEditor(options) {
       if (!busy) sync();
     },
     // What was stored here a moment ago did not get through, and it was opened again meanwhile. `stored` is what
-    // the server has. Answers with whether the text that was refused is what stands here.
+    // it was typed over: what is in the field goes over no other text than that. Answers with whether the text that was refused is what stands here.
     refused({ stored, wanted, err }) {
       if (over) return false;
       held = { ...held, ...stored };

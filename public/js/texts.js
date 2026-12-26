@@ -52,7 +52,7 @@ export const textsOf = (user, slug) => [...known().values()].filter((cell) => ce
 /** Whether a text would be lost with the tab. */
 export const isAnyLeft = () => [...known().values()].some((cell) => cell.err && !cell.isGivenUp && !cell.isInTrash);
 /** Whether one that is not stored belongs to the page that is open. */
-export const isAnyOpen = () => [...known().values()].some((cell) => pageOf(cell));
+export const isAnyOpen = () => [...known().values()].some((cell) => !cell.isInTrash && pageOf(cell));
 
 /** The page that is open on the texts of the project, for whoever typed this one. */
 export const pageOf = ({ user, slug }) => [...pages].find((page) => page.user() === user && page.slug === slug);
@@ -67,6 +67,10 @@ export function showTexts(page, { signal }) {
   signal.addEventListener("abort", () => pages.delete(page), { once: true });
 }
 
+// Once somebody else stored another text over the one that this was typed over, nothing goes there any more without a
+// look at what stands there, whatever was pressed since. The same for what is typed while such a look is on its way.
+const looksFirst = ({ err, running, wanted }) => err?.code === "outdone" || Boolean(running && !wanted.isAsked);
+
 /**
  * Sends what a cell is to hold. Texts of one cell go one after the other, and of several in a row only the last one
  * counts. `left(cell)` hears of a failure when no page shows the cell any more. `isAsked` is false for what nobody
@@ -78,7 +82,7 @@ export function storeText(place, { name, stored, wanted, isAsked = true, left = 
   const refused = cell.err;
   // what is on its way knows better what the server has
   if (!cell.running) cell.stored = stored;
-  Object.assign(cell, { name, wanted: { ...wanted, isAsked }, left, err: null, isAgain: false, isGivenUp: false, isInTrash: false });
+  Object.assign(cell, { name, wanted: { ...wanted, isAsked: isAsked && !looksFirst(cell) }, left, err: null, isAgain: false, isGivenUp: false, isInTrash: false });
   cells.set(id, cell);
   // the one that was refused before is not wanted any more
   if (refused) keep(cell, refused);
@@ -86,7 +90,7 @@ export function storeText(place, { name, stored, wanted, isAsked = true, left = 
 }
 /** Sends it once more. */
 export const sendAgain = (cell, { isAsked = true } = {}) => {
-  Object.assign(cell, { wanted: { ...cell.wanted, isAsked }, err: null, isAgain: true, isGivenUp: false });
+  Object.assign(cell, { wanted: { ...cell.wanted, isAsked: isAsked && !looksFirst(cell) }, err: null, isAgain: true, isGivenUp: false });
   return go(cell);
 };
 /**
