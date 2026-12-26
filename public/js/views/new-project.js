@@ -2,6 +2,7 @@
 // the side is dealt while they are picked. Making it leads to the project's page, which asks for the
 // first strings.
 import { api, projectPath, enc } from "../api.js";
+import { listOf, t } from "../i18n.js";
 import { navigate } from "../router.js";
 import { invalidateProjects } from "../session.js";
 import { el, html, setHtml, slugify } from "../ui/dom.js";
@@ -17,7 +18,7 @@ const OFFERED = 8;
 const OWN_PICKED = 2;
 
 export async function render(ctx) {
-  ctx.setTitle("New project");
+  ctx.setTitle(t("projects.new"));
   const own = ownLanguages();
   let base = "en";
   // the languages of whoever is here are the likeliest ones to translate into; a press takes one out
@@ -28,21 +29,21 @@ export async function render(ctx) {
 
   setHtml(
     ctx.root,
-    html`<header class="top top--page">${brand({ href: "#/projects" })}<nav class="top__nav"><a class="btn btn--block btn--icon" href="#/projects" aria-label="Close">${icon("x")}</a></nav></header>
+    html`<header class="top top--page">${brand({ href: "#/projects" })}<nav class="top__nav"><a class="btn btn--block btn--icon" href="#/projects" aria-label="${t("do.close")}">${icon("x")}</a></nav></header>
       <form class="make" novalidate>
-        <h1 class="sr-only">New project</h1>
+        <h1 class="sr-only">${t("projects.new")}</h1>
         <div class="make__say">
           <div class="make__name">
-            <input class="t-hero" name="name" aria-label="Name of the project" placeholder="Name your app" maxlength="200" autocomplete="off" spellcheck="false" />
-            <label class="mini-field make__id" hidden data-tip="The CLI and the API call it this">ID<input name="slug" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="project" /></label>
+            <input class="t-hero" name="name" aria-label="${t("newProject.name")}" placeholder="${t("newProject.nameIt")}" maxlength="200" autocomplete="off" spellcheck="false" />
+            <label class="mini-field make__id" hidden data-tip="${t("newProject.idTip")}">${t("newProject.id")}<input name="slug" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="project" /></label>
             ${errorBox()}
           </div>
-          <fieldset><legend class="t-title">Written in</legend><div class="group" data-bases></div></fieldset>
-          <fieldset><legend class="t-title">Translate into</legend><div class="deck make__langs" data-langs></div></fieldset>
+          <fieldset><legend class="t-title">${t("newProject.base")}</legend><div class="group" data-bases></div></fieldset>
+          <fieldset><legend class="t-title">${t("newProject.into")}</legend><div class="deck make__langs" data-langs></div></fieldset>
         </div>
         <div class="make__side">
           <div class="make__deck" data-deck aria-hidden="true"></div>
-          <button type="submit" class="btn btn--primary btn--xl btn--wide"><span>Make the deck</span>${icon("arrow-right")}</button>
+          <button type="submit" class="btn btn--primary btn--xl btn--wide"><span>${t("newProject.make")}</span>${icon("arrow-right")}</button>
         </div>
       </form>`,
   );
@@ -55,14 +56,14 @@ export async function render(ctx) {
   const paintBases = () =>
     setHtml(
       $("[data-bases]"),
-      html`${bases.map((t) => html`<button type="button" class="btn" data-base="${t}" aria-pressed="${String(t === base)}">${nativeName(t)}</button>`)}<button type="button" class="btn btn--icon" data-more="base" aria-haspopup="menu" aria-expanded="false" aria-label="Another language">${icon("plus")}</button>`,
+      html`${bases.map((t) => html`<button type="button" class="btn" data-base="${t}" aria-pressed="${String(t === base)}" lang="${t}">${nativeName(t)}</button>`)}<button type="button" class="btn btn--icon" data-more="base" aria-haspopup="menu" aria-expanded="false" aria-label="${t("newProject.otherBase")}">${icon("plus")}</button>`,
     );
   const langButton = (t) =>
-    html`<button type="button" class="lang ${langClass(t)}" data-lang="${t}" aria-pressed="${String(picked.includes(t))}">${langShape(t, { own: false })}<span>${nativeName(t)}</span></button>`;
+    html`<button type="button" class="lang ${langClass(t)}" data-lang="${t}" aria-pressed="${String(picked.includes(t))}">${langShape(t, { own: false })}<span lang="${t}">${nativeName(t)}</span></button>`;
   const paintLangs = () =>
     setHtml(
       $("[data-langs]"),
-      html`${langs.filter((t) => t !== base).map(langButton)}<button type="button" class="lang" data-more="lang" aria-haspopup="menu" aria-expanded="false"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span><span>More</span></button>`,
+      html`${langs.filter((t) => t !== base).map(langButton)}<button type="button" class="lang" data-more="lang" aria-haspopup="menu" aria-expanded="false"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span><span>${t("newProject.more")}</span></button>`,
     );
   // The deck keeps the cards it holds and only deals or takes away the ones that changed.
   const paintDeck = () => {
@@ -111,9 +112,9 @@ export async function render(ctx) {
       if (btn?.dataset.base) setBase(btn.dataset.base);
       else if (btn?.dataset.lang) flip(btn.dataset.lang);
       else if (btn?.dataset.more === "base") {
-        openMenu(btn, { label: "Written in", ...languageMenu({ first: own, onPick: (o) => setBase(o.tag) }) });
+        openMenu(btn, { label: t("newProject.base"), ...languageMenu({ first: own, onPick: (o) => setBase(o.tag) }) });
       } else if (btn?.dataset.more === "lang") {
-        openMenu(btn, { label: "Translate into", ...languageMenu({ exclude: [base], first: own, picked, onPick: (o) => flip(o.tag) }) });
+        openMenu(btn, { label: t("newProject.into"), ...languageMenu({ exclude: [base], first: own, picked, onPick: (o) => flip(o.tag) }) });
       }
     },
     { signal: ctx.signal },
@@ -145,18 +146,18 @@ export async function render(ctx) {
     const btn = $('button[type="submit"]');
     if (btn.disabled) return;
     const title = name.value.trim();
-    if (!title) return refuse(name, "Name it first.");
+    if (!title) return refuse(name, t("newProject.needsName"));
     // an ID nobody wrote is left to the server, which gives it a number when another project has it
     const id = slug.dataset.touched ? slug.value.trim() : "";
     showErrorBox(oops, null);
-    setBusy(btn, true, "Making it");
+    setBusy(btn, true, t("newProject.making"));
     let made;
     try {
       made = await api("/v1/projects", { method: "POST", body: { name: title, ...(id ? { slug: id } : {}), base_language: base }, signal: ctx.signal });
     } catch (err) {
       if (err?.name === "AbortError") return;
       setBusy(btn, false);
-      if (err?.status === 409 && id) return refuse(slug, `The ID ${id} is taken. Pick another.`);
+      if (err?.status === 409 && id) return refuse(slug, t("newProject.idTaken", { id }));
       return refuse(err?.details?.field === "slug" ? slug : name, err);
     }
     // the project exists from here on: a language that fails is said, and can be added on its page
@@ -171,7 +172,7 @@ export async function render(ctx) {
     invalidateProjects();
     if (ctx.signal.aborted) return;
     if (missed.length) {
-      toast(`${missed.map((m) => nativeName(m.tag)).join(", ")} didn’t make it`, { type: "error", detail: missed[0].err.message, error: missed[0].err });
+      toast(t("newProject.missed", { languages: listOf(missed.map((m) => nativeName(m.tag)), "unit") }), { type: "error", detail: missed[0].err.message, error: missed[0].err });
     }
     navigate(`#/p/${enc(made.slug)}`);
   });

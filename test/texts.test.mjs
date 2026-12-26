@@ -20,14 +20,50 @@ const dashboard = files("public/js/", /\.js$/);
 const beside = [...files("worker/", /\.ts$/), "scripts/share-images.mjs"].filter((file) => /\bfrom "[^"]*\/i18n\.js"/.test(read(file)));
 const codeOf = (file) => (file.endsWith(".ts") ? stripTypeScriptTypes(read(file)) : read(file));
 
-// Files whose texts are not in public/locales/ yet, or never will be: what the API and the agents of
+// Files whose texts never will be in public/locales/: what the API and the agents of
 // people read is English, and so are the examples of code.
-const ENGLISH_ONLY = new Set(["public/js/snippets.js", "public/js/openapi.js"]);
-const NOT_YET = new Set(dashboard.filter((file) => /views\/(?!shared|surface)/.test(file)));
-// Words that those files will use.
-const WAITING = /^(do|doing|word)\./;
+const ENGLISH_ONLY = new Set(["public/js/agent-prompt.js", "public/js/openapi.js"]);
 // What stands in the code all the same: names of languages, and what a page says that has no texts.
-const FINE = new Set(["English", "Tiếng Việt", "locodeck did not load.", "Load it again", "Ctrl", "Welcome", "… at … of the text: …", "A text was asked for before there was a language. Ask for it when it is shown, not when the module loads."]);
+const FINE = {
+  "app.js": ["locodeck did not load.", "Load it again"],
+  "i18n.js": ["… at … of the text: …", "A text was asked for before there was a language. Ask for it when it is shown, not when the module loads."],
+  "languages.js": Object.values(LANGUAGES),
+  "ui/dom.js": ["Ctrl"],
+  // code and names
+  "snippets.js": ["Claude Code", "Bearer <token>", "Welcome", "languages add fr"],
+  "views/api-reference.js": ["Basics", "One of"],
+  "views/bring.js": ["Files"],
+  "views/memory.js": ["Files"],
+  "views/developers.js": ["… ms", "通知する", "停留所一覧", "空席あり", "きっぷ", "Chuyến tới", "Remind me", "Nhắc tôi"],
+  // the app that the home page translates, and what the terminal answers
+  "views/landing.js": [
+    ...["Good morning", "Next bus", "Remind me", "All stops", "Seats free", "Map", "Tickets", "{min}", "in … min", "あと…分"],
+    ...["Chào buổi sáng", "Chuyến tới", "Nhắc tôi", "Các trạm", "Còn chỗ", "Bản đồ", "Vé"],
+    ...["Buenos días", "Próximo bus", "Avísame", "Paradas", "Asientos libres", "Mapa", "Billetes"],
+    ...["Guten Morgen", "Nächster Bus", "Erinnere mich", "Alle Haltestellen", "Plätze frei", "Karte"],
+    ...["Bonjour", "Prochain bus", "Me prévenir", "Tous les arrêts", "Places libres", "Plan", "Billets"],
+    ...["English", "Tiếng Việt", "Español", "Deutsch", "Français", "Xin chào", "Hallo", "Flat JSON", "Dashboard", "Terminal"],
+    ...["$ locodeck push", "en: 8 entries, 8 new keys, 8 inserted", "$ locodeck translate --lang ja", "ja: 8 translated, 0 still missing", "$ locodeck pull", "wrote locales/ja.json"],
+  ],
+  // who sees what is told by the names of the tiles
+  "views/legal.js": ["Anthropic", "loco team cf", "loco team cf polar", "loco team cf ai", "loco cf polar", "hero who l-…"],
+  "views/pricing.js": ["bus", "xe buýt"],
+  "views/formats.js": ["Flat JSON", "Flat YAML", "String Catalog", "Localizable", "Strings"],
+  "views/shared.js": ["Welcome"],
+  "views/string-editor.js": ["Gemma 4"],
+  // somebody is greeted in many languages at once
+  "views/auth.js": ["Hello,", "Chào", "Hallo", "Bonjour", "{name}"],
+  "views/invites.js": ["Hello,", "Hallo", "Bonjour"],
+  // the terminal as it looks
+  "views/device.js": ["Waiting for the decision...", "$ locodeck login --project …", "Check that the page shows the code", "Approved", "Denied", "Expired"],
+  // examples of what to type
+  "views/bulk.js": ["checkout"],
+  "views/delivery.js": ["https://example.com"],
+  "views/new-project.js": ["project"],
+  "views/settings.js": ["https://example.com/hook"],
+  "views/team.js": ["name@example.com"],
+  "views/translations.js": ["home.buy"],
+};
 
 const others = Object.keys(LANGUAGES).filter((tag) => tag !== BASE);
 const english = Object.fromEntries(NAMESPACES.map((name) => [name, textsOf(name, BASE)]));
@@ -126,14 +162,14 @@ test("every text is used", () => {
   const unused = Object.entries(english)
     .filter(([name]) => name !== "errors")
     .flatMap(([, texts]) => Object.keys(texts))
-    .filter((key) => !WAITING.test(key) && !named.has(key) && !begun.some((start) => key.startsWith(start)));
+    .filter((key) => !named.has(key) && !begun.some((start) => key.startsWith(start)));
   assert.deepEqual(unused, []);
 });
 
 test("no text of the dashboard stands in its code", () => {
   const left = dashboard
-    .filter((file) => !ENGLISH_ONLY.has(file) && !NOT_YET.has(file))
-    .flatMap((file) => readCode(read(file)).found.filter(({ text }) => !FINE.has(text)).map(({ line, text }) => `${file}:${line}: ${text}`));
+    .filter((file) => !ENGLISH_ONLY.has(file))
+    .flatMap((file) => readCode(read(file)).found.filter(({ text }) => !FINE[file.slice("public/js/".length)]?.includes(text.trim())).map(({ line, text }) => `${file}:${line}: ${text}`));
   assert.deepEqual(left, []);
 });
 

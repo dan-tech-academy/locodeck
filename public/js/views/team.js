@@ -4,8 +4,9 @@
 // with what they may do there. No email is sent: the owner copies an invite's link and sends it. The
 // link holds the invite's secret, which accepting needs.
 import { api, enc } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { getBilling, getMe, lastProject, listProjects } from "../session.js";
-import { el, fmtDay, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
+import { el, fmtDay, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personClass, personShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -34,41 +35,41 @@ function jobs(owned, row, { at = null } = {}) {
   const attrs = (p) => (at === null ? html`aria-haspopup="dialog"` : html`aria-pressed="${String(p.slug === at)}"`);
   const rest = has.length - shown.length;
   const more = owned.some((p) => !slugsOf(row).includes(p.slug));
-  return html`<div class="jobs" role="group" aria-label="Projects" data-jobs>${shown.map((p) => rightRow(p, { twin: twinId(p, owned), attrs: attrs(p) }))}${
+  return html`<div class="jobs" role="group" aria-label="${t("word.projects")}" data-jobs>${shown.map((p) => rightRow(p, { twin: twinId(p, owned), attrs: attrs(p) }))}${
     rest || more
-      ? html`<div class="row row--tight">${rest ? html`<button type="button" class="btn btn--text" data-rest aria-haspopup="menu" aria-expanded="false">${icon("chevron-down")}<span>${rest} more</span></button>` : ""}${more ? html`<button type="button" class="btn btn--text" data-more-jobs aria-haspopup="menu" aria-expanded="false" aria-label="Add a project">${icon("plus")}<span>Project</span></button>` : ""}</div>`
+      ? html`<div class="row row--tight">${rest ? html`<button type="button" class="btn btn--text" data-rest aria-haspopup="menu" aria-expanded="false">${icon("chevron-down")}<span>${t("teamPage.more", { n: rest })}</span></button>` : ""}${more ? html`<button type="button" class="btn btn--text" data-more-jobs aria-haspopup="menu" aria-expanded="false" aria-label="${t("teamPage.addProject")}">${icon("plus")}<span>${t("word.project")}</span></button>` : ""}</div>`
       : ""
   }</div>`;
 }
 
 const who = (row) => ({ id: row.user_id || row.id, name: row.name, email: row.email });
-const since = (at) => html`<p class="t-label">Since ${fmtDay(at)}</p>`;
+const since = (at) => html`<p class="t-label">${t("time.since", { day: fmtDay(at) })}</p>`;
 
 const ownerCard = (me) => html`<li class="seat ${personClass(me)}">
   <div class="seat__top">${personShape(me)}</div>
   <div class="seat__who"><h2 class="t-title">${personLabel(me)}</h2><p class="truncate">${me.email}</p></div>
-  <div class="chips">${chip("Owner", "wave")}</div>
+  <div class="chips">${chip(t("team.owner"), "wave")}</div>
 </li>`;
 
 // `swap` is the person who gives up a seat when a suspended one takes it.
 const memberCard = (m, owned, swap) => {
   const name = personLabel(m);
   return html`<li class="seat ${m.suspended ? "l-off" : personClass(who(m))}" data-id="${m.user_id}">
-    <div class="seat__top">${personShape(who(m))}<button type="button" class="btn btn--text" data-drop aria-label="Remove ${name}"><span data-word>Remove</span></button></div>
-    <div class="seat__who"><h2 class="t-title">${name}${m.suspended ? html` ${chip("No seat", "warn")}` : ""}</h2>${m.email && m.email !== name ? html`<p class="truncate">${m.email}</p>` : ""}${since(m.joined_at)}</div>
+    <div class="seat__top">${personShape(who(m))}<button type="button" class="btn btn--text" data-drop aria-label="${t("teamPage.remove", { name })}"><span data-word>${t("do.remove")}</span></button></div>
+    <div class="seat__who"><h2 class="t-title">${name}${m.suspended ? html` ${chip(t("teamPage.noSeat"), "warn")}` : ""}</h2>${m.email && m.email !== name ? html`<p class="truncate">${m.email}</p>` : ""}${since(m.joined_at)}</div>
     ${jobs(owned, m)}
-    ${m.suspended && swap ? html`<button type="button" class="btn btn--block btn--lg btn--wide" data-keep>${icon("seat")}<span data-word>Swap with ${personLabel(swap)}</span></button>` : ""}
+    ${m.suspended && swap ? html`<button type="button" class="btn btn--block btn--lg btn--wide" data-keep>${icon("seat")}<span data-word>${t("teamPage.swap", { name: personLabel(swap) })}</span></button>` : ""}
   </li>`;
 };
 
 const inviteCard = (i, owned) => html`<li class="seat seat--waiting ${personClass(who(i))}" data-id="${i.id}">
-  <div class="seat__top">${personShape(who(i))}<button type="button" class="btn btn--text" data-drop aria-label="Cancel the invite to ${i.email}"><span data-word>Cancel</span></button></div>
-  <div class="seat__who"><h2 class="t-title">Waiting</h2><p class="truncate">${i.email}</p>${since(i.created_at)}</div>
+  <div class="seat__top">${personShape(who(i))}<button type="button" class="btn btn--text" data-drop aria-label="${t("teamPage.cancelInvite", { email: i.email })}"><span data-word>${t("do.cancel")}</span></button></div>
+  <div class="seat__who"><h2 class="t-title">${t("teamPage.waiting")}</h2><p class="truncate">${i.email}</p>${since(i.created_at)}</div>
   ${jobs(owned, i)}
-  <button type="button" class="btn btn--lang btn--lg btn--wide" data-link aria-label="Copy invite link for ${i.email}">${icon("link")}<span>Copy invite link</span></button>
+  <button type="button" class="btn btn--lang btn--lg btn--wide" data-link aria-label="${t("teamPage.copyLinkFor", { email: i.email })}">${icon("link")}<span>${t("teamPage.copyLink")}</span></button>
 </li>`;
 
-const freeSeat = html`<li class="seat seat--free"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">Invite</b></button></li>`;
+const freeSeat = () => html`<li class="seat seat--free"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">${t("do.invite")}</b></button></li>`;
 // a place that first needs something else: a project to invite into, or a plan with seats
 const shutSeat = (href, glyph, title, text) =>
   html`<li class="seat seat--free"><a class="seat__open" href="${href}"><span class="shape s-cookie12">${icon(glyph)}</span><b class="t-title">${title}</b>${text ? html`<span>${text}</span>` : ""}</a></li>`;
@@ -77,19 +78,19 @@ const inviteForm = () => {
   const id = nextId("invite");
   return html`<form class="seat__form in" data-invite novalidate>
     <div class="seat__say">
-      <div class="list__top"><h2 class="t-title">Who sits here?</h2><button type="button" class="btn btn--text btn--icon" data-shut aria-label="Close">${icon("x")}</button></div>
-      <div class="field field--block"><label for="${id}">Email</label><input id="${id}" name="email" type="email" inputmode="email" placeholder="name@example.com" maxlength="254" autocomplete="off" spellcheck="false" autocapitalize="off" /></div>
+      <div class="list__top"><h2 class="t-title">${t("teamPage.whoSits")}</h2><button type="button" class="btn btn--text btn--icon" data-shut aria-label="${t("do.close")}">${icon("x")}</button></div>
+      <div class="field field--block"><label for="${id}">${t("word.email")}</label><input id="${id}" name="email" type="email" inputmode="email" placeholder="name@example.com" maxlength="254" autocomplete="off" spellcheck="false" autocapitalize="off" /></div>
       <div class="l-peri" data-into></div>
     </div>
     <div data-right></div>
-    <div class="seat__do">${errorBox({ box: true })}<button type="submit" class="btn btn--primary btn--lg btn--wide"><span>Make a link</span></button></div>
+    <div class="seat__do">${errorBox({ box: true })}<button type="submit" class="btn btn--primary btn--lg btn--wide"><span>${t("teamPage.makeLink")}</span></button></div>
   </form>`;
 };
 
 export async function render(ctx) {
   const { signal } = ctx;
-  ctx.setTitle("Team");
-  setHtml(ctx.root, html`${pageBar({ title: "Team" })}<ul class="seats" aria-busy="true"><li class="seat bone"></li><li class="seat bone"></li></ul>`);
+  ctx.setTitle(t("shell.team"));
+  setHtml(ctx.root, html`${pageBar({ title: t("shell.team") })}<ul class="seats" aria-busy="true"><li class="seat bone"></li><li class="seat bone"></li></ul>`);
 
   let [team, projects, me, account] = await Promise.all([
     api("/v1/team", { signal }),
@@ -121,24 +122,24 @@ export async function render(ctx) {
     const counted = enforced !== false && !isUnlimited(allowed) && (allowed > 0 || used > 0);
     const price = priceLabel(ownSeatPrice(account, catalog?.plans));
     return pageBar({
-      title: "Team",
-      actions: html`${counted ? html`<span class="chip chip--big${used > allowed ? " chip--warn" : ""}">${icon("seat")}<span><b class="num">${fmtNumber(used)} of ${fmtNumber(allowed)}</b> seats taken</span></span>` : ""}${account?.seats?.for_sale ? html`<button type="button" class="btn btn--primary btn--lg" data-add-seat>${icon("plus")}<span>Add seat${price ? `, ${price}` : ""}</span></button>` : ""}`,
+      title: t("shell.team"),
+      actions: html`${counted ? html`<span class="chip chip--big${used > allowed ? " chip--warn" : ""}">${icon("seat")}<span>${rich("teamPage.taken", { used, n: allowed, b: (words) => html`<b class="num">${words}</b>` })}</span></span>` : ""}${account?.seats?.for_sale ? html`<button type="button" class="btn btn--primary btn--lg" data-add-seat>${icon("plus")}<span>${price ? t("teamPage.addSeatFor", { price }) : t("teamPage.addSeat")}</span></button>` : ""}`,
     });
   };
 
   // How many people can still be invited, and what stands in the way when nobody can.
   const freeSeats = () => {
-    if (!owned.length) return shutSeat("#/projects/new", "deck", "New project", "to invite people into");
+    if (!owned.length) return shutSeat("#/projects/new", "deck", t("teamPage.newProject"), t("teamPage.toInviteInto"));
     const { allowed, used } = team.seats;
-    if (isUnlimited(allowed)) return freeSeat;
-    if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, () => freeSeat)}`;
+    if (isUnlimited(allowed)) return freeSeat();
+    if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, () => freeSeat())}`;
     if (SEAT_PLANS.includes(account?.plan?.id)) {
       // the bar sells them, but only while the subscription is live and goes on
       if (account.seats?.for_sale) return "";
-      return shutSeat(BILLING_HREF, "seat", "Add a seat", account.subscription?.cancel_at_period_end ? `Keep ${planName(account.plan.id)} first` : "once the plan is active");
+      return shutSeat(BILLING_HREF, "seat", t("teamPage.addASeat"), account.subscription?.cancel_at_period_end ? t("billing.keepFirst", { plan: planName(account.plan.id) }) : t("teamPage.onceActive"));
     }
     const price = priceLabel(catalog?.plans?.find((p) => p.id === "plus")?.seat_price);
-    return shutSeat(`${BILLING_HREF}?plan=plus`, "seat", "Add a seat", price ? `${price}, with Plus` : "with Plus");
+    return shutSeat(`${BILLING_HREF}?plan=plus`, "seat", t("teamPage.addASeat"), price ? t("teamPage.withPlan", { price, plan: planName("plus") }) : t("billing.withPlan", { plan: planName("plus") }));
   };
 
   const paint = () => {
@@ -195,7 +196,7 @@ export async function render(ctx) {
       who: name,
       project,
       access: has || startingRight(row.projects),
-      saveLabel: has ? "Save" : "Add",
+      saveLabel: t(has ? "do.save" : "do.add"),
       onSave: async (access) => {
         await storeJob(row, isInvite, project, access);
         announce(`${name}: ${project.name}, ${rightSays(access)}`);
@@ -212,9 +213,9 @@ export async function render(ctx) {
   };
   const jobsMenu = (btn, projects, onPick, describe = () => "") =>
     openMenu(btn, {
-      label: "Projects",
+      label: t("word.projects"),
       search: projects.length > 7,
-      searchPlaceholder: "Find a project",
+      searchPlaceholder: t("do.findProject"),
       items: projects.map((p) => ({ label: p.name, description: [twinId(p, owned), describe(p)].filter(Boolean).join(", "), keywords: p.slug, icon: "deck", onSelect: () => onPick(p.slug) })),
     });
 
@@ -240,7 +241,7 @@ export async function render(ctx) {
       if (!mine) return null;
       const control = rightControl({
         slug: at,
-        who: "the invited person",
+        who: t("teamPage.invitedPerson"),
         access: mine,
         signal,
         onChange: (access) => {
@@ -249,7 +250,7 @@ export async function render(ctx) {
         },
       });
       slot.append(control.el);
-      if (into.projects.length > 1) slot.append(el(html`<button type="button" class="btn btn--text" data-out aria-label="Take out ${mine.name}">Take out</button>`));
+      if (into.projects.length > 1) slot.append(el(html`<button type="button" class="btn btn--text" data-out aria-label="${t("teamPage.takeOutOf", { project: mine.name })}">${t("teamPage.takeOut")}</button>`));
       return control;
     };
     const choose = (slug) => {
@@ -275,18 +276,18 @@ export async function render(ctx) {
       form.querySelector("[data-job]").focus({ preventScroll: true });
     });
     const shut = () => {
-      seat.outerHTML = String(freeSeat);
+      seat.outerHTML = String(freeSeat());
       ctx.root.querySelector("[data-open]")?.focus({ preventScroll: true });
     };
     form.querySelector("[data-shut]").addEventListener("click", shut);
     form.addEventListener("keydown", (e) => e.key === "Escape" && shut());
     wireMaker(form, {
       signal,
-      busy: "Making",
+      busy: t("doing.making"),
       send: async (fd) => {
         const email = String(fd.get("email") || "").trim();
-        if (!EMAIL_RE.test(email)) throw fieldError("email", "Enter an email like name@example.com");
-        if (!into.projects.length) throw fieldError("projects", "Choose a project");
+        if (!EMAIL_RE.test(email)) throw fieldError("email", t("teamPage.badEmail"));
+        if (!into.projects.length) throw fieldError("projects", t("teamPage.chooseProject"));
         const projects = await Promise.all(
           into.projects.map(async ({ slug, name, permission, languages }) => {
             // the one that lacks something is the one on show
@@ -308,7 +309,7 @@ export async function render(ctx) {
         const card = cardOf(invite.id);
         card?.classList.add("in");
         card?.querySelector("[data-link]").focus();
-        announce(`Invite for ${invite.email} is ready. Copy its link and send it.`);
+        announce(t("teamPage.inviteReady", { email: invite.email }));
       },
     });
     form.elements.email.focus();
@@ -317,19 +318,19 @@ export async function render(ctx) {
   const copyLink = async (btn, invite) => {
     const link = inviteLink(invite);
     if (!link || !(await copyText(link))) {
-      toast("Not copied", { type: "error", detail: link || "Reload the page and try again." });
+      toast(t("copy.not"), { type: "error", detail: link || t("teamPage.reload") });
       return;
     }
-    setHtml(btn, html`${icon("check")}<span>Copied, send it</span>`);
-    btn.setAttribute("aria-label", `Copied, send it to ${invite.email}`);
-    announce("Copied, send it");
+    setHtml(btn, html`${icon("check")}<span>${t("teamPage.copied")}</span>`);
+    btn.setAttribute("aria-label", t("teamPage.copiedFor", { email: invite.email }));
+    announce(t("teamPage.copied"));
   };
 
   // ---------- seats ----------
 
   const addSeat = async (btn) => {
-    if (!sure(btn, "", "Charge the card now?")) return;
-    setBusy(btn, true, "Adding");
+    if (!sure(btn, "", t("billing.charge"))) return;
+    setBusy(btn, true, t("doing.adding"));
     const { body } = seatChange(account, (Number(account.seats.purchased) || 0) + 1);
     try {
       await api("/v1/billing/seats", { method: "POST", body });
@@ -346,14 +347,14 @@ export async function render(ctx) {
         paint();
         ctx.root.querySelector("[data-add-seat]")?.focus({ preventScroll: true });
       }
-      toastError(err, mayHaveCharged(err) ? "Not confirmed yet" : "No seat added");
+      toastError(err, t(mayHaveCharged(err) ? "billing.notYet" : "teamPage.noSeatAdded"));
       return;
     }
     account = await getBilling({ force: true }).catch(() => ({ ...account, seats: { ...account.seats, purchased: body.seats } }));
     await loadAfter(() => {
       team.seats.allowed = body.seats;
     });
-    if (!signal.aborted) toast("Seat added");
+    if (!signal.aborted) toast(t("teamPage.seatAdded"));
   };
 
   // `change` makes the same change to what is on the page, for when the team cannot be read again.
@@ -364,7 +365,7 @@ export async function render(ctx) {
     } catch (err) {
       if (signal.aborted) return;
       setBusy(btn, false);
-      toastError(err, "Didn’t change");
+      toastError(err, t("oops.change"));
       return;
     }
     await loadAfter(change);
@@ -398,15 +399,15 @@ export async function render(ctx) {
         act(btn, {
           call: () => api(`/v1/team/members/${enc(row.user_id)}`, { method: "PATCH", body: { keep: true } }),
           change: () => swapSeats(row.user_id),
-          done: () => announce(`${name} has a seat`),
+          done: () => announce(t("teamPage.hasSeat", { name })),
         });
       } else if (btn.matches("[data-drop]")) {
-        if (!sure(btn, isInvite ? `Cancel the invite to ${row.email}` : `Remove ${name}`)) return;
+        if (!sure(btn, isInvite ? t("teamPage.cancelInvite", { email: row.email }) : t("teamPage.remove", { name }))) return;
         act(btn, {
           call: () => api(isInvite ? `/v1/team/invites/${enc(row.id)}` : `/v1/team/members/${enc(row.user_id)}`, { method: "DELETE" }),
           change: () => takeOff(String(isInvite ? row.id : row.user_id)),
           done: () => {
-            toast(isInvite ? "Invite cancelled" : `${name} is off the team`, { type: "info" });
+            toast(isInvite ? t("teamPage.inviteCancelled") : t("teamPage.offTeam", { name }), { type: "info" });
             ctx.root.querySelector("[data-open]")?.focus({ preventScroll: true });
           },
         });

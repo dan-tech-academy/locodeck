@@ -3,11 +3,12 @@
 // needed, enters or compares the code, sees which project is asked for and what the key may do,
 // then approves or refuses. Someone who may not make keys there can only refuse. The key itself goes to the terminal that asked, never to this page.
 import { api, getToken, isRefused, enc } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { navigate } from "../router.js";
 import { getMe, listProjects, logout } from "../session.js";
 import { answerStage, askMe, askPage } from "../ui/ask.js";
 import { html, fmtRelative } from "../ui/dom.js";
-import { may, rightSays } from "../rights.js";
+import { may, youMay } from "../rights.js";
 import { icon } from "../ui/icons.js";
 import { bones, chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
 import { authForm, modeSwitch } from "./auth.js";
@@ -25,12 +26,12 @@ export function normalizeCode(raw) {
   return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
 
-// The terminal that asked, as the person sees it on their own screen.
+// The terminal that asked, as the person sees it on their own screen: in English, like the CLI.
 const terminal = ({ slug = "my-app", code = "????-????", last = "Waiting for the decision..." } = {}) =>
   html`<div class="codebox"><b>$ locodeck login --project ${slug}</b><span>Check that the page shows the code</span><em data-code>${code}</em><i data-last>${last}</i></div>`;
 
 export async function render(ctx) {
-  ctx.setTitle("Let a terminal in");
+  ctx.setTitle(t("device.title"));
   const framed = framedPage();
   if (framed) {
     ctx.root.innerHTML = String(framed);
@@ -48,12 +49,12 @@ export async function render(ctx) {
     paint({ title, body: html`<p>${message}</p>`, actions, foot, stage: terminal({ slug, code: code || undefined, last }) });
     answerStage(ctx.root, yes ? "yes" : "no");
   };
-  const projects = html`<a class="btn btn--text btn--xl" href="#/projects">Projects</a>`;
-  const anotherCode = html`<a class="btn btn--lang btn--xl" href="#/device">Another code</a>`;
+  const projects = html`<a class="btn btn--text btn--xl" href="#/projects">${t("word.projects")}</a>`;
+  const anotherCode = html`<a class="btn btn--lang btn--xl" href="#/device">${t("device.anotherCode")}</a>`;
 
   const showSignIn = (mode = "login") => {
     paint(
-      { title: mode === "signup" ? "First, an account." : "First, log in.", body: html`<div data-auth></div>`, foot: html`<div class="row">${modeSwitch(mode)}</div>` },
+      { title: t(mode === "signup" ? "authorize.firstAccount" : "authorize.firstLogIn"), body: html`<div data-auth></div>`, foot: html`<div class="row">${modeSwitch(mode)}</div>` },
       null,
     );
     authForm(ctx.root.querySelector("[data-auth]"), { mode, signal: ctx.signal, onSuccess: () => start() });
@@ -62,12 +63,12 @@ export async function render(ctx) {
   const showEntry = ({ value = "", error = "" } = {}) => {
     paint(
       {
-        title: "What’s the code?",
+        title: t("device.askCode"),
         body: html`<form class="auth" id="code-form" novalidate>
-          <label class="field"><span class="field__label">8 letters from your terminal</span><input class="mono" name="code" value="${value}" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" /></label>
+          <label class="field"><span class="field__label">${t("device.codeLabel")}</span><input class="mono" name="code" value="${value}" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" /></label>
           ${errorBox()}
         </form>`,
-        actions: html`<button type="submit" form="code-form" class="btn btn--lang btn--xl">Next</button>`,
+        actions: html`<button type="submit" form="code-form" class="btn btn--lang btn--xl">${t("device.next")}</button>`,
       },
       'input[name="code"]',
     );
@@ -97,7 +98,7 @@ export async function render(ctx) {
         e.preventDefault();
         const next = normalizeCode(input.value);
         if (next) return navigate(`#/device?code=${next}`);
-        say("A code is 8 letters, like BCDF-GHJK.");
+        say(t("device.badCode"));
         input.focus();
       },
       { signal: ctx.signal },
@@ -106,27 +107,25 @@ export async function render(ctx) {
     if (error) say(error);
   };
 
-  const showGone = () => answer("This code is used up.", "It ran out, was used or has a typo. Run the login again for a new one.", { last: "Expired", actions: anotherCode });
-  const showApproved = (project, title = "It’s in.") =>
-    answer(title, html`Go back to your terminal, it goes on by itself. ${project ? html`The key is in the settings of ${project.name}, where you can revoke it.` : ""}`, {
+  const showGone = () => answer(t("device.gone.title"), t("device.gone.text"), { last: "Expired", actions: anotherCode });
+  const showApproved = (project, title = t("authorize.in")) =>
+    answer(title, html`${t("device.goBack")} ${project ? t("device.keyIsIn", { project: project.name }) : ""}`, {
       yes: true,
       slug: project?.slug,
-      actions: project ? html`<a class="btn btn--lang btn--xl" href="#/p/${enc(project.slug)}">Open ${project.name}</a>` : projects,
+      actions: project ? html`<a class="btn btn--lang btn--xl" href="#/p/${enc(project.slug)}">${t("do.openNamed", { name: project.name })}</a>` : projects,
     });
-  const showDenied = () => answer("Kept out.", "Nothing was shared.", { actions: projects });
+  const showDenied = () => answer(t("authorize.out"), t("authorize.nothingShared"), { actions: projects });
 
   const showNoAccess = async (req, me) => {
     // the API tells no one whether a project exists, so it says the same to someone who is paused there
     const mine = await listProjects({ force: true }).catch(() => []);
     if (ctx.signal.aborted) return;
     const paused = mine.some((p) => p.slug === req.requested_project && p.suspended);
-    const message = paused
-      ? html`<strong>${req.requested_project}</strong> opens again when its owner has a seat for you.`
-      : html`<strong>${req.requested_project}</strong> can be opened by its owner, or by someone who works in it.`;
-    answer(paused ? "You are paused there." : "Not one of your projects.", message, {
+    const message = rich(paused ? "device.pausedText" : "device.notMineText", { project: req.requested_project, b: (words) => html`<strong>${words}</strong>` });
+    answer(t(paused ? "device.pausedThere" : "device.notMine"), message, {
       last: "Waiting for the decision...",
       slug: req.requested_project,
-      actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="switch">Use another account</button>${projects}`,
+      actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="switch">${t("me.other")}</button>${projects}`,
       foot: askMe(me, { switchable: false }),
     });
   };
@@ -141,7 +140,7 @@ export async function render(ctx) {
       const yes = action === "approve";
       const btn = yes ? approve : deny;
       showErrorBox(errorEl, null);
-      setBusy(btn, true, yes ? "Letting it in" : "Closing");
+      setBusy(btn, true, t(yes ? "device.lettingIn" : "doing.closing"));
       const others = [approve, deny].filter((x) => x && x !== btn);
       for (const x of others) x.disabled = true;
       try {
@@ -159,7 +158,7 @@ export async function render(ctx) {
         setBusy(btn, false);
         for (const x of others) x.disabled = false;
         // a plan with no room for another key in this project shows its Upgrade action here
-        showErrorBox(errorEl, err || "Something went wrong. Try again.");
+        showErrorBox(errorEl, err || t("oops.again"));
       }
     };
     approve?.addEventListener("click", () => decide("approve"), { signal: ctx.signal });
@@ -168,10 +167,11 @@ export async function render(ctx) {
 
   // The key would do more than this person may, and a token of their own does what they may.
   const showNotTheirs = (req, me, access) => {
+    const says = { project: req.project.name, b: (words) => html`<strong>${words}</strong>` };
     paint({
-      title: "Not yours to let in.",
-      body: html`<p>${rightSays(access).replace(/^Can/, "You can")}${access.permission === "view" ? "" : " in"} <strong>${req.project.name}</strong>. A key takes someone who can edit it. A token of your own lets your terminal do what you can.</p>${errorBox()}`,
-      actions: html`<a class="btn btn--lang btn--xl" href="#/developers/tokens">Make a token</a><button type="button" class="btn btn--text btn--xl" data-action="deny">Turn it away</button>`,
+      title: t("device.notYours.title"),
+      body: html`<p>${access.permission === "view" ? rich("device.notYours.view", says) : rich("device.notYours.some", { may: youMay(access), ...says })}</p>${errorBox()}`,
+      actions: html`<a class="btn btn--lang btn--xl" href="#/developers/tokens">${t("device.makeToken")}</a><button type="button" class="btn btn--text btn--xl" data-action="deny">${t("device.turnAway")}</button>`,
       foot: askMe(me),
       stage: terminal({ slug: req.project.slug, code: req.user_code }),
     });
@@ -181,13 +181,13 @@ export async function render(ctx) {
   const showRequest = (req, me) => {
     const project = req.project;
     paint({
-      title: "Same code?",
-      body: html`<div class="code8" role="img" aria-label="Code ${[...req.user_code].join(" ")}">${[...req.user_code.replace("-", "")].map((ch, i) => html`<span class="shape ${LETTERS[i % LETTERS.length]}"><span>${ch}</span></span>`)}</div>
+      title: t("device.sameCode"),
+      body: html`<div class="code8" role="img" aria-label="${t("device.codeIs", { code: [...req.user_code].join(" ") })}">${[...req.user_code.replace("-", "")].map((ch, i) => html`<span class="shape ${LETTERS[i % LETTERS.length]}"><span>${ch}</span></span>`)}</div>
         <div class="chips">${chip(project.name)}${scopeChips(req.scopes)}</div>
-        <div class="chips">${chip(`Calls itself ${req.client_name}`, "warn", { icon: "alert-triangle" })}${chip(`Ends ${fmtRelative(req.expires_at)}`, "", { icon: "clock" })}</div>
-        <p id="only-you">Only if you started this yourself. Never for a code someone sent you.</p>
+        <div class="chips">${chip(t("device.callsItself", { name: req.client_name }), "warn", { icon: "alert-triangle" })}${chip(t("device.ends", { time: fmtRelative(req.expires_at) }), "", { icon: "clock" })}</div>
+        <p id="only-you">${t("device.onlyYou")}</p>
         ${errorBox()}`,
-      actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="approve" aria-describedby="only-you">Same, let it in</button><button type="button" class="btn btn--text btn--xl" data-action="deny">Different</button>`,
+      actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="approve" aria-describedby="only-you">${t("device.same")}</button><button type="button" class="btn btn--text btn--xl" data-action="deny">${t("device.different")}</button>`,
       foot: askMe(me),
       stage: terminal({ slug: project.slug, code: req.user_code }),
     });
@@ -195,11 +195,11 @@ export async function render(ctx) {
   };
 
   async function loadRequest() {
-    paint({ title: html`<span class="sr-only">Loading</span>`, body: bones(3) }, null);
+    paint({ title: html`<span class="sr-only">${t("doing.loading")}</span>`, body: bones(3) }, null);
     try {
       const [req, me] = await Promise.all([api(`/v1/auth/device/${enc(code)}`, { signal: ctx.signal }), getMe().catch(() => null)]);
       if (ctx.signal.aborted) return;
-      if (req.status === "approved") showApproved(req.project, "Already in.");
+      if (req.status === "approved") showApproved(req.project, t("device.alreadyIn"));
       else if (req.status !== "pending") showDenied();
       else if (!req.project) showNoAccess(req, me);
       else {
@@ -213,9 +213,9 @@ export async function render(ctx) {
       if (err?.status === 401) return showSignIn("login");
       if (err?.status === 400) return showEntry({ value: raw, error: err.message });
       if (err?.status === 404) return showGone();
-      answer(err?.status === 429 ? "Too many codes." : "Didn’t load", err?.message || "Unknown error", {
+      answer(t(err?.status === 429 ? "device.tooMany" : "oops.load"), err?.message || t("oops.unknown"), {
         last: "Waiting for the decision...",
-        actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="again">${icon("refresh-cw")}<span>Try again</span></button>`,
+        actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="again">${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button>`,
       });
     }
   }
@@ -223,7 +223,7 @@ export async function render(ctx) {
   function start() {
     if (!getToken()) return showSignIn("login");
     if (!raw) return showEntry();
-    if (!code) return showEntry({ value: raw, error: "A code is 8 letters, like BCDF-GHJK." });
+    if (!code) return showEntry({ value: raw, error: t("device.badCode") });
     return loadRequest();
   }
 

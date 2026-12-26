@@ -28,6 +28,10 @@ export function twinId(project, projects) {
   return projects.some((p) => p.slug !== project.slug && name(p) === name(project)) ? project.slug : "";
 }
 
+// What the server calls people who are gone (worker/core.ts, worker/mentions.ts): no name, but words of ours.
+const GONE = { "Deleted account": "word.deletedAccount", "Former member": "word.formerMember", someone: "word.someone" };
+export const nameSaid = (name) => (GONE[name] ? t(GONE[name]) : String(name ?? "").trim());
+
 // A person as a list shows them: their name, or their email when they have no name.
 export function personLabel(person) {
   return String(person?.name ?? "").trim() || String(person?.email ?? "").trim() || t("word.someone");
@@ -67,14 +71,14 @@ export function inviteTitle(invite) {
 // "Created by Ana" for a project API key or webhook a member of the owner's team created; empty for
 // one the owner created, or one from before creators were recorded.
 export function creatorLabel(item) {
-  const name = String(item?.created_by?.name ?? "").trim();
+  const name = nameSaid(item?.created_by?.name);
   return name ? t("team.createdBy", { name }) : "";
 }
 
 // Why a paused key or webhook does nothing: the member who created it has no access to the project
 // now. `what` is "key" or "webhook".
 export function pausedReason(item, what) {
-  const who = String(item?.created_by?.name ?? "").trim();
+  const who = nameSaid(item?.created_by?.name);
   if (who) return t(what === "key" ? "team.paused.key" : "team.paused.webhook", { who });
   return t(what === "key" ? "team.paused.keyNobody" : "team.paused.webhookNobody");
 }

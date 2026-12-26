@@ -58,6 +58,8 @@ async function toError(res, token) {
     code: j?.error?.code || "http",
     details: j?.error?.details,
   });
+  // as the server wrote it, for whoever looks for something in it
+  e.said = said;
   if (res.status === 401 && token && token === getToken() && unauthorizedHandler) unauthorizedHandler(e);
   return e;
 }

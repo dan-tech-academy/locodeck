@@ -139,7 +139,7 @@
   "privacy.comments.title": "Bình luận sẽ có người thấy.",
   "privacy.comments.told": "Ai được nhắc đến hoặc được trả lời sẽ nhận thông báo.",
   "privacy.comments.toldByEmail": "Ai được nhắc đến hoặc được trả lời sẽ nhận thông báo, cả qua email. Email nào như vậy cũng có liên kết để tắt loại email này, không cần đăng nhập.",
-  "privacy.cookies.text": "Trình duyệt của bạn giữ phiên đăng nhập, giao diện bạn chọn, project và các ngôn ngữ bạn mở gần nhất, và trong lúc bạn đăng nhập hay thanh toán thì giữ thêm những gì bước đó cần.",
+  "privacy.cookies.text": "Trình duyệt của bạn giữ phiên đăng nhập, ngôn ngữ, giao diện bạn chọn, project và các ngôn ngữ bạn mở gần nhất, và trong lúc bạn đăng nhập hay thanh toán thì giữ thêm những gì bước đó cần.",
   "privacy.cookies.title": "Không cookie.",
   "privacy.data": "Những gì locodeck lưu",
   "privacy.data.card": "Thẻ thanh toán",

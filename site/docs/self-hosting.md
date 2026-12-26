@@ -97,6 +97,8 @@ Version 0.12.0 brings the [React package](/docs/react). There is no migration an
 
 Version 0.13.0 can [give a frontier model the last word](#give-a-frontier-model-the-last-word) on translations. There is no migration, and nothing changes until you turn that on, but for one default: `ACCOUNT_MT_DAILY_CHAR_LIMIT` goes from 600,000 to 3,000,000.
 
+Version 0.14.0 speaks Vietnamese beside English, in the dashboard and in emails. `0023_account_language.sql` only adds a column, the language of an account, so apply it before you deploy. There is no new setting.
+
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.

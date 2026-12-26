@@ -2,10 +2,12 @@
 // what stands there, whether that is what the project has, and what stood there before. Below are the sites
 // whose texts can be changed on their own pages.
 import { api, enc, projectPath } from "../api.js";
+import { said } from "../errors.js";
+import { listOf, rich, t } from "../i18n.js";
 import { may } from "../rights.js";
 import { baseLanguage } from "../session.js";
 import { origin } from "../snippets.js";
-import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -20,23 +22,20 @@ import { byWhom, messageBack } from "./undo.js";
 // languages and versions that show before the rest does
 const SHOWN_LANGUAGES = 12;
 const SHOWN_VERSIONS = 10;
-const PUBLIC = "Everybody who has the address can read these texts.";
 // where @locodeck/react opens a text, unless its code names another instance
 const HOSTED = "https://locodeck.app";
-// what the first address is called
-const FIRST_NAME = "Website";
 
 // ---------- in words ----------
 
 /** What an address shows of the project: `level` is the water in its tile, `act` the press that brings it up to date. */
 export function stateOf(delivery) {
   // One that is held stays as it is, so what went wrong before it was does not matter any more
-  if (delivery.held) return { id: "held", says: `Held at version ${delivery.live_version}`, icon: "history", palette: "violet", level: 48, act: "Follow the project" };
-  if (delivery.error) return { id: "failed", says: "Didn’t publish", icon: "alert-triangle", palette: "coral", level: 18, act: "Publish" };
-  if (!delivery.pending) return { id: "live", says: "Live", icon: "check", palette: "mint", level: 100 };
-  if (delivery.waits_until) return { id: "waiting", says: `Publishes ${Date.parse(delivery.waits_until) - Date.now() < 60_000 ? "in a moment" : fmtRelative(delivery.waits_until)}`, more: "Much was published today, so changes go out every 15 minutes", icon: "clock", palette: "amber", level: 48, act: "Publish now" };
-  if (delivery.automatic) return { id: "going", says: "Publishing", palette: "sky", level: 72 };
-  return { id: "waiting", says: "Changes wait", icon: "clock", palette: "amber", level: 48, act: "Publish" };
+  if (delivery.held) return { id: "held", says: t("delivery.state.held", { version: String(delivery.live_version) }), icon: "history", palette: "violet", level: 48, act: t("delivery.follow") };
+  if (delivery.error) return { id: "failed", says: t("delivery.state.failed"), icon: "alert-triangle", palette: "coral", level: 18, act: t("do.publish") };
+  if (!delivery.pending) return { id: "live", says: t("delivery.state.live"), icon: "check", palette: "mint", level: 100 };
+  if (delivery.waits_until) return { id: "waiting", says: Date.parse(delivery.waits_until) - Date.now() < 60_000 ? t("delivery.state.soon") : t("delivery.state.later", { when: fmtRelative(delivery.waits_until) }), more: t("delivery.state.why"), icon: "clock", palette: "amber", level: 48, act: t("delivery.publishNow") };
+  if (delivery.automatic) return { id: "going", says: t("delivery.state.going"), palette: "sky", level: 72 };
+  return { id: "waiting", says: t("delivery.state.waiting"), icon: "clock", palette: "amber", level: 48, act: t("do.publish") };
 }
 
 /** Code that loads the texts of an address, for what its format is read by: { id, name, lang, code }, the likeliest first. */
@@ -91,13 +90,13 @@ i18next.use(HttpBackend).init({
 /** The address of a site as somebody types it. Without a scheme it gets the one that goes with it. */
 export function siteOf(typed) {
   const text = typed.trim();
-  if (!text) throw fieldError("origin", "Type the address of your site.");
+  if (!text) throw fieldError("origin", t("delivery.site.needed"));
   const local = /^(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(text);
   const full = /^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `${local ? "http" : "https"}://${text}`;
   const url = URL.canParse(full) ? new URL(full) : null;
-  if (!url?.hostname) throw fieldError("origin", "This is no address of a site.");
+  if (!url?.hostname) throw fieldError("origin", t("delivery.site.wrong"));
   if (url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) return url.origin;
-  throw fieldError("origin", "Start it with https://. Only localhost goes without.");
+  throw fieldError("origin", t("delivery.site.https"));
 }
 
 // ---------- the parts of an address ----------
@@ -106,7 +105,7 @@ const shell = (delivery, manages) => el(html`<section class="delivery" data-id="
   <div class="tile tile--lang delivery__at">${wave(stateOf(delivery).level, "xl")}
     <div class="delivery__top"><div class="delivery__name"><h2 class="t-head" id="delivery-${delivery.id}"></h2><p class="t-sub" data-part="when"></p></div>${
       manages
-        ? html`<div class="row row--tight"><button type="button" class="btn btn--veil" data-do="change" aria-expanded="false">${icon("pencil")}<span>Change</span></button><button type="button" class="btn btn--veil btn--icon" data-do="more" aria-haspopup="menu" aria-expanded="false" aria-label="More">${icon("more-horizontal")}</button></div>`
+        ? html`<div class="row row--tight"><button type="button" class="btn btn--veil" data-do="change" aria-expanded="false">${icon("pencil")}<span>${t("delivery.change")}</span></button><button type="button" class="btn btn--veil btn--icon" data-do="more" aria-haspopup="menu" aria-expanded="false" aria-label="${t("do.moreFor", { name: delivery.name })}">${icon("more-horizontal")}</button></div>`
         : ""
     }</div>
     <div data-part="address"></div>
@@ -114,38 +113,41 @@ const shell = (delivery, manages) => el(html`<section class="delivery" data-id="
     <div class="delivery__now"><div class="row"><div role="status" data-part="state"></div><div data-part="act"></div></div><div data-part="size"></div></div>
     <div data-part="oops"></div>
   </div>
-  <section class="tile delivery__out" aria-label="What goes out" data-part="out"></section>
-  <section class="tile delivery__past" aria-label="Versions" data-part="past"></section>
-  <section class="tile tile--ink delivery__use" aria-label="How to use it" data-part="use"></section>
+  <section class="tile delivery__out" aria-label="${t("delivery.out")}" data-part="out"></section>
+  <section class="tile delivery__past" aria-label="${t("delivery.versions")}" data-part="past"></section>
+  <section class="tile tile--ink delivery__use" aria-label="${t("delivery.use")}" data-part="use"></section>
 </section>`);
 
 const addressPart = ({ url }) => {
   const at = url.lastIndexOf("/") + 1;
-  return html`<div class="address"><span class="address__url">${url.slice(0, at)}<b>${url.slice(at)}</b></span>${copyButton(url, { label: "Copy", withLabel: true, variant: "primary", size: "lg" })}</div>`;
+  return html`<div class="address"><span class="address__url">${url.slice(0, at)}<b>${url.slice(at)}</b></span>${copyButton(url, { label: t("do.copy"), withLabel: true, variant: "primary", size: "lg" })}</div>`;
 };
 const statePart = (delivery, state) =>
-  html`<span class="chip chip--big">${state.icon ? icon(state.icon) : html`<span class="spinner" aria-hidden="true"></span>`}${state.says}</span>${state.id === "held" && delivery.pending ? html`<span class="t-sub">Newer changes wait</span>` : state.more ? html`<span class="t-sub">${state.more}</span>` : ""}`;
+  html`<span class="chip chip--big">${state.icon ? icon(state.icon) : html`<span class="spinner" aria-hidden="true"></span>`}${state.says}</span>${state.id === "held" && delivery.pending ? html`<span class="t-sub">${t("delivery.newerWait")}</span>` : state.more ? html`<span class="t-sub">${state.more}</span>` : ""}`;
 const sizePart = (delivery) =>
-  html`<dl class="tally"><div><dt>${delivery.strings === 1 ? "text" : "texts"}</dt><dd class="num">${fmtNumber(delivery.strings)}</dd></div><div><dt>in ${plural(delivery.files, "file")}</dt><dd class="num">${fmtBytes(delivery.bytes)}</dd></div></dl>`;
+  html`<dl class="tally"><div><dt>${t("delivery.texts", { n: delivery.strings })}</dt><dd class="num">${fmtNumber(delivery.strings)}</dd></div><div><dt>${t("delivery.inFiles", { n: delivery.files })}</dt><dd class="num">${fmtBytes(delivery.bytes)}</dd></div></dl>`;
 
 // The texts that the format has no place for: the server names the first of them.
 const missingPart = ({ missing_strings: count, missing }) =>
   count
-    ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${plural(count, "text")} left out</summary><ul tabindex="0" aria-label="Left out">${missing.map(
-        (x) => html`<li><b>${x.key}</b><span>${x.language}: ${x.reason}</span></li>`,
-      )}${count > missing.length ? html`<li>${fmtNumber(count - missing.length)} more</li>` : ""}</ul></details>`
+    ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${t("delivery.leftOut", { n: count })}</summary><ul tabindex="0" aria-label="${t("fileIn.leftOut")}">${missing.map(
+        (x) => html`<li><b>${x.key}</b><span>${x.language}: ${said(x.reason)}</span></li>`,
+      )}${count > missing.length ? html`<li>${t("fileIn.more", { n: count - missing.length })}</li>` : ""}</ul></details>`
     : "";
+
+// what a chip says by its icon, for a screen reader
+const heard = (words) => html`<span class="sr-only">${words}</span>`;
 
 function outPart(delivery, languages) {
   const tags = delivery.languages ?? languages.map((l) => l.tag);
   const shown = tags.length > SHOWN_LANGUAGES ? tags.slice(0, SHOWN_LANGUAGES - 1) : tags;
   const nameOf = (tag) => langName(languages.find((l) => l.tag === tag) || { tag });
-  return html`<h3 class="t-title">Goes out</h3>
-    <div class="row row--tight">${shown.map((tag) => html`<span data-tip="${nameOf(tag)}">${langShape(tag, { size: 52, label: tagLabel(tag, nameOf(tag)) })}</span>`)}${tags.length > shown.length ? chip(`${fmtNumber(tags.length - shown.length)} more`) : ""}</div>
-    <div class="chips">${delivery.languages ? "" : chip("All languages", "", { icon: "languages" })}${chip(formatOf(delivery.format).name, "", { icon: "files" })}${
-      delivery.state === "reviewed" ? chip("Approved only", "", { icon: "check-double" }) : delivery.state === "translated" ? chip("Not approved yet", "", { icon: "eye" }) : chip("Every text", "", { icon: "strings" })
-    }${delivery.automatic ? chip("By itself", "", { icon: "refresh-cw" }) : chip("By hand", "", { icon: "cursor" })}${(delivery.namespaces || []).map((name) => html`<span class="chip">${icon("folder")}<span class="sr-only">Namespace </span>${name}</span>`)}${readTags(delivery.tag).map(
-      ({ tag, not }) => html`<span class="chip">${icon(not ? "minus" : "tag")}<span class="sr-only">${not ? "Without tag " : "Tag "}</span>${tag}</span>`,
+  return html`<h3 class="t-title">${t("delivery.goesOut")}</h3>
+    <div class="row row--tight">${shown.map((tag) => html`<span data-tip="${nameOf(tag)}">${langShape(tag, { size: 52, label: tagLabel(tag, nameOf(tag)) })}</span>`)}${tags.length > shown.length ? chip(t("fileIn.more", { n: tags.length - shown.length })) : ""}</div>
+    <div class="chips">${delivery.languages ? "" : chip(t("word.allLanguages"), "", { icon: "languages" })}${chip(formatOf(delivery.format).name, "", { icon: "files" })}${
+      delivery.state === "reviewed" ? chip(t("delivery.approvedOnly"), "", { icon: "check-double" }) : delivery.state === "translated" ? chip(t("delivery.notApproved"), "", { icon: "eye" }) : chip(t("delivery.everyText"), "", { icon: "strings" })
+    }${delivery.automatic ? chip(t("delivery.byItself"), "", { icon: "refresh-cw" }) : chip(t("delivery.byHand"), "", { icon: "cursor" })}${(delivery.namespaces || []).map((name) => html`<span class="chip">${icon("folder")}${rich("delivery.namespace", { name, s: heard })}</span>`)}${readTags(delivery.tag).map(
+      ({ tag, not }) => html`<span class="chip">${icon(not ? "minus" : "tag")}${rich(not ? "delivery.withoutTag" : "delivery.withTag", { tag, s: heard })}</span>`,
     )}</div>
     ${missingPart(delivery)}`;
 }
@@ -153,36 +155,39 @@ function outPart(delivery, languages) {
 function usePart(delivery, project, chosen) {
   const all = snippetsOf(delivery, project);
   const { id, code } = all.find((s) => s.id === chosen) || all[0];
-  return html`<div class="delivery__with"><h3 class="t-title">In your app</h3>${
-    all.length > 1 ? html`<div class="group group--ink" role="group" aria-label="With">${all.map((s) => html`<button type="button" class="btn" data-do="use:${s.id}" aria-pressed="${String(s.id === id)}">${s.name}</button>`)}</div>` : ""
-  }</div>${codeBlock(code, { lang: "html", label: "Copy the code" })}`;
+  return html`<div class="delivery__with"><h3 class="t-title">${t("delivery.inYourApp")}</h3>${
+    all.length > 1 ? html`<div class="group group--ink" role="group" aria-label="${t("delivery.with")}">${all.map((s) => html`<button type="button" class="btn" data-do="use:${s.id}" aria-pressed="${String(s.id === id)}">${s.name}</button>`)}</div>` : ""
+  }</div>${codeBlock(code, { lang: "html", label: t("delivery.copyCode") })}`;
 }
+
+const nameOfVersion = (v) => t(v.live ? "delivery.versionLive" : "delivery.version", { version: String(v.version) });
 
 // The versions side by side, as high as many files changed in them, the newest at the end.
 function pastPart({ versions, all, open, failed }, manages) {
-  const head = (more = "") => html`<div class="delivery__with"><h3 class="t-title">Versions</h3>${more}</div>`;
-  if (failed) return html`${head()}${errorBox({ box: true, err: failed })}<p><button type="button" class="btn" data-do="versions">${icon("refresh-cw")}<span>Try again</span></button></p>`;
-  if (!versions) return html`${head()}<div class="bones" role="status" aria-label="Loading"><i></i></div>`;
+  const head = (more = "") => html`<div class="delivery__with"><h3 class="t-title">${t("delivery.versions")}</h3>${more}</div>`;
+  if (failed) return html`${head()}${errorBox({ box: true, err: failed })}<p><button type="button" class="btn" data-do="versions">${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button></p>`;
+  if (!versions) return html`${head()}<div class="bones" role="status" aria-label="${t("doing.loading")}"><i></i></div>`;
   const some = !all && versions.length > SHOWN_VERSIONS && versions.findIndex((v) => v.live) < SHOWN_VERSIONS;
   const shown = (some ? versions.slice(0, SHOWN_VERSIONS) : [...versions]).reverse();
   const most = Math.log1p(Math.max(...versions.map((v) => v.changed_files), 1));
   const pressed = versions.find((v) => v.version === open);
   // one of them can be reached with Tab, and the others from there with the arrows
   const stop = shown.find((v) => v === pressed) || shown.find((v) => v.live) || shown.at(-1);
-  return html`${head(some ? html`<button type="button" class="btn btn--sm" data-do="older">${icon("history")}<span>${fmtNumber(versions.length - SHOWN_VERSIONS)} older</span></button>` : "")}
-    <div class="past" role="group" aria-label="Versions, the newest last">${shown.map(
-      (v) => html`<button type="button" class="past__one${v.live ? " is-live" : ""}" style="--tall:${Math.round((Math.log1p(v.changed_files) / most) * 100)}" data-do="version:${v.version}" aria-pressed="${String(v === pressed)}" aria-label="Version ${v.version}${v.live ? ", live" : ""}" tabindex="${v === stop ? 0 : -1}"><span class="num">${v.version}</span></button>`,
+  return html`${head(some ? html`<button type="button" class="btn btn--sm" data-do="older">${icon("history")}<span>${t("delivery.older", { n: versions.length - SHOWN_VERSIONS })}</span></button>` : "")}
+    <div class="past" role="group" aria-label="${t("delivery.versionsInOrder")}">${shown.map(
+      (v) => html`<button type="button" class="past__one${v.live ? " is-live" : ""}" style="--tall:${Math.round((Math.log1p(v.changed_files) / most) * 100)}" data-do="version:${v.version}" aria-pressed="${String(v === pressed)}" aria-label="${nameOfVersion(v)}" tabindex="${v === stop ? 0 : -1}"><span class="num">${v.version}</span></button>`,
     )}</div>
     ${pressed ? versionPart(pressed, manages) : ""}`;
 }
 
 const NAMED = 3;
+const filesOf = (v) => listOf(v.changed.slice(0, NAMED), "unit");
 const versionPart = (v, manages) => html`<div class="past__say in">
-  <div class="grow"><b>Version ${v.version}${v.live ? ", live" : ""}</b>
-    <span>${timeAgo(v.created_at)}, ${v.by.type === "delivery" ? "by itself" : `by ${byWhom(v.by)}`}</span>
-    <span>${plural(v.changed_files, "file")} changed</span>
-    ${v.changed.length ? html`<span class="t-label">${v.changed.slice(0, NAMED).join(", ")}${v.changed_files > NAMED ? ` and ${fmtNumber(v.changed_files - NAMED)} more` : ""}</span>` : ""}</div>
-  ${manages && !v.live ? html`<button type="button" class="btn btn--primary" data-do="back">${icon("undo")}<span>Bring back</span></button>` : ""}
+  <div class="grow"><b>${nameOfVersion(v)}</b>
+    <span>${v.by.type === "delivery" ? rich("delivery.madeByItself", { when: timeAgo(v.created_at) }) : rich("delivery.madeBy", { when: timeAgo(v.created_at), who: byWhom(v.by) })}</span>
+    <span>${t("delivery.filesChanged", { n: v.changed_files })}</span>
+    ${v.changed.length ? html`<span class="t-label">${v.changed_files > NAMED ? t("delivery.filesAndMore", { files: filesOf(v), n: v.changed_files - NAMED }) : filesOf(v)}</span>` : ""}</div>
+  ${manages && !v.live ? html`<button type="button" class="btn btn--primary" data-do="back">${icon("undo")}<span>${t("delivery.bringBack")}</span></button>` : ""}
 </div>`;
 
 // ---------- what goes out, to choose ----------
@@ -208,15 +213,15 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
   setHtml(
     box,
     makerForm({
-      fields: html`<div class="field"><label for="${id}">Name</label><input id="${id}" name="name" value="${delivery?.name ?? name}" maxlength="100" autocomplete="off" /></div>
+      fields: html`<div class="field"><label for="${id}">${t("word.name")}</label><input id="${id}" name="name" value="${delivery?.name ?? name}" maxlength="100" autocomplete="off" /></div>
         <div class="goes__langs" data-langs></div>
         <div class="row row--tight"><button type="button" class="btn" data-format aria-haspopup="menu" aria-expanded="false"></button>
-          <label class="mini-field">Namespaces<input name="namespaces" value="${(delivery?.namespaces ?? []).join(", ")}" placeholder="all" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
-          <button type="button" class="btn" data-tags aria-haspopup="dialog" aria-expanded="false">${icon("tag")}<span>Tags</span></button><span class="goes__tags" data-tagged></span></div>
-        <div class="goes__flips">${flip("Approved only", "approved", delivery?.state === "reviewed")}${flip("Publishes by itself", "automatic", delivery?.automatic ?? true)}</div>`,
-      end: delivery ? "" : html`<p class="public">${icon("eye")}<span>${PUBLIC}</span></p>`,
-      submit: delivery ? "Save" : "Make the address",
-      cancel: "Cancel",
+          <label class="mini-field">${t("delivery.namespaces")}<input name="namespaces" value="${(delivery?.namespaces ?? []).join(", ")}" placeholder="${t("files.allNamespaces")}" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+          <button type="button" class="btn" data-tags aria-haspopup="dialog" aria-expanded="false">${icon("tag")}<span>${t("word.tags")}</span></button><span class="goes__tags" data-tagged></span></div>
+        <div class="goes__flips">${flip(t("delivery.approvedOnly"), "approved", delivery?.state === "reviewed")}${flip(t("delivery.automatic"), "automatic", delivery?.automatic ?? true)}</div>`,
+      end: delivery ? "" : html`<p class="public">${icon("eye")}<span>${t("delivery.public")}</span></p>`,
+      submit: t(delivery ? "do.save" : "delivery.make"),
+      cancel: t("do.cancel"),
     }),
   );
   box.hidden = false;
@@ -227,13 +232,13 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
   const paintLanguages = () =>
     setHtml(
       $("[data-langs]"),
-      html`<button type="button" class="chip chip--tap" data-all aria-pressed="${String(now.all)}">${icon("languages")}<span>All languages</span></button><div class="deck deck--s" role="group" aria-label="Languages">${languages.map(
+      html`<button type="button" class="chip chip--tap" data-all aria-pressed="${String(now.all)}">${icon("languages")}<span>${t("word.allLanguages")}</span></button><div class="deck deck--s" role="group" aria-label="${t("word.languages")}">${languages.map(
         (l) => html`<button type="button" class="lang ${langClass(l.tag)}" data-tag="${l.tag}" aria-pressed="${String(now.some.has(l.tag))}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
       )}</div>`,
     );
   const paintFormat = () => {
     setHtml($("[data-format]"), html`${icon("files")}<span>${formatOf(now.format).name}</span>${icon("chevron-down")}`);
-    $("[data-format]").setAttribute("aria-label", `Format: ${formatOf(now.format).name}`);
+    $("[data-format]").setAttribute("aria-label", t("formats.now", { format: formatOf(now.format).name }));
   };
   const paintTags = () => setHtml($("[data-tagged]"), html`${filterChips(now.tagged)}`);
   paintLanguages();
@@ -277,7 +282,7 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
       $(`[data-tag="${CSS.escape(tag)}"]`).focus({ preventScroll: true });
     } else if ("format" in btn.dataset) {
       openMenu(btn, {
-        label: "Format",
+        label: t("formats.label"),
         items: formatItems(now.format, (format) => {
           now.format = format;
           paintFormat();
@@ -303,10 +308,10 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
   form.addEventListener("keydown", (e) => e.key === "Escape" && !e.defaultPrevented && onCancel());
   wireMaker(form, {
     signal,
-    busy: delivery ? "Saving" : "Making",
+    busy: t(delivery ? "doing.saving" : "doing.making"),
     send: async () => {
       const body = said();
-      if (!body.name) throw fieldError("name", "Give it a name.");
+      if (!body.name) throw fieldError("name", t("delivery.needsName"));
       if (!delivery) return send(body);
       const other = Object.fromEntries(Object.entries(body).filter(([field, value]) => unsure.has(field) || JSON.stringify(value) !== JSON.stringify(before[field])));
       if (!Object.keys(other).length) return null;
@@ -329,30 +334,30 @@ function shutForm(box) {
 
 // ---------- no address yet ----------
 
-const SAMPLE = "Buy ticket";
 const SAMPLE_KEY = "buy_button";
 // how long a text is on its way in the picture
 const ON_ITS_WAY = 700;
 
 // A text on the left, and an app on the right that has it a moment later. It can be tried.
 const firstTile = (manages) => html`<section class="tile tile--lang l-mint begin" aria-labelledby="begin">
-  <h2 class="t-display" id="begin">Change a text. Your app has it.</h2>
+  <h2 class="t-display" id="begin">${t("delivery.begin")}</h2>
   <div class="play" data-play>
-    <label class="play__text"><span class="t-label">${SAMPLE_KEY}</span><input value="${SAMPLE}" maxlength="24" autocomplete="off" spellcheck="false" aria-label="A text to try it with" /></label>
+    <label class="play__text"><span class="t-label">${SAMPLE_KEY}</span><input value="${t("delivery.sample")}" maxlength="24" autocomplete="off" spellcheck="false" aria-label="${t("delivery.tryIt")}" /></label>
     <span class="play__way" aria-hidden="true"><i class="wiggle"></i>${icon("arrow-right")}</span>
-    <div class="play__app"><div class="play__trip" aria-hidden="true"><span class="shape shape--strong s-cookie9">${icon("seat")}</span><i></i><i></i></div><output class="play__button" aria-label="In the app">${SAMPLE}</output></div>
+    <div class="play__app"><div class="play__trip" aria-hidden="true"><span class="shape shape--strong s-cookie9">${icon("seat")}</span><i></i><i></i></div><output class="play__button" aria-label="${t("delivery.inTheApp")}">${t("delivery.sample")}</output></div>
   </div>
   <div data-form hidden></div>
   <div class="begin__do" data-begin>${
     manages
-      ? html`<p class="public">${icon("eye")}<span>${PUBLIC}</span></p>${errorBox({ box: true })}<div class="row row--tight"><button type="button" class="btn btn--lang btn--lg" data-do="make">Make the address</button><button type="button" class="btn btn--text btn--lg" data-do="choose">Choose what goes out</button></div>`
-      : html`<p class="public">${icon("info")}<span>Whoever manages this project can make its address.</span></p>`
+      ? html`<p class="public">${icon("eye")}<span>${t("delivery.public")}</span></p>${errorBox({ box: true })}<div class="row row--tight"><button type="button" class="btn btn--lang btn--lg" data-do="make">${t("delivery.make")}</button><button type="button" class="btn btn--text btn--lg" data-do="choose">${t("delivery.choose")}</button></div>`
+      : html`<p class="public">${icon("info")}<span>${t("delivery.notYours")}</span></p>`
   }</div>
 </section>`;
 
 function play(box, signal) {
   const input = box.querySelector("input");
   const app = box.querySelector("output");
+  const sample = t("delivery.sample");
   let timer = 0;
   const arrive = () => {
     clearTimeout(timer);
@@ -371,13 +376,13 @@ function play(box, signal) {
   input.addEventListener("input", arrive);
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   // it is typed once by itself, unless somebody types there
-  const [first] = SAMPLE.split(" ");
+  const [first] = sample.split(" ");
   input.value = app.textContent = first;
   let letters = first.length;
   const type = () => {
-    if (input.value !== SAMPLE.slice(0, letters)) return;
-    if (letters === SAMPLE.length || document.activeElement === input) return arrive();
-    input.value = SAMPLE.slice(0, ++letters);
+    if (input.value !== sample.slice(0, letters)) return;
+    if (letters === sample.length || document.activeElement === input) return arrive();
+    input.value = sample.slice(0, ++letters);
     timer = setTimeout(type, 110);
   };
   timer = setTimeout(type, 900);
@@ -386,16 +391,16 @@ function play(box, signal) {
 // ---------- the sites ----------
 
 const sitesTile = (manages) => html`<section class="tile list sites" aria-labelledby="sites">
-  <div class="list__top"><h2 class="t-head" id="sites">Sites</h2>${manages ? html`<button type="button" class="btn btn--lg" data-site-new aria-expanded="false" aria-describedby="sites">${icon("plus")}<span>Add</span></button>` : ""}</div>
-  <p class="t-sub">Where <code class="inline">@locodeck/react</code> runs, hold Alt and press a text to change it.</p>
+  <div class="list__top"><h2 class="t-head" id="sites">${t("delivery.sites")}</h2>${manages ? html`<button type="button" class="btn btn--lg" data-site-new aria-expanded="false" aria-describedby="sites">${icon("plus")}<span>${t("do.add")}</span></button>` : ""}</div>
+  <p class="t-sub">${rich("delivery.sitesText", { code: (words) => html`<code class="inline">${words}</code>` })}</p>
   <div data-make hidden></div>
   <div data-list></div>
 </section>`;
 
 const siteRow = (site, manages) => html`<li data-site="${site.origin}">
   <span class="shape s-cookie6 l-sky" aria-hidden="true">${icon("globe")}</span>
-  <span class="grow"><b>${site.origin}</b><span class="t-label">Since ${fmtDay(site.created_at)}</span></span>
-  ${manages ? html`<button type="button" class="btn btn--text" data-site-off aria-label="Remove ${hostOf(site.origin)}">Remove</button>` : ""}
+  <span class="grow"><b>${site.origin}</b><span class="t-label">${t("delivery.site.since", { day: fmtDay(site.created_at) })}</span></span>
+  ${manages ? html`<button type="button" class="btn btn--text" data-site-off aria-label="${t("delivery.site.remove", { site: hostOf(site.origin) })}">${t("do.remove")}</button>` : ""}
 </li>`;
 
 function wireSites(tile, { path, manages, signal, sites }) {
@@ -404,7 +409,7 @@ function wireSites(tile, { path, manages, signal, sites }) {
   const opener = tile.querySelector("[data-site-new]");
   const paint = () => {
     sites.sort((a, b) => (a.origin < b.origin ? -1 : 1));
-    setHtml(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">No site yet.</p>`);
+    setHtml(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">${t("delivery.site.none")}</p>`);
   };
   const put = (site) => {
     // the same list as the page has, which goes by it whether the sites are shown
@@ -418,7 +423,7 @@ function wireSites(tile, { path, manages, signal, sites }) {
   const shut = () => {
     shutForm(make);
     opener.setAttribute("aria-expanded", "false");
-    setHtml(opener, html`${icon("plus")}<span>Add</span>`);
+    setHtml(opener, html`${icon("plus")}<span>${t("do.add")}</span>`);
     opener.focus({ preventScroll: true });
   };
   opener.addEventListener("click", () => {
@@ -427,22 +432,22 @@ function wireSites(tile, { path, manages, signal, sites }) {
     setHtml(
       make,
       makerForm({
-        fields: html`<div class="field field--block"><label for="${id}">Address of the site</label><input id="${id}" name="origin" inputmode="url" placeholder="https://example.com" maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" /></div>`,
-        submit: "Add",
+        fields: html`<div class="field field--block"><label for="${id}">${t("delivery.site.address")}</label><input id="${id}" name="origin" inputmode="url" placeholder="https://example.com" maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" /></div>`,
+        submit: t("do.add"),
       }),
     );
     make.hidden = false;
     opener.setAttribute("aria-expanded", "true");
-    setHtml(opener, html`${icon("x")}<span>Close</span>`);
+    setHtml(opener, html`${icon("x")}<span>${t("do.close")}</span>`);
     const form = make.querySelector("form");
     wireMaker(form, {
       signal,
-      busy: "Adding",
+      busy: t("doing.adding"),
       send: async (fd) => add(siteOf(String(fd.get("origin") || ""))),
       onDone: (site) => {
         put(site);
         shut();
-        announce(`${hostOf(site.origin)} added`);
+        announce(t("delivery.site.added", { site: hostOf(site.origin) }));
       },
     });
     form.elements.origin.focus();
@@ -461,13 +466,13 @@ function wireSites(tile, { path, manages, signal, sites }) {
       // somebody else was faster
       if (err?.status !== 404) {
         setBusy(btn, false);
-        toastError(err, `Still there: ${hostOf(origin)}`);
+        toastError(err, t("delivery.stillThere", { name: hostOf(origin) }));
         return;
       }
     }
     const at = sites.findIndex((it) => it.origin === origin);
     sites.splice(0, sites.length, ...sites.filter((it) => it.origin !== origin));
-    messageBack(`${hostOf(origin)} is off the list`, { failed: `Didn’t come back: ${hostOf(origin)}`, back: async () => put(await add(origin)) });
+    messageBack(t("delivery.site.off", { site: hostOf(origin) }), { failed: t("delivery.site.notBack", { site: hostOf(origin) }), back: async () => put(await add(origin)) });
     if (signal.aborted) return;
     paint();
     (list.querySelectorAll("[data-site-off]")[Math.min(at, sites.length - 1)] || opener).focus({ preventScroll: true });
@@ -477,8 +482,8 @@ function wireSites(tile, { path, manages, signal, sites }) {
 // ---------- the page ----------
 
 const bar = (slug, end = "") => html`<header class="bar">
-  <a class="btn btn--block btn--lg btn--icon" href="#/p/${enc(slug)}/io" aria-label="Back to Files" data-tip="Back to Files">${icon("arrow-left")}</a>
-  <h1 class="t-display">Delivery</h1><span class="grow"></span>${end}
+  <a class="btn btn--block btn--lg btn--icon" href="#/p/${enc(slug)}/io" aria-label="${t("delivery.back")}" data-tip="${t("delivery.back")}">${icon("arrow-left")}</a>
+  <h1 class="t-display">${t("delivery.title")}</h1><span class="grow"></span>${end}
 </header>`;
 
 // While changes are on their way the page asks again, soon at first and then ever more rarely.
@@ -489,20 +494,20 @@ const LAST_LOOK = 60_000;
 export async function render(ctx) {
   const { slug } = ctx.params;
   const { signal } = ctx;
-  ctx.setTitle("Delivery");
+  ctx.setTitle(t("delivery.title"));
   setHtml(ctx.root, html`${bar(slug)}<div class="tile bone delivery__bone"></div>`);
   const loaded = await openProject(ctx, "/deliveries", "/sites");
   if (!loaded) return;
   const [project, { data: found }, { data: sites }] = loaded;
-  ctx.setTitle("Delivery", project.name);
+  ctx.setTitle(t("delivery.title"), project.name);
   const manages = may(project.access, "manage");
   const path = projectPath(slug, "/deliveries");
   const tags = projectTags(slug, signal);
 
   setHtml(
     ctx.root,
-    html`${bar(slug, manages ? html`<button type="button" class="btn btn--primary btn--lg" data-new aria-expanded="false" hidden>${icon("plus")}<span>New</span></button>` : "")}
-      <div class="deliveries"><section class="tile" aria-label="New address" data-another hidden></section><div data-first></div><div class="deliveries" data-all></div>${sitesTile(manages)}</div>`,
+    html`${bar(slug, manages ? html`<button type="button" class="btn btn--primary btn--lg" data-new aria-expanded="false" hidden>${icon("plus")}<span>${t("do.new")}</span></button>` : "")}
+      <div class="deliveries"><section class="tile" aria-label="${t("delivery.newAddress")}" data-another hidden></section><div data-first></div><div class="deliveries" data-all></div>${sitesTile(manages)}</div>`,
   );
   const $ = (sel) => ctx.root.querySelector(sel);
   const opener = $("[data-new]");
@@ -531,13 +536,13 @@ export async function render(ctx) {
     root.dataset.state = state.id;
     root.querySelector(".wave").style.setProperty("--level", state.level);
     root.querySelector("h2").textContent = delivery.name;
-    root.querySelector('[data-do="more"]')?.setAttribute("aria-label", `More for ${delivery.name}`);
-    draw(view, "when", html`Published ${timeAgo(delivery.published_at)}`);
+    root.querySelector('[data-do="more"]')?.setAttribute("aria-label", t("do.moreFor", { name: delivery.name }));
+    draw(view, "when", rich("delivery.published", { when: timeAgo(delivery.published_at) }));
     draw(view, "address", addressPart(delivery));
     draw(view, "state", statePart(delivery, state));
     draw(view, "act", manages && state.act ? html`<button type="button" class="btn btn--lang btn--lg" data-do="publish">${state.act}</button>` : "");
     draw(view, "size", sizePart(delivery));
-    draw(view, "oops", state.id === "failed" ? errorBox({ box: true, err: delivery.error }) : "");
+    draw(view, "oops", state.id === "failed" ? errorBox({ box: true, err: said(delivery.error) }) : "");
     draw(view, "out", outPart(delivery, project.languages));
     draw(view, "use", usePart(delivery, project, view.use));
     paintPast(view);
@@ -654,31 +659,31 @@ export async function render(ctx) {
 
   const drop = (view, btn) =>
     act(btn, {
-      failed: `Still there: ${view.delivery.name}`,
+      failed: t("delivery.stillThere", { name: view.delivery.name }),
       work: () => api(`${path}/${enc(view.delivery.id)}`, { method: "DELETE" }),
       after: () => {
-        toast(`${view.delivery.name} is deleted`);
+        toast(t("delivery.deleted", { name: view.delivery.name }));
         show(deliveries.filter((d) => d !== view.delivery));
       },
     });
   const openMore = (view, btn) =>
     openMenu(btn, {
       align: "end",
-      label: `More for ${view.delivery.name}`,
+      label: t("do.moreFor", { name: view.delivery.name }),
       items: [
         {
-          label: "Replace the address",
-          description: "The old one stops. Every app needs the new one.",
+          label: t("delivery.replace"),
+          description: t("delivery.replaceText"),
           icon: "link",
-          ask: "Stop the old one?",
+          ask: t("delivery.replaceAsk"),
           onSelect: () =>
             act(btn, {
-              failed: "The address is the same",
+              failed: t("delivery.notReplaced"),
               work: () => api(`${path}/${enc(view.delivery.id)}`, { method: "PATCH", body: { new_address: true } }),
-              after: () => toast("This is the new address", { detail: "Put it into your apps." }),
+              after: () => toast(t("delivery.replaced"), { detail: t("delivery.replacedText") }),
             }),
         },
-        { label: "Delete", description: "Apps get no texts from it any more.", icon: "trash", danger: true, ask: "Delete it?", onSelect: () => drop(view, btn) },
+        { label: t("do.delete"), description: t("delivery.deleteText"), icon: "trash", danger: true, ask: t("delivery.deleteAsk"), onSelect: () => drop(view, btn) },
       ],
     });
 
@@ -710,7 +715,7 @@ export async function render(ctx) {
         shut();
         if (!changed) return;
         put(changed);
-        announce("Saved");
+        announce(t("word.saved"));
         watchClosely();
       },
     });
@@ -724,7 +729,7 @@ export async function render(ctx) {
       tags,
       signal,
       // two of one name could not be told apart
-      name: deliveries.some((d) => d.name === FIRST_NAME) ? "" : FIRST_NAME,
+      name: deliveries.some((d) => d.name === t("delivery.firstName")) ? "" : t("delivery.firstName"),
       send: (body) => api(path, { method: "POST", body }),
       onCancel: shut,
       onDone: (made) => {
@@ -738,7 +743,7 @@ export async function render(ctx) {
     const { root } = views.get(made.id);
     root.scrollIntoView({ block: "nearest" });
     root.querySelector("[data-copy]").focus({ preventScroll: true });
-    announce("The address is live");
+    announce(t("delivery.live"));
   };
 
   opener?.addEventListener("click", () => {
@@ -765,7 +770,7 @@ export async function render(ctx) {
     } else if (btn?.dataset.do === "make") {
       const oops = begin.querySelector(".oops");
       showErrorBox(oops, null);
-      setBusy(btn, true, "Making");
+      setBusy(btn, true, t("doing.making"));
       try {
         const made = await api(path, { method: "POST", body: {} });
         if (!signal.aborted) arrived(made);
@@ -785,8 +790,8 @@ export async function render(ctx) {
     const { delivery } = view;
     if (what === "change") openChange(view, btn);
     else if (what === "more") openMore(view, btn);
-    else if (what === "publish") act(btn, { failed: "Didn’t publish", busy: "Publishing", work: () => post(delivery, "/publish") });
-    else if (what === "back") act(btn, { failed: "Didn’t come back", work: () => post(delivery, `/versions/${view.open}/live`), after: () => announce(`Version ${view.open} is live`) });
+    else if (what === "publish") act(btn, { failed: t("delivery.state.failed"), busy: t("delivery.state.going"), work: () => post(delivery, "/publish") });
+    else if (what === "back") act(btn, { failed: t("delivery.notBroughtBack"), work: () => post(delivery, `/versions/${view.open}/live`), after: () => announce(t("delivery.nowLive", { version: String(view.open) })) });
     else if (what === "use") {
       view.use = which;
       draw(view, "use", usePart(delivery, project, which));

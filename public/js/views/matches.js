@@ -1,7 +1,8 @@
 // What the translation memory has for a string that is open: texts of the owner's projects and files whose
 // source is like this one, best first, each with how alike it is and where it comes from.
 import { api, enc, projectPath } from "../api.js";
-import { fmtNumber, html, timeAgo } from "../ui/dom.js";
+import { t } from "../i18n.js";
+import { html, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 import { patiently } from "./shared.js";
@@ -60,14 +61,14 @@ export function matchList(matches, { slug, row, tag, base }) {
     if (it.typed) {
       return html`<button type="button" class="match" data-match="${i}" aria-pressed="false">
         <span class="match__score" aria-hidden="true">${icon("pencil")}</span>
-        <span class="match__say"><b class="match__text" lang="${tag}" dir="auto">${it.text}</b><span class="match__from">Yours, not saved</span></span>
+        <span class="match__say"><b class="match__text" lang="${tag}" dir="auto">${it.text}</b><span class="match__from">${t("matches.yours")}</span></span>
         <span class="match__take" aria-hidden="true">${icon("check")}</span>
       </button>`;
     }
     // rounding must not call two texts the same
     const score = it.score >= 1 ? 100 : Math.min(99, Math.round(it.score * 100));
     return html`<button type="button" class="match" data-match="${i}" aria-pressed="false">
-      <span class="match__score" role="img" aria-label="${fmtNumber(score)}% alike">${wave(score, "s")}<b class="num" aria-hidden="true">${score}%</b></span>
+      <span class="match__score" role="img" aria-label="${t("matches.alike", { n: score })}">${wave(score, "s")}<b class="num" aria-hidden="true">${score}%</b></span>
       <span class="match__say">
         <b class="match__text" lang="${tag}" dir="auto">${it.text}</b>
         ${score === 100 ? "" : html`<span class="match__source" lang="${base}" dir="auto">${differences(it.source, row.base_text).map((part, n) => (n % 2 ? html`<mark>${part}</mark>` : part))}</span>`}

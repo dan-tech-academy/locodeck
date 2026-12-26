@@ -479,7 +479,7 @@ test("the agent setup prompt's commands link an empty project and push the repos
   });
   assert.equal(created.status, 201);
   const project = (await api("/v1/projects/agent-repo", { token: state.token })).body;
-  const { agentSetupPrompt } = await import("../public/js/snippets.js");
+  const { agentSetupPrompt } = await import("../public/js/agent-prompt.js");
   const prompt = agentSetupPrompt({ origin: BASE, project });
   assert.ok(prompt.includes(`${BASE}/install.sh`) && prompt.includes(`${BASE}/install.ps1`));
   assert.ok(!prompt.includes("ldk_") && !prompt.includes("--api-key"), "the prompt holds no key");
@@ -612,7 +612,7 @@ test("the agent setup prompt keeps the agent on its instance when another one ha
   });
   assert.equal(created.status, 201);
   const project = (await api("/v1/projects/twin-repo", { token: state.token })).body;
-  const { agentSetupPrompt } = await import("../public/js/snippets.js");
+  const { agentSetupPrompt } = await import("../public/js/agent-prompt.js");
   const prompt = agentSetupPrompt({ origin: BASE, project });
 
   // This machine is signed in to another instance and keeps a key for that instance's own

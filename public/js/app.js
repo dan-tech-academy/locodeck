@@ -3,6 +3,7 @@
 // requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
+import { loadSentences } from "./errors.js";
 import { isUntold, keepLanguage, language, loadTexts, readerLanguage, startLanguage, t, takeLanguage, wantedLanguage } from "./i18n.js";
 import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
 import { isLanguage } from "./languages.js";
@@ -120,7 +121,8 @@ async function speak(path, route) {
     shell?.unmount();
     shell = null;
   }
-  await loadTexts(route?.site ? "site" : "app");
+  // what the server says is met behind the log-in and in front of it, not on a page to read
+  await Promise.all(route?.site ? [loadTexts("site")] : [loadTexts("app"), loadSentences()]);
 }
 
 // Kept in this browser and with the account, and the page is drawn again in it.

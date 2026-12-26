@@ -664,7 +664,7 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .tools .search { flex: 1 1 0; }
   .tools:not(:has(> .group)) > .btn { width: var(--h); padding: 0; }
   .tools:not(:has(> .group)) > .btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .tools .group { flex-wrap: nowrap; gap: 4px; }
+  .tools .group { flex-wrap: nowrap; gap: 4px; min-width: 0; }
   /* a number stands below its name, so four of them fit whatever they are */
   .tools .group .btn { flex: 1 1 auto; flex-direction: column; gap: 0; min-width: 44px; padding: 0 5px; font-size: 0.9375rem; line-height: 1.25; }
   .newrow { grid-template-columns: minmax(0, 1fr); }

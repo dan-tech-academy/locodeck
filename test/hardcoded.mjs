@@ -27,6 +27,7 @@ export function readCode(source) {
   const lineOf = (node) => node.loc.start.line;
   const markup = (node) => {
     const whole = node.quasi.quasis.map((part) => part.value.cooked).join(HOLE);
+    if (/^\s*(?:hidden|checked|disabled|readonly|data-[\w-]+)\s*$/.test(whole)) return;
     const say = (text, index) => {
       if (words(text).length) found.push({ line: lineOf(node) + whole.slice(0, index).split("\n").length - 1, text: text.replaceAll(HOLE, "…").replace(/\s+/g, " ").trim() });
     };

@@ -2,8 +2,9 @@
 // translation into every language of the project appears below it. Nobody needs a file, an agent or
 // a key to see what the app does with their own words.
 import { api, projectPath, enc } from "../api.js";
+import { t } from "../i18n.js";
 import { invalidateProject } from "../session.js";
-import { html, plural, setHtml } from "../ui/dom.js";
+import { html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
 import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
@@ -62,7 +63,7 @@ const cellMarkup = (slug, l, { mode, text = "", line = null }) => {
     case "in":
       return html`<a class="${look} is-in" href="${stringsHref(slug, { langs: l.tag, q: line.key, open: line.namespace })}">${shape}<span lang="${l.tag}" dir="auto">${withHoles(text)}</span></a>`;
     case "again":
-      return html`<button type="button" class="${look}" data-again="${l.tag}">${shape}<span>Try again</span></button>`;
+      return html`<button type="button" class="${look}" data-again="${l.tag}">${shape}<span>${t("do.tryAgain")}</span></button>`;
     default:
       return html`<div class="${look}">${shape}<span>${langName(l)}</span></div>`;
   }
@@ -70,16 +71,16 @@ const cellMarkup = (slug, l, { mode, text = "", line = null }) => {
 
 // `targets` are the languages of the project, and `offers` the ones to pick from while it has none.
 export function firstLine(base, targets, offers) {
-  return html`<section class="first" aria-label="Translate a line">
+  return html`<section class="first" aria-label="${t("firstLine.label")}">
     <form class="first__say in" novalidate>
-      <div class="first__text"><textarea name="text" rows="1" lang="${base.tag}" dir="auto" aria-label="A line from your app in ${langName(base)}" placeholder="Type a line from your app" maxlength="2000"></textarea></div>
-      <button type="submit" class="btn btn--primary btn--icon" aria-label="Translate" data-tip="Translate">${icon("arrow-right")}</button>
+      <div class="first__text"><textarea name="text" rows="1" lang="${base.tag}" dir="auto" aria-label="${t("firstLine.text", { language: langName(base) })}" placeholder="${t("firstLine.type")}" maxlength="2000"></textarea></div>
+      <button type="submit" class="btn btn--primary btn--icon" aria-label="${t("do.translate")}" data-tip="${t("do.translate")}">${icon("arrow-right")}</button>
     </form>
     ${errorBox({ box: true })}
     <div class="first__out${targets.length > FEW ? " first__out--many" : ""}${targets.length ? "" : " first__out--pick"}" data-out>${
       targets.length
         ? targets.map((l) => html`<div data-cell="${l.tag}" aria-live="polite" tabindex="-1"></div>`)
-        : html`${offers.slice(0, OFFERED).map((o) => html`<button type="button" class="first__in ${langClass(o.tag)}" data-action="pick" data-tag="${o.tag}">${langShape(o.tag, { own: false })}<span>${o.name}</span></button>`)}<button type="button" class="first__in first__in--more" data-action="add"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span><span>More</span></button>`
+        : html`${offers.slice(0, OFFERED).map((o) => html`<button type="button" class="first__in ${langClass(o.tag)}" data-action="pick" data-tag="${o.tag}">${langShape(o.tag, { own: false })}<span>${o.name}</span></button>`)}<button type="button" class="first__in first__in--more" data-action="add"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span><span>${t("firstLine.more")}</span></button>`
     }</div>
     <div class="first__next" data-next></div>
   </section>`;
@@ -104,7 +105,7 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, type
   };
   const showNext = () => {
     const next = root.querySelector(".first [data-next]");
-    if (next) setHtml(next, html`<a class="btn btn--primary btn--lg" href="${stringsHref(slug)}"><span>${`See ${plural(typed.lines.size, "string")}`}</span>${icon("arrow-right")}</a>`);
+    if (next) setHtml(next, html`<a class="btn btn--primary btn--lg" href="${stringsHref(slug)}"><span>${t("firstLine.see", { n: typed.lines.size })}</span>${icon("arrow-right")}</a>`);
   };
 
   // The field is as tall as its text, and a long line gets smaller letters.
@@ -180,7 +181,7 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, type
     const text = field.value.trim();
     if (typed.storing) return;
     if (!text) return field.focus();
-    if (!targets.length) return say("Pick a language first.");
+    if (!targets.length) return say(t("firstLine.needsLanguage"));
     say(null);
     setBusy(submit, true);
     typed.on = true;

@@ -22,6 +22,7 @@ Open source translation management for apps. Bring the string files you have, le
 - Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, tags, plural forms, numbers, spelling and more, which can stop a build
 - Many strings at once: [tags, bulk actions with undo, and a trash](https://locodeck.app/docs/bulk-actions) that keeps what was deleted for 30 days
 - Questions: [comments on a string](https://locodeck.app/docs/comments) that name whoever knows the answer, who hears of it at the bell and by email
+- Languages: the dashboard and its emails speak English and Vietnamese
 - People: [teams](https://locodeck.app/docs/teams) where you say what each person can do and in which languages, scoped API keys, and sign-in with a password, a code by email, Google or GitHub
 
 Every feature is on every plan, the free one too. [locodeck next to Tolgee, Lokalise, Crowdin, Weblate, SimpleLocalize and Localize](https://locodeck.app/compare) shows what 5 people pay, and what the others keep for a bigger plan.
@@ -82,6 +83,7 @@ npm test        # the real Worker with a local database and bucket, and stand-in
 |---|---|
 | `worker/` | The API, the MCP server, sign-in, billing and the public pages, in TypeScript with Hono |
 | `public/` | The dashboard and the in-context SDK, as plain HTML, CSS and JavaScript without a build step |
+| `public/locales/` | Every text of the dashboard and its emails, in English and Vietnamese. [How to change one, or add a language](docs/translations.md) |
 | `site/` | The docs, comparisons and guides, one Markdown file a page. [How to write one](site/README.md) |
 | `cli/` | The CLI, one file without dependencies |
 | `cdn/` | The address of deliveries as a Worker of its own, which an instance can do without |

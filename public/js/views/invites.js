@@ -5,6 +5,7 @@
 // list), an invite can only be declined, and the page says to open the owner's link to join. When
 // the linked invite is not addressed to this account the page says so.
 import { api, enc } from "../api.js";
+import { t } from "../i18n.js";
 import { navigate } from "../router.js";
 import { getMe, invalidateProjects, logout } from "../session.js";
 import { answerStage, askMe, askPage, langLine } from "../ui/ask.js";
@@ -12,7 +13,7 @@ import { html } from "../ui/dom.js";
 import { personShape } from "../ui/look.js";
 import { bones, chip, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { toast } from "../ui/toast.js";
-import { rightSays } from "../rights.js";
+import { rightSays, youMay } from "../rights.js";
 import { personLabel, projectNames, inviteTitle, inviteToken, invitePage } from "../team.js";
 
 // What can be done with an invite. It can be accepted only on the page its link opened (`wanted`,
@@ -21,16 +22,17 @@ export function inviteChoices(invite, { wanted = "", token = "", size = "xl" } =
   const owner = personLabel(invite.owner);
   const canJoin = invite.id === wanted && Boolean(token);
   return {
-    note: canJoin ? "" : html`<p data-needs-link>To join, open the link ${owner} sent you.</p>`,
-    actions: html`${canJoin ? html`<button type="button" class="btn btn--lang btn--${size}" data-action="accept" data-id="${invite.id}">Join</button>` : ""}<button type="button" class="btn btn--text btn--${size}" data-action="decline" data-id="${invite.id}" aria-label="Decline the invite from ${owner}"><span>No thanks</span></button>`,
+    note: canJoin ? "" : html`<p data-needs-link>${t("invite.openLink", { owner })}</p>`,
+    actions: html`${canJoin ? html`<button type="button" class="btn btn--lang btn--${size}" data-action="accept" data-id="${invite.id}">${t("invite.join")}</button>` : ""}<button type="button" class="btn btn--text btn--${size}" data-action="decline" data-id="${invite.id}" aria-label="${t("invite.decline", { owner })}"><span>${t("invite.noThanks")}</span></button>`,
   };
 }
 
 // "Ana shares Trail Guide", or how many projects when there are more.
 export function shareTitle(invite) {
   const projects = Array.isArray(invite?.projects) ? invite.projects : [];
-  if (!projects.length) return `${personLabel(invite?.owner)} wants you on the team`;
-  return `${personLabel(invite?.owner)} shares ${projects.length === 1 ? projectNames(projects) : `${projects.length} projects`}`;
+  const owner = personLabel(invite?.owner);
+  if (!projects.length) return t("invite.wantsYou", { owner });
+  return projects.length === 1 ? t("invite.sharesOne", { owner, project: projectNames(projects) }) : t("invite.sharesMany", { owner, n: projects.length });
 }
 
 // What the invited person will be able to do in each project.
@@ -52,7 +54,7 @@ const HELLO = [
 export async function render(ctx) {
   const wanted = ctx.params.id || "";
   const token = inviteToken(ctx.query);
-  ctx.setTitle("Invite");
+  ctx.setTitle(t("invite.title"));
   let me = null;
 
   const paint = (parts) => {
@@ -68,9 +70,9 @@ export async function render(ctx) {
     );
     ctx.root.querySelector("#ask-title").focus({ preventScroll: true });
   };
-  const projects = (label = "Projects") => html`<a class="btn btn--lang btn--xl" href="#/projects">${label}</a>`;
+  const projects = (label = t("word.projects")) => html`<a class="btn btn--lang btn--xl" href="#/projects">${label}</a>`;
 
-  ctx.root.innerHTML = String(askPage({ palette: "amber", title: html`<span class="sr-only">Loading</span>`, body: bones(3), stageClass: "is-deck" }));
+  ctx.root.innerHTML = String(askPage({ palette: "amber", title: html`<span class="sr-only">${t("doing.loading")}</span>`, body: bones(3), stageClass: "is-deck" }));
   const load = async () => {
     const res = await api("/v1/invites", { signal: ctx.signal });
     return Array.isArray(res?.data) ? res.data : [];
@@ -86,25 +88,25 @@ export async function render(ctx) {
       const { projects: shared = [] } = linked;
       return paint({
         title: shareTitle(linked),
-        body: html`${linked.owner?.email ? html`<div class="chips">${chip(linked.owner.email)}</div>` : ""}${shared.length > 1 ? invitedTo(shared) : shared.length ? html`<p class="t-title">${rightSays(shared[0]).replace(/^Can/, "You can")}.</p>` : ""}${note}${errorBox()}`,
+        body: html`${linked.owner?.email ? html`<div class="chips">${chip(linked.owner.email)}</div>` : ""}${shared.length > 1 ? invitedTo(shared) : shared.length ? html`<p class="t-title">${shared[0].permission === "view" ? t("invite.youView") : t("invite.youMay", { may: youMay(shared[0]) })}</p>` : ""}${note}${errorBox()}`,
         actions,
       });
     }
     if (wanted) {
       paint({
-        title: "Not for this account.",
-        body: html`<p>It went to another email, or it is over.</p>`,
-        actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="switch">Use another account</button><a class="btn btn--text btn--xl" href="#/projects">Projects</a>`,
+        title: t("invite.notYours.title"),
+        body: html`<p>${t("invite.notYours.text")}</p>`,
+        actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="switch">${t("me.other")}</button><a class="btn btn--text btn--xl" href="#/projects">${t("word.projects")}</a>`,
         foot: me ? askMe(me, { switchable: false }) : "",
       });
       return answerStage(ctx.root, "no");
     }
-    if (!invites.length) return paint({ title: "No invites.", actions: projects() });
-    paint({ title: `${invites.length} invites`, body: html`<div class="list"><ul>${invites.map((i) => inviteRow(i))}</ul></div>${errorBox()}`, actions: projects() });
+    if (!invites.length) return paint({ title: t("invite.none"), actions: projects() });
+    paint({ title: t("invite.many", { n: invites.length }), body: html`<div class="list"><ul>${invites.map((i) => inviteRow(i))}</ul></div>${errorBox()}`, actions: projects() });
   };
 
   const accept = async (btn, invite) => {
-    setBusy(btn, true, "Joining");
+    setBusy(btn, true, t("doing.joining"));
     showErrorBox(ctx.root.querySelector(".oops"), null);
     try {
       const done = await api(`/v1/invites/${enc(invite.id)}/accept`, { method: "POST", body: { token } });
@@ -112,9 +114,9 @@ export async function render(ctx) {
       const joined = Array.isArray(done?.projects) ? done.projects : [];
       invalidateProjects();
       paint({
-        title: "You’re in.",
-        body: html`<p>${joined.length ? `${projectNames(joined)} ${joined.length === 1 ? "is" : "are"} in your projects.` : `You are on ${personLabel(invite.owner)}’s team. The projects of this invite are gone.`}</p>`,
-        actions: joined.length === 1 ? html`<a class="btn btn--lang btn--xl" href="#/p/${enc(joined[0].slug)}">Open ${joined[0].name || joined[0].slug}</a>` : projects(),
+        title: t("invite.in.title"),
+        body: html`<p>${joined.length ? t("invite.in.projects", { projects: projectNames(joined), n: joined.length }) : t("invite.in.noProjects", { owner: personLabel(invite.owner) })}</p>`,
+        actions: joined.length === 1 ? html`<a class="btn btn--lang btn--xl" href="#/p/${enc(joined[0].slug)}">${t("do.openNamed", { name: joined[0].name || joined[0].slug })}</a>` : projects(),
       });
       answerStage(ctx.root, "yes");
     } catch (err) {
@@ -129,8 +131,8 @@ export async function render(ctx) {
   };
 
   const decline = async (btn, invite) => {
-    if (!sure(btn, `Decline the invite from ${personLabel(invite.owner)}`)) return;
-    setBusy(btn, true, "Closing");
+    if (!sure(btn, t("invite.decline", { owner: personLabel(invite.owner) }))) return;
+    setBusy(btn, true, t("doing.closing"));
     try {
       await api(`/v1/invites/${enc(invite.id)}/decline`, { method: "POST" });
     } catch (err) {
@@ -143,10 +145,10 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     invites = invites.filter((i) => i !== invite);
     if (invites.length && !wanted) {
-      toast("Invite declined", { type: "info" });
+      toast(t("invite.declined"), { type: "info" });
       return show();
     }
-    paint({ title: "No problem.", body: html`<p>${personLabel(invite.owner)} can invite you again.</p>`, actions: projects() });
+    paint({ title: t("invite.fine.title"), body: html`<p>${t("invite.fine.text", { owner: personLabel(invite.owner) })}</p>`, actions: projects() });
     answerStage(ctx.root, "no");
   };
 

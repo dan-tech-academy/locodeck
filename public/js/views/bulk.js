@@ -2,10 +2,11 @@
 // buttons, what each of them has to know first, and doing it, 500 strings a request as one action that
 // can be stopped and taken back (worker/routes/bulk.ts).
 import { api, projectPath } from "../api.js";
+import { t } from "../i18n.js";
 import { creditsLeft } from "../plans.js";
 import { isMemberProject } from "../team.js";
 import { may, writable } from "../rights.js";
-import { debounce, downloadText, el, fmtNumber, html, plural, setHtml } from "../ui/dom.js";
+import { debounce, downloadText, el, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -27,23 +28,24 @@ const MOST_FILLED = 100;
 const MOST_EXPORTED = 2000;
 const MOST_LISTED = 200;
 
-// `needs` is the right it takes, and `texts` says that it writes texts, in languages one may write
+// `needs` is the right it takes, `texts` says that it writes texts, in languages one may write, and `name` is
+// the text of its button
 const ACTS = [
-  { id: "approve", name: "Approve", icon: "check-double", needs: "review", texts: true },
-  { id: "fill", name: "Fill", icon: "sparkle", needs: "translate", texts: true },
-  { id: "fix", name: "Fix", icon: "wrench", needs: "translate", texts: true },
-  { id: "tag", name: "Tag", icon: "tag", needs: "edit" },
-  { id: "move", name: "Move", icon: "folder-input", needs: "edit" },
-  { id: "copy", name: "Copy from", icon: "copy", needs: "translate", texts: true },
-  { id: "clear", name: "Clear", icon: "eraser", needs: "translate", texts: true },
-  { id: "delete", name: "Delete", icon: "trash", needs: "edit" },
-  { id: "export", name: "Export", icon: "download", needs: "view" },
+  { id: "approve", name: "do.approve", icon: "check-double", needs: "review", texts: true },
+  { id: "fill", name: "do.fill", icon: "sparkle", needs: "translate", texts: true },
+  { id: "fix", name: "do.fix", icon: "wrench", needs: "translate", texts: true },
+  { id: "tag", name: "bulk.tag", icon: "tag", needs: "edit" },
+  { id: "move", name: "do.move", icon: "folder-input", needs: "edit" },
+  { id: "copy", name: "bulk.copyFrom", icon: "copy", needs: "translate", texts: true },
+  { id: "clear", name: "do.clear", icon: "eraser", needs: "translate", texts: true },
+  { id: "delete", name: "do.delete", icon: "trash", needs: "edit" },
+  { id: "export", name: "do.export", icon: "download", needs: "view" },
 ];
 // buttons that a phone has room for; the others are in a menu there
 const ON_PHONE = 4;
 
-const DOING = { approve: "Approving", unapprove: "Sending back", fix: "Fixing", copy: "Copying", clear: "Clearing", tag: "Tagging", untag: "Untagging", move: "Moving", delete: "Deleting" };
-const FAILED = { approve: "Didn’t approve", unapprove: "Didn’t send back", fix: "Didn’t fix", copy: "Didn’t copy", clear: "Didn’t clear", tag: "Didn’t tag", untag: "Didn’t take off", move: "Didn’t move", delete: "Didn’t delete" };
+// what the buttons that do it say as long as nobody knows how many it is about
+const VERBS = { approve: "do.approve", unapprove: "bulk.sendBack", fill: "do.fill", fix: "do.fix", tag: "bulk.tag", untag: "bulk.takeOff", move: "do.move", copy: "do.copy", clear: "do.clear", delete: "do.delete", export: "do.export" };
 
 const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 const nameOf = ({ namespace, key }) => ({ namespace, key });
@@ -53,12 +55,12 @@ const sentence = (parts) => parts.filter(Boolean).join(". ");
 function leftOut(skipped, namespace) {
   const say = (reason, one, many) => {
     const found = skipped.filter((s) => s.reason === reason);
-    return !found.length ? "" : found.length === 1 ? `${found[0].key} ${one}` : `${fmtNumber(found.length)} ${many}`;
+    return !found.length ? "" : found.length === 1 ? t(one, { key: found[0].key, namespace }) : t(many, { n: found.length, namespace });
   };
   return sentence([
-    say("name_taken", `stays, as ${namespace} has a string of that name`, `stay, as ${namespace} has strings of those names`),
-    say("too_many_tags", "would have more than 20 tags", "would have more than 20 tags"),
-    say("not_found", "is gone already", "are gone already"),
+    say("name_taken", "bulk.nameTaken", "bulk.nameTakenMany"),
+    say("too_many_tags", "bulk.tooManyTags", "bulk.tooManyTagsMany"),
+    say("not_found", "bulk.gone", "bulk.goneMany"),
   ]);
 }
 
@@ -91,18 +93,18 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
 
   const acts = ACTS.filter(has);
   const late = acts.length > ON_PHONE ? acts.slice(ON_PHONE - 1) : [];
-  const act = (a, cls = "") => html`<button type="button" class="act${cls}" data-act="${a.id}" aria-expanded="false">${icon(a.icon)}<span>${a.name}</span></button>`;
+  const act = (a, cls = "") => html`<button type="button" class="act${cls}" data-act="${a.id}" aria-expanded="false">${icon(a.icon)}<span>${t(a.name)}</span></button>`;
   const bar = chosenBar({
-    label: "Chosen strings",
+    label: t("strings.chosenOnes"),
     signal,
-    acts: html`${acts.map((a) => act(a, late.includes(a) ? " act--late" : ""))}${late.length ? html`<button type="button" class="act act--more" data-more-acts aria-haspopup="menu" aria-expanded="false">${icon("more-horizontal")}<span>More</span></button>` : ""}`,
+    acts: html`${acts.map((a) => act(a, late.includes(a) ? " act--late" : ""))}${late.length ? html`<button type="button" class="act act--more" data-more-acts aria-haspopup="menu" aria-expanded="false">${icon("more-horizontal")}<span>${t("bulk.more")}</span></button>` : ""}`,
     onOver: () => {
       choice.clear();
       onChoice();
     },
     onEverything: () => {
       choice.takeEverything(found);
-      announce(`All ${fmtNumber(found)} chosen`);
+      announce(t("strings.chosenAll", { n: found }));
       onChoice();
     },
   });
@@ -209,15 +211,20 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   // ---------- doing it ----------
 
   // One action at a time: whoever asks for another one meanwhile hears what it waits for.
+  let still = "";
   const busy = () => {
-    if (bar.running) toast(`Still ${bar.running.toLowerCase()}`, { type: "info" });
+    if (bar.running) toast(still, { type: "info" });
     return Boolean(bar.running);
+  };
+  const run = (how, job) => {
+    still = how.still;
+    return bar.run(how, job);
   };
   // A panel that is open asks about something else, and counts again once the texts are back.
   const show = ({ total }, job) =>
     bar.running
       ? job({ step() {} })
-      : bar.run({ say: "Taking back", total, stop: false, back: true, keep: true }, job).finally(() => {
+      : run({ say: t("undo.running"), still: t("undo.stillRunning"), total, stop: false, back: true, keep: true }, job).finally(() => {
           measured = "";
           paint();
         });
@@ -234,7 +241,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     // what is chosen now, whatever is pressed while it runs
     const [queue, everything, turn] = filter ? [[{ filter }], true, null] : [parts(body), choice.everything, choice.turn];
     const sum = { changed: 0, skipped: [], operation: null, stopped: false, error: null, turn, whole: false };
-    await bar.run({ say: DOING[action], total, keep: Boolean(filter) }, async ({ going, step, wait }) => {
+    await run({ say: t(`bulk.doing.${action}`), still: t(`bulk.still.${action}`), total, keep: Boolean(filter) }, async ({ going, step, wait }) => {
       let cursor = null;
       let matched = 0;
       try {
@@ -259,7 +266,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     });
     measured = "";
     paint();
-    await over(action, sum, { detail: sentence([detail, leftOut(sum.skipped, body.namespace)]), failed: FAILED[action] });
+    await over(action, sum, { detail: sentence([detail, leftOut(sum.skipped, body.namespace)]), failed: t(`bulk.failed.${action}`) });
   };
 
   // Fills what is empty, language by language, as many strings at a time as let one see it happen.
@@ -268,7 +275,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     const sum = { changed: 0, operation: null, stopped: false, error: null };
     let failed = 0;
     let remembered = 0;
-    await bar.run({ say: "Filling", total: 0 }, async ({ going, step, wait }) => {
+    await run({ say: t("bulk.doing.fill"), still: t("bulk.still.fill"), total: 0 }, async ({ going, step, wait }) => {
       const send = async (language, namespace, names) => {
         const skip = [];
         let down = false;
@@ -327,7 +334,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           const before = sum.changed;
           await send(language, namespace, names);
           done += names.length;
-          step(done, credits === null ? "" : `${fmtNumber(credits)} credits`, total);
+          step(done, credits === null ? "" : t("checks.creditsLeft", { n: credits }), total);
           if (sum.changed > before) onStep();
         }
         sum.stopped = !going();
@@ -346,7 +353,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     // what is chosen now, whatever is pressed while it runs
     const { size, everything } = choice;
     try {
-      const done = await bar.run({ say: "Exporting", total: size }, async ({ going, step, wait }) => {
+      const done = await run({ say: t("bulk.doing.export"), still: t("bulk.still.export"), total: size }, async ({ going, step, wait }) => {
         const { namespace, tag, comments, ...others } = everything ? list.filter() : {};
         // the export knows a namespace, tags and open threads; what else the filter holds to has to be named
         const whole = everything && !Object.keys(others).length;
@@ -365,12 +372,12 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
         return true;
       });
       paint();
-      if (names.length) toast("Saved", { detail: names.length === 1 ? names[0] : `${names[0]} and ${plural(names.length - 1, "more file", "more files")}` });
-      if (!done && !names.length) toast("Nothing saved", { type: "info" });
+      if (names.length) toast(t("bulk.saved"), { detail: names.length === 1 ? names[0] : t("bulk.savedFiles", { name: names[0], n: names.length - 1 }) });
+      if (!done && !names.length) toast(t("bulk.savedNothing"), { type: "info" });
     } catch (err) {
       if (signal.aborted) return;
       paint();
-      toastError(err, "Didn’t export");
+      toastError(err, t("bulk.failed.export"));
     }
   };
 
@@ -404,11 +411,12 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   signal.addEventListener("abort", () => (recountSoon.cancel(), counting?.abort()), { once: true });
 
   // The button that does it says how many it is about: without a number there is nothing to press.
-  const loud = (verb, ic, tone = "primary") => html`<button type="submit" class="btn btn--${tone} btn--lg" data-verb="${verb}" disabled>${icon(ic)}<span data-word>${verb}</span></button>`;
-  const quiet = (verb, ic, name) => html`<button type="button" data-how="${name}" class="btn btn--veil btn--lg" data-verb="${verb}" disabled hidden>${icon(ic)}<span data-word>${verb}</span></button>`;
-  const tell = (btn, n, unit = "") => {
+  const loud = (verb, ic, tone = "primary") => html`<button type="submit" class="btn btn--${tone} btn--lg" data-verb="${verb}" disabled>${icon(ic)}<span data-word>${t(VERBS[verb])}</span></button>`;
+  const quiet = (verb, ic) => html`<button type="button" data-how="${verb}" class="btn btn--veil btn--lg" data-verb="${verb}" disabled hidden>${icon(ic)}<span data-word>${t(VERBS[verb])}</span></button>`;
+  const tell = (btn, n) => {
+    const { verb } = btn.dataset;
     btn.disabled = !n;
-    btn.querySelector("[data-word]").textContent = n ? `${btn.dataset.verb} ${unit ? plural(n, unit) : fmtNumber(n)}` : n === 0 ? `Nothing to ${btn.dataset.verb.toLowerCase()}` : btn.dataset.verb;
+    btn.querySelector("[data-word]").textContent = n ? t(`bulk.now.${verb}`, { n }) : n === 0 ? t(`bulk.none.${verb}`) : t(VERBS[verb]);
   };
   const shell = (label, inside, buttons) =>
     el(html`<form class="asks" novalidate aria-label="${label}"><div class="asks__in">${inside}</div><div class="asks__do"><span class="chip chip--warn" data-warn hidden></span>${buttons}</div>${errorBox({ box: true })}</form>`);
@@ -433,12 +441,12 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   };
   const to = (needs, fixes = false) => {
     const languages = targets(needs, fixes);
-    return html`<div data-to>${deck(languages, firstOf(languages), "Languages")}</div>`;
+    return html`<div data-to>${deck(languages, firstOf(languages), t("word.languages"))}</div>`;
   };
 
   const PANELS = {
     approve() {
-      const form = shell("Approve", to("review"), html`${quiet("Send back", "undo", "unapprove")}${loud("Approve", "check-double")}`);
+      const form = shell(t("do.approve"), to("review"), html`${quiet("unapprove", "undo")}${loud("approve", "check-double")}`);
       const languages = langDeck(form, recount);
       const [back, yes] = form.querySelectorAll("[data-verb]");
       return {
@@ -455,7 +463,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       };
     },
     fill() {
-      const form = shell("Fill", to("translate"), loud("Fill", "sparkle"));
+      const form = shell(t("do.fill"), to("translate"), loud("fill", "sparkle"));
       const languages = langDeck(form, recount);
       const yes = form.querySelector('[type="submit"]');
       return {
@@ -470,7 +478,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     },
     fix() {
       const only = list.check();
-      const form = shell("Fix", html`${to("translate", true)}${only ? html`<span class="chip chip--big">${checkName(only)}</span>` : ""}`, loud("Fix", "wrench"));
+      const form = shell(t("do.fix"), html`${to("translate", true)}${only ? html`<span class="chip chip--big">${checkName(only)}</span>` : ""}`, loud("fix", "wrench"));
       const languages = langDeck(form, recount);
       const yes = form.querySelector('[type="submit"]');
       // where the list is held to one check, only what that one found is put right
@@ -479,13 +487,13 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
         form,
         async count(away) {
           const sum = languages().length ? await measure(body(), away) : null;
-          if (!away.aborted) tell(yes, sum?.changed, "text");
+          if (!away.aborted) tell(yes, sum?.changed);
         },
         go: () => change(body()),
       };
     },
     tag() {
-      const form = shell("Tag", html`<div data-field></div>`, html`${quiet("Take off", "minus", "untag")}${loud("Tag", "tag")}`);
+      const form = shell(t("bulk.tag"), html`<div data-field></div>`, html`${quiet("untag", "minus")}${loud("tag", "tag")}`);
       const field = tagField({ known: tags.get, onChange: () => recount() });
       form.querySelector("[data-field]").replaceWith(field.el);
       const [off, yes] = form.querySelectorAll("[data-verb]");
@@ -500,7 +508,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           tell(off, less?.changed);
           off.hidden = !less?.changed;
           const full = on?.skipped.filter((s) => s.reason === "too_many_tags").length;
-          warn(form, full ? `${fmtNumber(full)} would have more than 20` : "");
+          warn(form, full ? t("bulk.tooManyThere", { n: full }) : "");
         },
         go(how) {
           const read = field.read();
@@ -513,9 +521,9 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       const from = new Set(choice.everything ? [list.filter().namespace] : choice.items.map((r) => r.namespace));
       const others = spaces.filter((name) => from.size > 1 || !from.has(name));
       const form = shell(
-        "Move",
-        html`<label class="field field--block"><span class="field__label">Namespace</span><input name="namespace" placeholder="checkout" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>${others.length ? html`<div class="chips">${others.map((name) => html`<button type="button" class="chip chip--tap" data-space="${name}" aria-pressed="false"><span class="truncate">${name}</span></button>`)}</div>` : ""}`,
-        loud("Move", "folder-input"),
+        t("do.move"),
+        html`<label class="field field--block"><span class="field__label">${t("word.namespace")}</span><input name="namespace" placeholder="checkout" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>${others.length ? html`<div class="chips">${others.map((name) => html`<button type="button" class="chip chip--tap" data-space="${name}" aria-pressed="false"><span class="truncate">${name}</span></button>`)}</div>` : ""}`,
+        loud("move", "folder-input"),
       );
       const { namespace } = form.elements;
       const yes = form.querySelector('[type="submit"]');
@@ -539,7 +547,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           if (away.aborted) return;
           tell(yes, sum?.changed);
           const taken = sum?.skipped.filter((s) => s.reason === "name_taken").length;
-          warn(form, taken ? `${plural(taken, "name is", "names are")} taken there` : "");
+          warn(form, taken ? t("bulk.takenThere", { n: taken }) : "");
         },
         go: () => change({ action: "move", namespace: namespace.value.trim() }),
       };
@@ -547,10 +555,10 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     copy() {
       let from = base.tag;
       const form = shell(
-        "Copy from",
-        html`<div data-from>${deck(list.languages(), [from], "Copy from")}</div><span class="asks__to" aria-hidden="true">${icon("arrow-right")}</span>${to("translate")}
-          <label class="asks__switch"><span>Empty ones only</span>${switchButton({ checked: true, label: "Empty ones only", attrs: "data-empty" })}</label>`,
-        loud("Copy", "copy"),
+        t("bulk.copyFrom"),
+        html`<div data-from>${deck(list.languages(), [from], t("bulk.copyFrom"))}</div><span class="asks__to" aria-hidden="true">${icon("arrow-right")}</span>${to("translate")}
+          <label class="asks__switch"><span>${t("bulk.emptyOnly")}</span>${switchButton({ checked: true, label: t("bulk.emptyOnly"), attrs: "data-empty" })}</label>`,
+        loud("copy", "copy"),
       );
       const chosen = langDeck(form, recount);
       const empty = form.querySelector("[data-empty]");
@@ -583,33 +591,33 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           if (away.aborted) return;
           tell(yes, sum?.changed);
           const replaced = fresh ? sum.changed - fresh.changed : 0;
-          warn(form, replaced ? `${plural(replaced, "text is", "texts are")} replaced` : "");
+          warn(form, replaced ? t("bulk.replaced", { n: replaced }) : "");
         },
         go: () => change(body()),
       };
     },
     clear() {
-      const form = shell("Clear", to("translate"), loud("Clear", "eraser", "danger"));
+      const form = shell(t("do.clear"), to("translate"), loud("clear", "eraser", "danger"));
       const languages = langDeck(form, recount);
       const yes = form.querySelector('[type="submit"]');
       return {
         form,
         async count(away) {
           const sum = languages().length ? await measure({ action: "clear", languages: languages() }, away) : null;
-          if (!away.aborted) tell(yes, sum?.changed, "text");
+          if (!away.aborted) tell(yes, sum?.changed);
         },
         go: () => change({ action: "clear", languages: languages() }),
       };
     },
     delete() {
-      const form = shell("Delete", html`<p class="asks__days">${daysLeft(KEPT_DAYS)}<span>in the trash</span></p>`, loud("Delete", "trash", "danger"));
+      const form = shell(t("do.delete"), html`<p class="asks__days">${daysLeft(KEPT_DAYS)}<span>${t("bulk.inTrash")}</span></p>`, loud("delete", "trash", "danger"));
       const yes = form.querySelector('[type="submit"]');
       let said = 0;
       const count = async (away) => {
         const sum = await measure({ action: "delete" }, away);
         if (away.aborted) return;
         said = sum?.changed;
-        tell(yes, said, "string");
+        tell(yes, said);
       };
       const go = async () => {
         // Others may have added strings since the button was read: it says the new number before they go.
@@ -634,7 +642,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
             return;
           }
         }
-        change({ action: "delete" }, { detail: `In the trash for ${KEPT_DAYS} days` });
+        change({ action: "delete" }, { detail: t("bulk.inTrashFor", { n: KEPT_DAYS }) });
       };
       return { form, count, go };
     },
@@ -647,11 +655,11 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       const many = () => Boolean(formatOf(chosen.format).many);
       const held = () => (many() ? some : one);
       const form = shell(
-        "Export",
+        t("do.export"),
         html`${formatPicker(chosen.format)}
-          <div data-lang>${deck(languages, held(), "Language")}</div>
-          <div class="group" role="group" aria-label="Texts">${OUT_STATES.map((s) => html`<button type="button" class="btn" data-state="${s.id}" aria-pressed="${String(!s.id)}">${icon(s.icon)}<span>${s.name}</span></button>`)}</div>`,
-        loud("Export", "download"),
+          <div data-lang>${deck(languages, held(), t("word.language"))}</div>
+          <div class="group" role="group" aria-label="${t("bulk.texts")}">${OUT_STATES.map((s) => html`<button type="button" class="btn" data-state="${s.id}" aria-pressed="${String(!s.id)}">${icon(s.icon)}<span>${s.name}</span></button>`)}</div>`,
+        loud("export", "download"),
       );
       const yes = form.querySelector('[type="submit"]');
       form.addEventListener("click", (e) => {
@@ -672,7 +680,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       });
       wireFormatPicker(form.querySelector("[data-formats]"), (format) => {
         chosen.format = format;
-        setHtml(form.querySelector("[data-lang]"), deck(languages, held(), many() ? "Languages" : "Language"));
+        setHtml(form.querySelector("[data-lang]"), deck(languages, held(), t(many() ? "word.languages" : "word.language")));
       });
       const count = async (away) => {
         const total = choice.everything ? await howMany(away) : choice.size;
@@ -720,7 +728,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     const btn = e.target.closest("[data-act], [data-more-acts]");
     if (!btn || bar.running) return;
     if (btn.dataset.act) openPanel(btn.dataset.act);
-    else openMenu(btn, { align: "end", label: "More", items: late.map((a) => ({ label: a.name, icon: a.icon, onSelect: () => openPanel(a.id) })) });
+    else openMenu(btn, { align: "end", label: t("bulk.more"), items: late.map((a) => ({ label: t(a.name), icon: a.icon, onSelect: () => openPanel(a.id) })) });
   });
 
   return {

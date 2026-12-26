@@ -12,7 +12,8 @@ import { join } from "node:path";
 
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
-const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
+const { sdkSnippet, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
+const { agentSetupPrompt } = await import("../public/js/agent-prompt.js");
 const { detectLanguage, languageInName } = await import("../public/js/views/file-in.js");
 const { FORMATS } = await import("../public/js/views/formats.js");
 const { translateLine } = await import("../public/js/views/first-line.js");
