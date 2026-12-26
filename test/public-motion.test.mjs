@@ -478,7 +478,7 @@ test("a question opens and closes both ways, and what stands under it can be pre
     await second.locator("summary").focus();
     await page.keyboard.press("Enter");
     const now = () => second.evaluate((x) => [x.open, x.getAnimations().map((a) => a.id).filter(Boolean), document.querySelectorAll(".ghosts details").length]);
-    assert.deepEqual(await now(), [true, ["fold"], 0], path);
+    assert.deepEqual(await now(), [true, ["blind"], 0], path);
     await page.waitForTimeout(700);
 
     // everything runs slower here, so that the press on the next one comes while it moves
@@ -495,7 +495,7 @@ test("a question opens and closes both ways, and what stands under it can be pre
     assert.equal(await page.locator(".ghosts details").count(), 1, "the answer goes");
     await second.evaluate((x) => x.nextElementSibling.getAnimations().forEach((a) => a.finish()));
     await page.waitForFunction(() => !document.querySelector(".ghosts details"));
-    assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => a.id === "fold" || a.id === "flip").length), 0);
+    assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => a.id === "blind" || a.id === "flip").length), 0);
     assert.deepEqual(errors, []);
   }
 });

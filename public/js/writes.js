@@ -81,3 +81,34 @@ export function live({ value, show, save, saved = () => {}, failed }) {
     },
   };
 }
+
+/**
+ * A list that shows changes before the server has them. `now` is what is `stored` with all that is on its way
+ * over it, and `draw()` runs whenever that is another list. `change(of, save)` shows `of(list)` at once and runs
+ * `save()`, which can answer with what is stored then: a list, or what makes it of the one before. When that
+ * fails only this change is gone again, and the error is thrown.
+ */
+export function layered(stored, draw) {
+  const under = [];
+  const store = (next) => (stored = typeof next === "function" ? next(stored) : next);
+  return {
+    get now() {
+      return under.reduce((list, of) => of(list), stored);
+    },
+    async change(of, save) {
+      under.push(of);
+      draw();
+      try {
+        store((await save()) ?? of);
+      } finally {
+        under.splice(under.indexOf(of), 1);
+        draw();
+      }
+    },
+    /** what the server says now */
+    take(next) {
+      store(next);
+      draw();
+    },
+  };
+}

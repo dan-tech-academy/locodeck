@@ -2,9 +2,12 @@
 // what the API shows only once stays on top until the page is left, and "Revoke" asks once.
 import { api, enc } from "../api.js";
 import { listOf, rich, t } from "../i18n.js";
-import { fmtDay, html, setHtml, timeAgo } from "../ui/dom.js";
+import { isGone, patch, read } from "../store.js";
+import { send as sendBehind } from "../writes.js";
+import { fmtDay, html, renewHtml, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { toastError } from "../ui/toast.js";
+import { flip, leave, settle } from "../ui/motion.js";
+import { toast, toastError } from "../ui/toast.js";
 import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
 import { creatorLabel, nameSaid, pausedReason } from "../team.js";
 
@@ -97,44 +100,77 @@ export function wireMaker(form, { signal, busy, send, onDone }) {
   );
 }
 
+// Says what went wrong in a form that is back on the page after what it sent failed behind it. Whoever types
+// somewhere else by now stays there, and `title` says it where the form cannot be seen.
+export function sayBack(form, err, title) {
+  const at = document.activeElement;
+  const oops = form.querySelector(".oops");
+  setBusy(form.querySelector('[type="submit"]'), false);
+  if (at?.matches("input, textarea") && !form.contains(at)) showErrorBox(oops, err);
+  else {
+    showFormError(form, oops, err);
+    if (!form.contains(document.activeElement)) form.querySelector("input")?.focus({ preventScroll: true });
+  }
+  const { top, bottom } = form.getBoundingClientRect();
+  if (bottom < 0 || top > innerHeight) toastError(err, title);
+}
+
+// What could not be stored once its page is left: with a way to send it again, unless the server would only
+// say the same once more. `typed` is what somebody who may not store it any more can still take along.
+export function sayLost(err, title, { again, typed = "" }) {
+  if (err.status === 401) return;
+  if (err.told) toast(title, { type: "error", detail: typed });
+  else toast(title, { type: "error", detail: err.message, error: err, action: isGone(err) ? null : { label: t("do.tryAgain"), onClick: again } });
+}
+
 // Brings a tile to life. `path` is where its things live in the API: GET lists them, POST with what
 // `body(FormData)` returns makes one, DELETE below it takes one away. `form()` is the form, `fresh`
 // what is shown once for one just made, `row` an <li data-id>, `empty` the line for none, and `what`
 // the name for a screen reader. `only` picks what the tile lists out of what the API sends; `onPaint`
-// runs after every drawing of the list, with everything.
+// runs after every drawing of the list, with everything. The list is drawn from what is kept (store.js),
+// and what is there stays where it is when it is drawn again.
 export function owned(tile, { signal, path, form, body, busy = t("doing.making"), fresh, row, empty, what, only = () => true, onPaint = () => {} }) {
   const $ = (sel) => tile.querySelector(sel);
   const [make, once, list, opener] = [$("[data-make]"), $("[data-fresh]"), $("[data-list]"), $("[data-new]")];
   let items = [];
   let freshId = "";
+  let isHere = false;
 
   const paint = () => {
     const listed = items.filter(only);
-    setHtml(list, listed.length ? html`<ul>${listed.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
+    const lines = listed.length ? html`<ul>${listed.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`;
+    if (isHere) flip(() => list.querySelectorAll("li"), () => renewHtml(list, lines));
+    else setHtml(list, lines);
+    isHere = true;
     onPaint(items);
   };
-  const load = async () => {
+  const load = async ({ fresh = false } = {}) => {
     try {
-      const res = await api(path, { signal });
+      const { data } = await read(path, { signal, fresh });
       if (signal.aborted) return;
-      items = res.data || [];
+      items = data || [];
       paint();
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
+      isHere = false;
       setHtml(list, html`${errorBox({ box: true })}<p><button type="button" class="btn" data-again>${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button></p>`);
       showErrorBox(list.querySelector(".oops"), err);
     }
   };
 
   const shut = () => {
-    make.hidden = true;
-    make.replaceChildren();
+    settle(() => [list, once], () => {
+      leave(make.firstElementChild, "fade");
+      make.hidden = true;
+    });
     opener.setAttribute("aria-expanded", "false");
     setHtml(opener, html`${icon("plus")}<span>${t("do.new")}</span>`);
   };
   const open = () => {
-    setHtml(make, form());
-    make.hidden = false;
+    settle(() => [list, once], () => {
+      setHtml(make, form());
+      make.hidden = false;
+    });
     opener.setAttribute("aria-expanded", "true");
     setHtml(opener, html`${icon("x")}<span>${t("do.close")}</span>`);
     const f = make.querySelector("form");
@@ -148,7 +184,7 @@ export function owned(tile, { signal, path, form, body, busy = t("doing.making")
         setHtml(once, fresh(made));
         once.hidden = false;
         once.querySelector("[data-copy]").focus();
-        await load();
+        await load({ fresh: true });
       },
     });
     f.querySelector("input").focus();
@@ -164,22 +200,37 @@ export function owned(tile, { signal, path, form, body, busy = t("doing.making")
     { signal },
   );
 
-  // Takes one away, and with it the secret still on screen that stopped working.
+  // Takes one away, at once, and with it the secret still on screen that stops working. When it is still
+  // there, it shows again, and the error is for whoever asked.
   const remove = async (id) => {
-    await api(`${path}/${enc(id)}`, { method: "DELETE" });
-    if (id === freshId) {
+    const sent = sendBehind(["owned", path, id], () => api(`${path}/${enc(id)}`, { method: "DELETE" }));
+    patch(path, (res) => void (res.data = res.data.filter((i) => String(i.id) !== id)), sent);
+    const secret = id === freshId ? once.firstElementChild : null;
+    if (secret) {
       once.hidden = true;
-      once.replaceChildren();
+      secret.remove();
     }
-    items = items.filter((i) => String(i.id) !== id);
-    if (!signal.aborted) paint();
+    load();
+    try {
+      await sent;
+      if (secret) freshId = "";
+    } catch (err) {
+      if (!signal.aborted) {
+        if (secret && freshId === id) {
+          once.replaceChildren(secret);
+          once.hidden = false;
+        }
+        await load();
+      }
+      throw err;
+    }
   };
   list.addEventListener(
     "click",
-    async (e) => {
+    (e) => {
       if (e.target.closest("[data-again]")) {
         setHtml(list, bones(2));
-        load();
+        load({ fresh: true });
         return;
       }
       const btn = e.target.closest("[data-drop]");
@@ -187,15 +238,8 @@ export function owned(tile, { signal, path, form, body, busy = t("doing.making")
       const id = btn.closest("[data-id]").dataset.id;
       const item = items.find((i) => String(i.id) === id);
       if (!item || !sure(btn)) return;
-      setBusy(btn, true);
-      try {
-        await remove(id);
-        opener.focus({ preventScroll: true });
-      } catch (err) {
-        if (signal.aborted) return;
-        setBusy(btn, false);
-        toastError(err, t("owned.stillThere", { what: what(item) }));
-      }
+      opener.focus({ preventScroll: true });
+      remove(id).catch((err) => toastError(err, t("owned.stillThere", { what: what(item) })));
     },
     { signal },
   );

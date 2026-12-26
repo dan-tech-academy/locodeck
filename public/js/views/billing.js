@@ -5,9 +5,10 @@
 // Seat changes answer with the new count at once.
 import { ApiError, api } from "../api.js";
 import { t } from "../i18n.js";
-import { getBilling, keepPaying, takePaying } from "../session.js";
+import { getAuthConfig, getBilling, keepPaying, takePaying } from "../session.js";
 import { setQuery } from "../router.js";
-import { fmtDay, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
+import { read } from "../store.js";
+import { fmtDay, fmtNumber, html, nextId, setHtml, setNew } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
@@ -326,6 +327,10 @@ const packButton = (p, i, size) => {
   return html`<button type="button" class="buy l-${PACK_COLORS[i % PACK_COLORS.length]}" style="${size}" data-action="pack" data-product="${p.id}" aria-label="${t("billing.pack", { size: n, price, n: p.credits })}"><span class="shape s-cookie12"><span class="num">${n}</span></span> <b class="t-title num">${price}</b></button>`;
 };
 
+const [ACCOUNT, CATALOG] = ["/v1/billing", "/v1/billing/plans"];
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = async () => ((await getAuthConfig()).billing ? [ACCOUNT, CATALOG] : []);
+
 export async function render(ctx) {
   const { signal } = ctx;
   ctx.setTitle(t("shell.plan"));
@@ -340,7 +345,8 @@ export async function render(ctx) {
   let account;
   let catalog;
   try {
-    [account, catalog] = await Promise.all([getBilling({ force: true, signal }), api("/v1/billing/plans", { signal })]);
+    // what was paid a moment ago is not in what was kept before
+    [account, catalog] = await Promise.all([read(ACCOUNT, { fresh: returnedFromCheckout || Boolean(left), signal }), read(CATALOG, { signal })]);
   } catch (err) {
     if (!isDisabled(null, err)) throw err;
     account = { enabled: false };
@@ -381,7 +387,7 @@ export async function render(ctx) {
   const setNote = (next) => {
     note = next;
     const slot = at("[data-note]");
-    if (slot) setHtml(slot, noteLine());
+    if (slot) setNew(slot, noteLine());
   };
 
   const setChanging = (on = changing) => {
@@ -434,13 +440,28 @@ export async function render(ctx) {
     fill("credits", credits, credits.empty && pack ? html`<button type="button" class="btn btn--lang btn--lg btn--wide" data-action="pack" data-product="${pack.id}">${packPrice ? t("billing.getFor", { size: packLabel(pack.credits), price: packPrice }) : t("billing.get", { size: packLabel(pack.credits) })}</button>` : "");
   }
 
+  // What the account is, in the frame that stands on the page: the water moves to where it is now.
   function paint() {
+    if (!at("[data-now]")) drawFrame();
+    setNote(note);
     const first = standing(account);
+    const [alarm, portal] = [at("[data-alarm]"), at("[data-portal]")];
+    alarm.hidden = !first;
+    setHtml(
+      alarm,
+      first ? html`<section class="tile alarm ${first.bad ? "tile--bad" : "tile--lang l-peri"}"><span class="shape ${first.bad ? "s-sunny" : "s-cookie9"}">${icon("credit-card")}</span><h2 class="t-head">${first.title}</h2>${account.portal ? html`<button type="button" class="btn btn--lg ${first.bad ? "btn--danger" : "btn--lang"}" data-action="portal">${first.act}</button>` : ""}</section>` : "",
+    );
+    portal.hidden = !account.portal;
+    setHtml(portal, account.portal ? portalButton(account) : "");
+    paintSeats();
+  }
+
+  const drawFrame = () =>
     setHtml(
       ctx.root,
       html`${pageBar({ title: t("shell.plan") })}
-      <div class="bill__note" data-note role="status">${noteLine()}</div>
-      ${first ? html`<section class="tile alarm ${first.bad ? "tile--bad" : "tile--lang l-peri"}"><span class="shape ${first.bad ? "s-sunny" : "s-cookie9"}">${icon("credit-card")}</span><h2 class="t-head">${first.title}</h2>${account.portal ? html`<button type="button" class="btn btn--lg ${first.bad ? "btn--danger" : "btn--lang"}" data-action="portal">${first.act}</button>` : ""}</section>` : ""}
+      <div class="bill__note" data-note role="status"></div>
+      <div data-alarm hidden></div>
       <div class="bill">
         <section class="tile tile--lang bill__now" data-now aria-label="${t("plan.yours")}">
           <div class="group group--lang" role="group" aria-label="${t("shell.plan")}">${plans.map((p) => html`<button type="button" class="btn btn--lg" aria-pressed="false" data-look="${p.id}">${p.name || planName(p.id)}</button>`)}</div>
@@ -451,13 +472,11 @@ export async function render(ctx) {
         </section>
         ${gauge("words", t("billing.words"), "mint")}
         ${gauge("credits", t("billing.credits"), "amber")}
-        <section class="tile tile--lang l-pink bill__seats" data-seats>${seatsPanel(account, plans, { inputId: seatInputId, value: seatValue })}</section>
+        <section class="tile tile--lang l-pink bill__seats" data-seats></section>
         ${packs.length ? html`<section class="tile bill__packs"><div class="list__top"><h2 class="t-title">${t("billing.moreCredits")}</h2><span class="chip">${t("billing.oneCredit")}</span></div><div class="buys fitrow" style="${packSizes.row}">${packs.map((p, i) => packButton(p, i, packSizes.each[i]))}</div></section>` : ""}
       </div>
-      ${account.portal ? html`<div class="row">${portalButton(account)}</div>` : ""}`,
+      <div class="row" data-portal hidden></div>`,
     );
-    paintLook();
-  }
 
   const showPlan = (id) => {
     look = id;
@@ -660,10 +679,16 @@ export async function render(ctx) {
     announce(t("billing.countSeats", { n: Number(input.value) }));
   }
 
-  const paintSeats = (error = null) => {
+  function paintSeats(error = null) {
+    const field = document.activeElement?.id === seatInputId ? document.activeElement : null;
+    const caret = field && [field.selectionStart, field.selectionEnd];
     setHtml(at("[data-seats]"), seatsPanel(account, plans, { inputId: seatInputId, value: seatValue, error }));
     paintLook();
-  };
+    const now = field && at(`#${seatInputId}`);
+    if (!now) return;
+    now.focus({ preventScroll: true });
+    now.setSelectionRange(...caret);
+  }
 
   // Adding seats charges the saved payment method now for the rest of the period, so the button asks
   // first; a refusal (409) stays in the tile. When the seats, the plan or how it is paid changed since
@@ -754,6 +779,18 @@ export async function render(ctx) {
   // Back from Polar's page, the browser may restore this page as it was left, busy buttons included;
   // showing it afresh also brings the account up to date.
   window.addEventListener("pageshow", (e) => e.persisted && ctx.rerender(), { signal });
+  ctx.renew = async () => {
+    // a change or a payment that is under way ends with the account as it is then
+    if (changing || note) return true;
+    const [now, sold] = await Promise.all([read(ACCOUNT, { signal }), read(CATALOG, { signal })]);
+    if (isDisabled(now) || JSON.stringify(sold) !== JSON.stringify(catalog)) return false;
+    // the plan somebody looks at stays, unless it was the account's own
+    if (look === account.plan?.id) look = now.plan?.id;
+    if (interval === startInterval(account)) interval = startInterval(now);
+    account = now;
+    paint();
+    return true;
+  };
 
   paint();
   if (!returnedFromCheckout) return;

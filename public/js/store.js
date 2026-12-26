@@ -3,7 +3,8 @@
 // out to be different comes in in place. Nothing is written to the disk, and it all goes with the session.
 import { apiText, getToken, onWritten } from "./api.js";
 
-// path → { text, at, wrong, asking, error }. `wrong` since something was written that it may not know of.
+// path → { text, said, over, at, wrong, asking, error }. `text` is what shows: what the server `said`, and `over`
+// it the changes that it may not know of yet. `wrong` since something was written that it may not know of.
 const kept = new Map();
 const MOST = 80;
 // an answer that was an error is told once, to the page that needs it
@@ -13,7 +14,7 @@ let owner = "";
 let age = 0;
 
 const entry = (path) => {
-  const e = kept.get(path) ?? { text: undefined, at: 0, wrong: false, asking: null, error: null };
+  const e = kept.get(path) ?? { text: undefined, said: undefined, over: [], at: 0, wrong: false, asking: null, error: null };
   // the ones that were used last stay
   kept.delete(path);
   kept.set(path, e);
@@ -23,6 +24,11 @@ const entry = (path) => {
   }
   return e;
 };
+
+const lay = (e) => (e.text = e.over.reduce((text, { put }) => put(text), e.said));
+
+/** Whether an error says that something is gone or not allowed any more, and not only that this is no good moment. */
+export const isGone = (err) => err?.status >= 400 && err.status < 500 && err.status !== 429;
 
 const look = (path) => {
   if (getToken() !== owner) {
@@ -43,17 +49,22 @@ export function ask(path) {
   if (e.asking && !e.asking.late) return e.asking.answer;
   const mine = { late: false, answer: null };
   const born = age;
+  // these are in the answer
+  const known = e.over.filter(({ stored }) => stored);
   mine.answer = (async () => {
     try {
-      const text = await apiText(path);
+      const said = await apiText(path);
       if (born !== age) return true;
-      const changed = e.text !== text;
+      const before = e.text;
       // what was written while this was on its way may not be in it
-      if (e.asking === mine || !mine.late) Object.assign(e, { text, at: Date.now(), wrong: mine.late, error: null });
-      return changed;
+      if (e.asking === mine || !mine.late) {
+        Object.assign(e, { said, over: e.over.filter((it) => !known.includes(it)), at: Date.now(), wrong: mine.late, error: null });
+        lay(e);
+      }
+      return before !== e.text;
     } catch (err) {
       // what is gone or not allowed any more is not shown again
-      if (born === age && err?.status >= 400 && err.status < 500 && err.status !== 429) e.text = undefined;
+      if (born === age && isGone(err)) Object.assign(e, { text: undefined, said: undefined, over: [] });
       e.error = { err, at: Date.now() };
       throw err;
     } finally {
@@ -85,12 +96,13 @@ export async function read(path, { signal, fresh = false } = {}) {
 
 /**
  * For a part of a page that is read after the page: `draw(data)` runs at once with what is kept, and again when
- * the server says something else. Resolves when the server has answered; an error is thrown only while there
- * is nothing on show.
+ * the server says something else. What the server said `since` a time, that of the visit (`ctx.since`), is not
+ * asked for again. Resolves when the server has answered; an error is thrown only while there is nothing on show.
  */
-export async function follow(path, draw, { signal } = {}) {
+export async function follow(path, draw, { signal, since = Infinity } = {}) {
   const shown = isKept(path);
   if (shown) draw(await read(path, { signal }), { again: false });
+  if (isSince(path, since)) return;
   let changed;
   try {
     changed = await ask(path);
@@ -101,16 +113,45 @@ export async function follow(path, draw, { signal } = {}) {
   if (!signal?.aborted && (changed || !shown)) draw(await read(path, { signal }), { again: shown });
 }
 
-/** Changes what is kept, for a change that is on show before the server has it. */
-export function patch(path, change) {
+/**
+ * Keeps `data` as what is at `path`, for what no GET answers: a thing that takes a POST to read, or that a page
+ * worked out from many answers. Such a path has a # in it, and is only read while it is kept.
+ */
+export function keep(path, data) {
+  look(path);
+  const e = entry(path);
+  Object.assign(e, { said: JSON.stringify(data), over: [], at: Date.now(), wrong: false, error: null });
+  lay(e);
+}
+
+/**
+ * Changes what is kept, for a change that is on show before the server has said it. With `sent`, the promise of its
+ * request, it stays over every answer from before the server had it, and is taken out when that fails. `change`
+ * can run again over another answer, so it says how something is now, and not by how much it differs.
+ */
+export function patch(path, change, sent = null) {
   const e = look(path);
   if (e?.text === undefined) return;
-  const data = JSON.parse(e.text);
-  e.text = JSON.stringify(change(data) ?? data);
+  const mine = {
+    stored: !sent,
+    put(text) {
+      const data = JSON.parse(text);
+      return JSON.stringify(change(data) ?? data);
+    },
+  };
+  e.over.push(mine);
+  lay(e);
+  sent?.then(
+    () => (mine.stored = true),
+    () => {
+      e.over = e.over.filter((it) => it !== mine);
+      lay(e);
+    },
+  );
 }
 
 // a path itself, and what is below it or asks it for a part
-const isUnder = (path, start) => !start || path === start || path.startsWith(`${start}/`) || path.startsWith(`${start}?`);
+const isUnder = (path, start) => !start || path === start || ["/", "?", "#"].some((end) => path.startsWith(start + end));
 
 /** What is under `start`, or only `start` itself, may be out of date, also what is on its way. */
 export function outdate(start = "", { only = false } = {}) {
@@ -135,6 +176,8 @@ export function forget(start = "", { only = false } = {}) {
 const READS = /\/(export|qa\/read)$/;
 onWritten((path) => {
   if (READS.test(path)) return;
+  // what somebody has read or wants to hear of is about nothing else
+  if (path.startsWith("/v1/notifications")) return outdate("/v1/notifications");
   const project = /^\/v1\/projects\/[^/?]+/.exec(path)?.[0];
   // without a project it can be about anything
   if (!project) return outdate();

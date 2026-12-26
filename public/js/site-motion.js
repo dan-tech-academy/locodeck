@@ -1,6 +1,6 @@
 // What moves on the public pages, those that the app draws and those that are only read: their sections come in as
 // somebody scrolls to them, and their questions open and close. The page is sent whole and is whole without this.
-import { enter, fold, isStill } from "./ui/motion.js";
+import { blind, enter, isStill } from "./ui/motion.js";
 
 const SECTIONS = ".site > section, .pair > .tile, .tiles > .tile, .reasons > .tile";
 
@@ -56,6 +56,6 @@ export function installQuestions() {
     const question = e.target.closest?.(".faq summary")?.parentElement;
     if (!question || isStill()) return;
     e.preventDefault();
-    fold(question, { around: question.closest(".tile"), after: () => below(question) });
+    blind(question, { tile: question.closest(".tile"), after: () => below(question) });
   });
 }

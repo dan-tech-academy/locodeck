@@ -54,28 +54,27 @@ export const pop = (el) => play(el, [{ scale: 1 }, { scale: 1.22 }, { scale: 1 }
 /** It did not work. */
 export const shake = (el) => play(el, [{ translate: "0" }, { translate: "-9px" }, { translate: "7px" }, { translate: "-4px" }, { translate: "0" }], { ease: "fade", id: "shake" });
 
-/**
- * `el` opens out of the place `from` (a rectangle) where the same thing was smaller a moment ago, such as a
- * project's card and the head of its page.
- */
-export function unfold(el, from) {
-  if (!el || isStill()) return Promise.resolve();
-  const to = el.getBoundingClientRect();
+// `el` where it stands, and cut to the size of `at` in the place of that.
+function between(el, at) {
+  const here = el.getBoundingClientRect();
   const round = getComputedStyle(el).borderRadius;
   const cut = (right, bottom) => `inset(0px ${Math.max(0, right)}px ${Math.max(0, bottom)}px 0px round ${round})`;
-  return play(
-    el,
-    [
-      { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, clipPath: cut(to.width - from.width, to.height - from.height) },
-      { transform: "none", clipPath: cut(0, 0) },
-    ],
-    { time: "page", id: "unfold" },
-  );
+  return [
+    { transform: `translate(${at.left - here.left}px, ${at.top - here.top}px)`, clipPath: cut(here.width - at.width, here.height - at.height) },
+    { transform: "none", clipPath: cut(0, 0) },
+  ];
 }
+/**
+ * `el` opens out of the place `from` (a rectangle) where the same thing was smaller a moment ago, such as the mark
+ * of a language in a project's card and its tube on the project's page.
+ */
+export const unfold = (el, from) => (el && !isStill() ? play(el, between(el, from), { time: "page", id: "unfold" }) : Promise.resolve());
+/** The way back: `el` closes to the place `to`, on a page that is leaving. */
+export const fold = (el, to) => (el && !isStill() ? play(el, between(el, to).reverse(), { time: "out", ease: "fade", id: "unfold", stay: true }) : Promise.resolve());
 
 // ---------- going ----------
 
-const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
+export const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
 const layers = new Map();
 function layerIn(host, over) {
   const name = over ? "ghosts ghosts--over" : "ghosts";
@@ -90,9 +89,16 @@ function layerIn(host, over) {
   return layer;
 }
 
+// What an element stands in, from the inside out.
+const around = (el) => {
+  const all = [];
+  for (let x = el.parentElement; x && x !== document.body && x !== document.documentElement; x = x.parentElement) all.push(x);
+  return all;
+};
+
 // A picture of `el` where it stood, over the page. The elements around it come along as names only, for the
 // styles that hang on them. Nobody can press it, reach it or have it read out.
-function ghost(el, { at = el.getBoundingClientRect(), up = el.parentElement, display = getComputedStyle(el).display, over = false } = {}) {
+function ghost(el, { at = el.getBoundingClientRect(), up = around(el), display = getComputedStyle(el).display, over = false } = {}) {
   if (!isSeen(at)) return null;
   const copy = el.cloneNode(true);
   const inner = [...el.querySelectorAll("*")];
@@ -118,14 +124,14 @@ function ghost(el, { at = el.getBoundingClientRect(), up = el.parentElement, dis
     animation: "none",
   });
   let whole = copy;
-  for (let x = up; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
+  for (const x of up) {
     const name = x.cloneNode(false);
     name.removeAttribute("id");
     name.style.setProperty("display", "contents", "important");
     name.append(whole);
     whole = name;
   }
-  layerIn(up?.closest("dialog[open]") ?? document.body, over).append(whole);
+  layerIn(up.find((x) => x.matches("dialog[open]")) ?? document.body, over).append(whole);
   // what was scrolled stays where it was
   [...copy.querySelectorAll("*")].forEach((x, i) => {
     if (inner[i].scrollTop) x.scrollTop = inner[i].scrollTop;
@@ -189,14 +195,15 @@ const nearby = (at) => at.bottom > -300 && at.top < innerHeight + 300;
 /**
  * Runs `change`, which adds, takes away or sorts what `all()` lists, and lets each go from where it was to where
  * it is. What is new comes in as `fresh` says and what is gone leaves as `gone` says; "" for neither. An element
- * that was drawn anew is the same one when `key` says so.
+ * that was drawn anew is the same one when `key` says so. What is gone leaves while the element that it stood in
+ * is there: when the list was drawn anew as a whole, `inside` is what that stands in.
  */
-export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) => el.dataset.id || el } = {}) {
+export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) => el.dataset.id || el, inside = null } = {}) {
   if (isStill()) return change();
   const was = new Map();
   for (const el of all()) {
     const at = el.getBoundingClientRect();
-    if (nearby(at)) was.set(key(el), { el, at, up: el.parentElement, display: gone ? getComputedStyle(el).display : "" });
+    if (nearby(at)) was.set(key(el), { el, at, up: around(el), display: gone ? getComputedStyle(el).display : "" });
   }
   const answer = change();
   const now = [...all()];
@@ -213,27 +220,27 @@ export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) =
     const [x, y] = [old.at.left - at.left, old.at.top - at.top];
     if (Math.abs(x) + Math.abs(y) >= 1) play(el, [{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], { time: "move", id: "flip" });
   }
-  if (gone) for (const { el, at, up, display } of was.values()) if (!el.isConnected && up?.isConnected) go(ghost(el, { at, up, display }), gone);
+  if (gone) for (const { el, at, up, display } of was.values()) if (!el.isConnected && (inside ?? up[0])?.isConnected) go(ghost(el, { at, up, display }), gone);
   return answer;
 }
 /** What moves because of `change`, without anything coming or going by itself. */
 export const settle = (all, change) => flip(all, change, { fresh: "", gone: "" });
 
 /**
- * Opens or closes `el`, a <details>, like a blind. What `after()` lists moves along with its edge, and `around`, the tile it
- * stands on, grows or shrinks with it.
+ * Opens or closes `el`, a <details>, like a blind. What `after()` lists moves along with its edge, and the `tile`
+ * it stands on grows or shrinks with it.
  */
-export function fold(el, { around, after }) {
+export function blind(el, { tile, after }) {
   const picture = el.open ? ghost(el) : null;
-  const [was, wide] = [el, around].map((x) => x.getBoundingClientRect().height);
+  const [was, wide] = [el, tile].map((x) => x.getBoundingClientRect().height);
   settle(after, () => (el.open = !el.open));
   const more = el.getBoundingClientRect().height - was;
   const cut = (x, by) => `inset(0px 0px ${by}px 0px round ${getComputedStyle(x).borderRadius})`;
-  const how = { time: "move", id: "fold" };
+  const how = { time: "move", id: "blind" };
   if (more > 0) play(el, [{ clipPath: cut(el, more) }, { clipPath: cut(el, 0) }], how);
   else if (picture) play(picture.copy, [{ opacity: 1, clipPath: cut(el, 0) }, { opacity: 0, clipPath: cut(el, -more) }], { ...how, stay: true }).then(picture.gone);
-  const wider = around.getBoundingClientRect().height - wide;
+  const wider = tile.getBoundingClientRect().height - wide;
   // a tile that is smaller already shows as far down as what stands on it still is
-  const longer = wider < 0 ? { boxShadow: `0 ${-wider}px 0 0 ${getComputedStyle(around).backgroundColor}`, overflow: "visible" } : {};
-  play(around, [{ clipPath: cut(around, wider), ...longer }, { clipPath: cut(around, 0), ...longer }], how);
+  const longer = wider < 0 ? { boxShadow: `0 ${-wider}px 0 0 ${getComputedStyle(tile).backgroundColor}`, overflow: "visible" } : {};
+  play(tile, [{ clipPath: cut(tile, wider), ...longer }, { clipPath: cut(tile, 0), ...longer }], how);
 }

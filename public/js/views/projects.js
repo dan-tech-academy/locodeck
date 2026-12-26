@@ -3,11 +3,13 @@
 // out of seats is paused.
 import { api, projectPath, enc } from "../api.js";
 import { t } from "../i18n.js";
-import { listProjects, getMe, forgetProject } from "../session.js";
-import { html, setHtml } from "../ui/dom.js";
+import { getMe, forgetProject } from "../session.js";
+import { read } from "../store.js";
+import { html, renewHtml, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, personShape, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
+import { flip } from "../ui/motion.js";
 import { chip, coverageParts, emptyState, pageBar, share } from "../ui/widgets.js";
 import { confirmDialog } from "../ui/dialog.js";
 import { toast } from "../ui/toast.js";
@@ -27,12 +29,13 @@ function overall(stats) {
   );
 }
 
-function deck(stats) {
+// Each language is a mark in the card, and opens into its tube on the page of the project.
+function deck(slug, stats) {
   const targets = stats.languages.filter((l) => !l.is_base).map((l) => ({ tag: l.tag, level: coverageParts(l).level }));
   if (!targets.length) return "";
   const shown = targets.length > MAX_LANGS ? targets.slice(0, MAX_LANGS - 1) : targets;
   return html`<div class="deck deck--s" role="img" aria-label="${targets.map((l) => `${l.tag} ${l.level}%`).join(", ")}">${shown.map(
-    (l) => html`<span class="lang ${langClass(l.tag)}">${langShape(l.tag, { level: l.level, own: false })}</span>`,
+    (l) => html`<span class="lang ${langClass(l.tag)}" data-same="${slug} ${l.tag}">${langShape(l.tag, { level: l.level, own: false })}</span>`,
   )}${targets.length > shown.length ? chip(`+${targets.length - shown.length}`) : ""}</div>`;
 }
 
@@ -51,7 +54,7 @@ function figure(p, stats) {
 // its ID when another project has the same name.
 function card(p, stats, i, twin) {
   const member = isMemberProject(p);
-  return html`<article class="tile proj in${p.suspended ? " l-off" : ""}" style="--n: ${i}">
+  return html`<article class="tile proj in${p.suspended ? " l-off" : ""}" style="--n: ${i}" data-id="${p.slug}">
     ${!p.suspended && stats && overall(stats) ? wave(overall(stats), "xl") : ""}
     <div class="proj__top"><h2 class="t-head"><a class="proj__link" href="#/p/${enc(p.slug)}">${p.name}</a></h2>${
       member
@@ -60,7 +63,7 @@ function card(p, stats, i, twin) {
     }</div>
     ${member || twin ? html`<div class="chips">${member ? html`${chip(t("projects.of", { owner: ownerOf(p) }))}${p.suspended ? "" : html`<span class="chip">${rightMarkup(p)}</span>`}` : ""}${twin ? html`<span class="chip mono">${twin}</span>` : ""}</div>` : ""}
     ${figure(p, stats)}
-    ${stats && !p.suspended ? deck(stats) : ""}
+    ${stats && !p.suspended ? deck(p.slug, stats) : ""}
   </article>`;
 }
 
@@ -84,14 +87,29 @@ function invitesBanner(invites) {
   </section>`;
 }
 
+const LIST = "/v1/projects";
+const INVITES = "/v1/invites";
+// a paused project answers 403, so its card says so instead of asking
+const statsOf = (projects) => projects.map((p) => (p.suspended ? null : projectPath(p.slug, "/stats")));
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = async () => [LIST, INVITES, ...statsOf((await read(LIST)).data).filter(Boolean)];
+
+const emptyList = () =>
+  emptyState({
+    icon: "deck",
+    shape: "cookie12",
+    palette: "peri",
+    title: t("projects.first"),
+    actions: html`<a class="btn btn--lang btn--lg" href="#/projects/new">${icon("plus")}<span>${t("projects.new")}</span></a>
+      <a class="btn btn--veil btn--lg" href="#/developers/mcp">${icon("bot")}<span>${t("bring.agent")}</span></a>
+      <a class="btn btn--text btn--lg" href="#/developers/cli">${icon("terminal")}<span>${t("projects.terminal")}</span></a>`,
+  });
+
 export async function render(ctx) {
+  const { signal } = ctx;
   ctx.setTitle(t("word.projects"));
-  setHtml(
-    ctx.root,
-    html`${pageBar({ title: t("word.projects"), actions: html`<a class="btn btn--primary btn--lg" href="#/projects/new" data-new>${icon("plus")}<span>${t("projects.new")}</span></a>` })}
-      <div data-invites hidden></div>
-      <section class="projs" data-list aria-label="${t("word.projects")}" aria-busy="true">${[0, 1, 2].map(() => html`<div class="tile proj bone"></div>`)}</section>`,
-  );
+  setHtml(ctx.root, html`${pageBar({ title: t("word.projects") })}<section class="projs" aria-label="${t("word.projects")}" aria-busy="true">${[0, 1, 2].map(() => html`<div class="tile proj bone"></div>`)}</section>`);
 
   let projects = [];
   const leave = async (p) => {
@@ -106,10 +124,10 @@ export async function render(ctx) {
         await api(projectPath(p.slug, `/members/${enc(me.id)}`), { method: "DELETE" });
       },
     });
-    if (!ok || ctx.signal.aborted) return;
+    if (!ok) return;
     forgetProject(p.slug);
     toast(t("projects.left", { name: p.name }), { type: "info" });
-    ctx.rerender();
+    if (!signal.aborted) await show();
   };
 
   ctx.root.addEventListener(
@@ -121,65 +139,37 @@ export async function render(ctx) {
         openMenu(btn, { align: "end", label: t("do.moreFor", { name: p.name }), items: [{ label: t("do.leave"), icon: "log-out", danger: "asks", onSelect: () => leave(p) }] });
       }
     },
-    { signal: ctx.signal },
+    { signal },
   );
 
-  // Pending invites only add a banner; the list shows without them.
-  api("/v1/invites", { signal: ctx.signal })
-    .then((res) => {
-      if (ctx.signal.aborted) return;
-      const invites = Array.isArray(res?.data) ? res.data : [];
-      const slot = ctx.root.querySelector("[data-invites]");
-      if (!slot || !invites.length) return;
-      setHtml(slot, invitesBanner(invites));
-      slot.hidden = false;
-    })
-    .catch(() => {});
-
-  const list = ctx.root.querySelector("[data-list]");
-  projects = await listProjects({ force: true });
-  if (ctx.signal.aborted) return;
-  list.removeAttribute("aria-busy");
-  if (!projects.length) {
-    // the empty page has the way on in the middle of it, once
-    ctx.root.querySelector("[data-new]").remove();
-    list.outerHTML = String(
-      emptyState({
-        icon: "deck",
-        shape: "cookie12",
-        palette: "peri",
-        title: t("projects.first"),
-        actions: html`<a class="btn btn--lang btn--lg" href="#/projects/new">${icon("plus")}<span>${t("projects.new")}</span></a>
-          <a class="btn btn--veil btn--lg" href="#/developers/mcp">${icon("bot")}<span>${t("bring.agent")}</span></a>
-          <a class="btn btn--text btn--lg" href="#/developers/cli">${icon("terminal")}<span>${t("projects.terminal")}</span></a>`,
-      }),
-    );
-    return;
-  }
+  const cards = () => ctx.root.querySelectorAll(".invite, .proj");
+  // Draws what is kept, in place: the water rises, a new card comes in, and one that is gone leaves.
   const show = async () => {
-    // a paused project answers 403, so its card says so instead of asking
-    const stats = await Promise.all(
-      projects.map((p) =>
-        p.suspended ? null : api(projectPath(p.slug, "/stats"), { signal: ctx.signal }).catch((e) => (e?.name === "AbortError" ? Promise.reject(e) : null)),
-      ),
-    );
-    if (ctx.signal.aborted) return;
-    setHtml(list, html`${projects.map((p, i) => card(p, stats[i], i, twinId(p, projects)))}`);
+    const [{ data }, invites] = await Promise.all([
+      read(LIST, { signal }),
+      // pending invites only add a banner; the list shows without them
+      read(INVITES, { signal }).then((res) => res.data, () => []),
+    ]);
+    const stats = await Promise.all(statsOf(data).map((path) => path && read(path, { signal }).catch(() => null)));
+    if (signal.aborted) return;
+    projects = data;
+    const isFirst = Boolean(ctx.root.querySelector(".bone"));
+    const page = html`${pageBar({
+      title: t("word.projects"),
+      // the empty page has the way on in the middle of it, once
+      actions: projects.length ? html`<a class="btn btn--primary btn--lg" href="#/projects/new" data-new>${icon("plus")}<span>${t("projects.new")}</span></a>` : "",
+    })}${invitesBanner(invites)}${
+      projects.length ? html`<section class="projs" data-list aria-label="${t("projects.count", { n: projects.length })}">${projects.map((p, i) => card(p, stats[i], i, twinId(p, projects)))}</section>` : emptyList()
+    }`;
+    if (isFirst) setHtml(ctx.root, page);
+    else flip(cards, () => renewHtml(ctx.root, page), { gone: "shrink" });
   };
   await show();
-  if (ctx.signal.aborted) return;
-  list.setAttribute("aria-label", t("projects.count", { n: projects.length }));
-  // The figures again, for the cards that are there: nothing comes in anew, and the keyboard stays.
+  if (signal.aborted) return;
+  ctx.renew = show;
+  // the figures again, after something was taken back
   ctx.refresh = async () => {
-    const at = list.contains(document.activeElement) ? document.activeElement.closest(".proj") : null;
-    const i = at ? [...list.children].indexOf(at) : -1;
-    const cls = document.activeElement.classList.contains("proj__more") ? ".proj__more" : ".proj__link";
-    try {
-      await show();
-    } catch {
-      return;
-    }
-    for (const tile of list.children) tile.classList.remove("in");
-    list.children[i]?.querySelector(cls)?.focus({ preventScroll: true });
+    await Promise.allSettled(statsOf(projects).map((path) => path && read(path, { signal, fresh: true })));
+    if (!signal.aborted) await show();
   };
 }
