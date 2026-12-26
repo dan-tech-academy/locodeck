@@ -81,16 +81,19 @@ async function takeBack(slug, id, step) {
 const going = new Set();
 
 /**
- * Takes an action back and says what went back and what stayed. `show({ total }, job)` can show it happen.
+ * Takes an action back and says what went back and what stayed. `operation` can be the promise of one that is on
+ * its way. `show({ total }, job)` can show it happen, and answers with null when there was nothing to take back.
  * The page that is there by then is brought up to date, and `onBack()` runs after that.
  */
 export async function undo({ slug, operation, action, changed = 0, show = (_, job) => job({ step() {} }), onBack = () => {} }) {
   if (going.has(operation)) return;
   going.add(operation);
   try {
-    const sum = await show({ total: changed }, ({ step }) => takeBack(slug, operation, step));
-    const { title, detail } = saysBack(action, sum);
-    toast(title, { type: sum.undone ? "success" : "info", detail, duration: detail ? 9000 : undefined });
+    const sum = await show({ total: changed }, async ({ step }) => takeBack(slug, await operation, step));
+    if (sum) {
+      const { title, detail } = saysBack(action, sum);
+      toast(title, { type: sum.undone ? "success" : "info", detail, duration: detail ? 9000 : undefined });
+    }
   } catch (err) {
     toastError(err, t("undo.failed"));
   } finally {

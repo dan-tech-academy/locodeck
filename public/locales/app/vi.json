@@ -1088,7 +1088,6 @@
   "strings.state.translated": "đã dịch",
   "strings.textChanged": "Nội dung đã thay đổi",
   "strings.textExample": "Nội dung hiện trong app",
-  "strings.textNotSaved": "Chưa lưu được nội dung. {message}",
   "strings.wrongLength": "Nhập một số nguyên từ 1 đến {n}.",
   "tags.edit": "Đổi tên hoặc gỡ {tag}",
   "tags.empty": "Chưa có tag nào",

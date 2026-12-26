@@ -20,6 +20,7 @@ import { toast } from "./ui/toast.js";
 import { HELD, el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
+import { isAnyLeft, isAnyOpen } from "./texts.js";
 import { PRESSED, hasPassed, isOutdated, isStoring, isThere, renew } from "./version.js";
 import { allSent, writing } from "./writes.js";
 
@@ -187,7 +188,8 @@ async function settleLanguage() {
 
 // Loads the app anew, unless that loses something: a change that is still to be sent, a text that only this tab
 // has, or a message on the screen, which can have the way back of an action.
-const startOver = () => !writing() && !holdsWork() && !hasMessage() && renew();
+const startOver = () => (isLoadingAnew = !writing() && !holdsWork() && !hasMessage() && renew());
+let isLoadingAnew = false;
 const hasMessage = () => Boolean(document.querySelector(".toast:not(.is-leaving)"));
 
 // Try again. The browser keeps a module that does not fit the others, so drawing its page once more fails like
@@ -200,7 +202,10 @@ async function again(btn) {
     while (mine === seq && (writing() || isStoring() || hasMessage())) await new Promise((go) => setTimeout(go, 100));
     const canLoad = await isThere(PRESSED);
     if (mine !== seq) return;
-    if (canLoad && !writing() && !holdsWork()) return void location.reload();
+    if (canLoad && !writing() && !holdsWork()) {
+      isLoadingAnew = true;
+      return void location.reload();
+    }
   }
   await render();
 }
@@ -266,6 +271,8 @@ function unpin(root) {
   if (onTop === root) onTop = null;
   root.inert = false;
   root.removeAttribute("aria-hidden");
+  // a style that nobody has read yet is no attribute in Chromium, and taking that away leaves an empty one
+  root.setAttribute("style", "");
   root.removeAttribute("style");
   for (const a of root.getAnimations()) a.cancel();
 }
@@ -656,8 +663,9 @@ whenLikely('a[href*="#/"]', (link) => makeReady(link).catch(() => {}));
 readPagesAhead();
 installQuestions();
 
-// What was changed and is not stored yet would be lost with the tab.
-addEventListener("beforeunload", (e) => writing() && e.preventDefault());
+// What was changed and is not stored yet would be lost with the tab, and a text that could not be stored as well. That
+// one is still there when the app loads itself anew.
+addEventListener("beforeunload", (e) => (writing() || (isAnyLeft() && !isLoadingAnew)) && e.preventDefault());
 
 let expiredNotice = false;
 onUnauthorized(() => {
@@ -683,6 +691,7 @@ onUnauthorized(() => {
 const typedIn = new WeakSet();
 document.addEventListener("input", (e) => typedIn.add(e.target), { capture: true });
 const holdsText = () =>
+  isAnyOpen() ||
   [...document.querySelectorAll('textarea, input:not([type="search"], [type="file"])')].some((field) => typedIn.has(field) && field.value !== field.defaultValue && !field.closest("[inert]"));
 
 async function drawAgain() {

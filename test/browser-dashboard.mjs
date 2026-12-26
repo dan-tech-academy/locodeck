@@ -66,7 +66,8 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
   await page.goto(`${BASE}/${path.startsWith("#") ? path : `#/p/${slug}${path}`}`);
   if (path.startsWith("/translations")) await page.locator(".srow[data-id] :is(.cell, .src__text), .state").first().waitFor();
   const plain = (text) => text.replace(/\s+/g, " ").trim();
-  const row = (key) => page.locator(`.srow[data-id]:has([role="checkbox"][aria-label="${key}"])`);
+  // the pictures of what just left the page (ui/motion.js) are no part of it
+  const row = (key) => page.locator(`.srow[data-id]:not(.ghosts *):has([role="checkbox"][aria-label="${key}"])`);
   const self = {
     page,
     asked,
@@ -76,7 +77,7 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
     // the text of a string in a language, open to be written
     write: async (key, tag) => {
       await row(key).locator(`[data-nav="${tag === "en" ? "text" : tag}"]`).click();
-      const box = page.locator(".cell--open");
+      const box = page.locator(".cell--open:not(.ghosts *)");
       await box.locator("textarea").waitFor();
       return box;
     },

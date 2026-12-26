@@ -461,8 +461,8 @@ export function fillAllState(langs, mode = "") {
 export function fillAllMarkup(next) {
   const text = html`<span data-text>${next.text}</span>`;
   if (next.mode === "fill") return html`<button type="button" class="btn btn--primary btn--lg" data-action="fill-all">${icon("sparkle")}${text}</button>`;
-  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
-  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop" data-mine><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true" data-mine><span class="spinner" aria-hidden="true"></span>${text}</button>`;
   return next.mode === "done" ? html`<p class="chip chip--big chip--good">${icon("check")}${text}</p>` : text;
 }
 

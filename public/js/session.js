@@ -3,6 +3,7 @@
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
 import { isUntold, keepLanguage, readerLanguage, t } from "./i18n.js";
 import { forget, isSince, isWrong, outdate, patch, read } from "./store.js";
+import { forgetTexts } from "./texts.js";
 import { allSent } from "./writes.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
@@ -316,6 +317,9 @@ export function dropText(place) {
   if (unsavedTexts().delete(JSON.stringify(place))) keepUnsaved();
 }
 
+/** All of them, each as [place, kept]. */
+export const keptTexts = () => [...unsavedTexts()].map(([place, kept]) => [JSON.parse(place), kept]);
+
 /** Whether something that was typed is nowhere but in this page, and gone when it is loaded anew. */
 export const holdsWork = () => Boolean(unkept) || !isUnsavedKept;
 
@@ -324,6 +328,7 @@ export function forgetPlaces() {
   unkept = null;
   unsaved = new Map();
   keepUnsaved();
+  forgetTexts();
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);
   localStorage.removeItem(COMMENTS_KEY);

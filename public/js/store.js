@@ -62,7 +62,7 @@ export function ask(path) {
       const before = e.text;
       // what was written while this was on its way may not be in it
       if (e.asking === mine || !mine.late) {
-        Object.assign(e, { said, over: e.over.filter((it) => !known.includes(it)), at: Date.now(), wrong: mine.late, error: null });
+        Object.assign(e, { said, over: e.over.filter((it) => !known.includes(it) && !it.isStandIn), at: Date.now(), wrong: mine.late, error: null });
         lay(e);
       }
       return before !== e.text;
@@ -139,15 +139,18 @@ export function keep(path, data) {
 }
 
 /**
- * Changes what is kept, for a change that is on show before the server has said it. With `sent`, the promise of its
- * request, it stays over every answer from before the server had it, and is taken out when that fails. `change`
- * can run again over another answer, so it says how something is now, and not by how much it differs.
+ * What a page had on show when it was left stands in for an answer, so it opens again as it was. `change` puts it
+ * there. The next answer takes its place, also one that was asked for before this: it can know more.
  */
-export function patch(path, change, sent = null) {
-  const e = look(path);
-  if (e?.text === undefined) return;
+export function standIn(path, change) {
+  if (isKept(path)) put(path, change, { stored: true, isStandIn: true });
+}
+
+// Lays one more change over what the server said. Answers with the way to take it out again.
+function put(path, change, how) {
+  const e = kept.get(path);
   const mine = {
-    stored: !sent,
+    ...how,
     put(text) {
       const data = JSON.parse(text);
       return JSON.stringify(change(data) ?? data);
@@ -160,13 +163,24 @@ export function patch(path, change, sent = null) {
     it.over.push(mine);
   }
   lay(e);
-  sent?.then(
-    () => (mine.stored = true),
-    () => {
+  return {
+    mine,
+    takeOut() {
       for (const it of all) it.over = it.over.filter((x) => x !== mine);
       lay(e);
     },
-  );
+  };
+}
+
+/**
+ * Changes what is kept, for a change that is on show before the server has said it. With `sent`, the promise of its
+ * request, it stays over every answer from before the server had it, and is taken out when that fails. `change`
+ * can run again over another answer, so it says how something is now, and not by how much it differs.
+ */
+export function patch(path, change, sent = null) {
+  if (!isKept(path)) return;
+  const { mine, takeOut } = put(path, change, { stored: !sent });
+  sent?.then(() => (mine.stored = true), takeOut);
 }
 
 // a path itself, and what is below it or asks it for a part

@@ -21,6 +21,10 @@ function timing(time, ease) {
 }
 
 const quietly = () => {};
+// What plays on an element, by name. The browser can be asked for that too, but looks through everything that moves
+// in the page each time, which a long list cannot wait for.
+const plays = new WeakMap();
+const stop = (el, id) => plays.get(el)?.[id]?.cancel();
 /**
  * Plays `frames` on `el` for the time of a token (out, in, move or page). With an `id` it takes the place of the
  * one before of that name. Resolves when it is over, or something took its place.
@@ -29,11 +33,9 @@ export function play(el, frames, { time = "in", ease = "spring", delay = 0, id =
   if (!el || isStill()) return Promise.resolve();
   if (id) stop(el, id);
   const animation = el.animate(frames, { ...timing(time, ease), delay, fill: stay ? "both" : delay ? "backwards" : "none", id, pseudoElement: part });
+  if (id) plays.set(el, { ...plays.get(el), [id]: animation });
   return animation.finished.then(quietly, quietly);
 }
-const stop = (el, id) => {
-  for (const a of el.getAnimations()) if (a.id === id) a.cancel();
-};
 
 // ---------- coming ----------
 
@@ -71,6 +73,21 @@ function between(el, at) {
 export const unfold = (el, from) => (el && !isStill() ? play(el, between(el, from), { time: "page", id: "unfold" }) : Promise.resolve());
 /** The way back: `el` closes to the place `to`, on a page that is leaving. */
 export const fold = (el, to) => (el && !isStill() ? play(el, between(el, to).reverse(), { time: "out", ease: "fade", id: "unfold", stay: true }) : Promise.resolve());
+
+/**
+ * The same for what `change` takes away: a picture of `el` closes into what `to()` answers with, the same thing where
+ * it is smaller now.
+ */
+export function foldInto(el, change, to) {
+  const picture = isStill() ? null : ghost(el);
+  const answer = change();
+  if (picture) {
+    const [small, whole] = between(picture.copy, to().getBoundingClientRect());
+    // the smaller one is there already, and shows once this has nearly arrived
+    play(picture.copy, [{ ...whole, opacity: 1 }, { opacity: 1, offset: 0.7 }, { ...small, opacity: 0 }], { time: "in", stay: true }).then(picture.gone);
+  }
+  return answer;
+}
 
 // ---------- going ----------
 
@@ -200,18 +217,22 @@ const nearby = (at) => at.bottom > -300 && at.top < innerHeight + 300;
 export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) => el.dataset.id || el, inside = null } = {}) {
   if (isStill()) return change();
   const was = new Map();
-  for (const el of all()) {
+  const before = [...all()];
+  for (const el of before) {
     const at = el.getBoundingClientRect();
-    if (nearby(at)) was.set(key(el), { el, at, up: around(el), display: gone ? getComputedStyle(el).display : "" });
+    const isNear = nearby(at);
+    // what comes from far away is as good as new, unless nothing is
+    if (isNear || !fresh) was.set(key(el), { el, at, isNear, up: around(el), display: gone && isNear ? getComputedStyle(el).display : "" });
   }
+  // what still moves is measured on its way, and then stands where it is going
+  for (const el of before) stop(el, "flip");
   const answer = change();
   const now = [...all()];
-  for (const el of now) stop(el, "flip");
   const steps = now.map((el) => ({ el, at: el.getBoundingClientRect(), old: was.get(key(el)) }));
   let n = 0;
   for (const { el, at, old } of steps) {
     was.delete(key(el));
-    if (!nearby(at)) continue;
+    if (!nearby(at) && !old?.isNear) continue;
     if (!old) {
       if (fresh) enter(el, fresh, { delay: Math.min(n++, 8) * 25 });
       continue;

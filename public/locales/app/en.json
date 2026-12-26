@@ -1088,7 +1088,6 @@
   "strings.state.translated": "translated",
   "strings.textChanged": "The text has changed",
   "strings.textExample": "Buy ticket",
-  "strings.textNotSaved": "Its text is not saved. {message}",
   "strings.wrongLength": "A whole number from 1 to {n}.",
   "tags.edit": "Rename {tag}, or take it off",
   "tags.empty": "No tags yet",
