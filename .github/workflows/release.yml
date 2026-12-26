@@ -1,0 +1,30 @@
+# Makes a release on GitHub, with its tag and the pull requests that are in it, when the version in package.json
+# changes. A version that has a release already is left alone.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write # for the tag and the release
+
+jobs:
+  release:
+    if: github.repository == 'dan-tech-academy/locodeck' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          set -euo pipefail
+          version=$(jq --exit-status --raw-output .version package.json)
+          if gh release view "v$version" --json tagName; then
+            echo "::notice::$version has a release already."
+          else
+            gh release create "v$version" --target "$GITHUB_SHA" --title "$version" --generate-notes
+          fi

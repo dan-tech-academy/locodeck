@@ -1,0 +1,51 @@
+name: Something is wrong
+description: locodeck does not do what it says, or breaks.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Everyone can read this. Leave out passwords, API keys and tokens, and do not report a security problem here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what happened?
+      description: The steps, what you saw, and what you expected instead. For an error, add its code, such as `quota_exceeded`.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where in locodeck?
+      options:
+        - Dashboard
+        - CLI
+        - A file that goes in or comes out
+        - MCP server or an agent
+        - REST API or webhooks
+        - Delivery, the React package or in-context editing
+        - Hosting it yourself
+        - Docs or something else
+    validations:
+      required: true
+  - type: dropdown
+    id: instance
+    attributes:
+      label: Which instance?
+      options:
+        - locodeck.app
+        - One I host
+        - A local copy
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`locodeck --version`, or `/v1/health` of your instance."
+      placeholder: 0.15.2
+  - type: textarea
+    id: sample
+    attributes:
+      label: A few lines of the file, or the output
+      description: For a file, name its format too.
+      render: text

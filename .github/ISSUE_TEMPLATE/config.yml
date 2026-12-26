@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Help with your account, or a security problem
+    url: https://locodeck.app/docs/support
+    about: Write an email instead. An issue can be read by everyone.
+  - name: Docs
+    url: https://locodeck.app/docs
+    about: How to do something with locodeck.

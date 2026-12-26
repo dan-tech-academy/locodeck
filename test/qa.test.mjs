@@ -579,7 +579,11 @@ test("ignored findings do not take the place of others", () => {
 
 // ---------- speed ----------
 
-test("1,000 texts take less than 50 ms", () => {
+// GitHub runs the tests on several kinds of machines (CI is set there): the same code took 36 ms on one of them and 98 ms
+// on another that was busy. The limit there still finds checks that became several times slower.
+const LIMIT = process.env.CI ? 150 : 50;
+
+test(`1,000 texts take less than ${LIMIT} ms`, () => {
   const terms = Array.from({ length: 200 }, (_, i) => ({ term: `word${i}`, keep: i % 2 === 0, text: `từ${i}` }));
   const round = () => {
     const start = process.cpuUsage();
@@ -591,8 +595,8 @@ test("1,000 texts take less than 50 ms", () => {
   };
   // Other processes slow a round down, also in the time that is its own, so it is tried again for a while.
   let best = Infinity;
-  for (let i = 0; i < 25 || (best >= 50 && i < 300); i++) best = Math.min(best, round());
-  assert.ok(best < 50, `${best.toFixed(1)} ms`);
+  for (let i = 0; i < 25 || (best >= LIMIT && i < 300); i++) best = Math.min(best, round());
+  assert.ok(best < LIMIT, `${best.toFixed(1)} ms`);
 });
 
 test("no text of 100,000 characters takes long", () => {
