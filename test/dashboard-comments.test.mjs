@@ -114,7 +114,7 @@ test("what somebody typed leaves the browser with the next person who signs in, 
   assert.equal(begunComments("bo").get("y"), null);
 });
 
-test("a text that could not be stored stays in the tab for its writer, and leaves it with the next person", async (t) => {
+test("a text that could not be stored stays in the tab for its writer, and nobody else can read it there", async (t) => {
   const store = new Map();
   const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
   const real = globalThis.fetch;
@@ -130,13 +130,22 @@ test("a text that could not be stored stays in the tab for its writer, and leave
     return getMe();
   };
   const place = ["ana", "shop", "k1", "vi"];
+  await signIn("ana");
   keepText(place, { text: "Secret", over: "" });
   assert.match(JSON.stringify([...store]), /Secret/);
   await signIn("ana");
   assert.deepEqual([keptText(place).text, holdsWork()], ["Secret", false]);
+  // the next person neither finds it in the browser nor has a tab that has to stay for it
   await signIn("bo");
-  assert.equal(keptText(place), null);
+  keepText(["bo", "shop", "k1", "vi"], { text: "Other", over: "" });
   assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
+  assert.match(JSON.stringify([...store]), /Other/);
+  assert.equal(holdsWork(), false);
+  await signIn("ana");
+  assert.equal(keptText(place).text, "Secret");
+  assert.match(JSON.stringify([...store]), /Secret/);
+  assert.doesNotMatch(JSON.stringify([...store]), /Other/);
+  dropText(place);
   // before the server said who is here, it is kept in the page alone, which then has to stay
   keepText([null, "shop", "k1", "vi"], { text: "Secret", over: "" });
   assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
