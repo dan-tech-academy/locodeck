@@ -27,9 +27,13 @@ Part of [plan.md](plan.md). How texts are kept and written is in [docs/translati
 
 On locodeck.app since 2026-12-26, 05:14 UTC, as Worker version `e330b754-82bc-480f-91c0-a2103717ddb1`. All 114 pages of the sitemap, 57 in each language, were opened at the real address before the version got visitors and again afterwards: status, language, canonical address, `hreflang`, share image and Markdown. The terms and the privacy policy have no Markdown in either language, as before.
 
-## Before the first run of the workflow
+## The project `loco-deck`
 
-Send the Vietnamese files once without `--missing`, so that the project has what stands here. The workflow needs the secret `LOCODECK_API_KEY` (read and write, without translate) and the setting "Allow GitHub Actions to create and approve pull requests".
+Filled on 2026-12-26 with the texts of this release: 5,906 strings, all of them in Vietnamese, none by machine translation. Pulling them back changed no file. `locodeck qa` has no errors and 229 warnings, none of which is a wrong translation.
+
+The first push went file after file and overloaded the database of locodeck.app for five seconds ([#87](https://github.com/dan-tech-academy/locodeck/issues/87)). The rest went in parts of 300 strings with 8 seconds between them, without an error. Most warnings are words inside code and addresses ([#88](https://github.com/dan-tech-academy/locodeck/issues/88)).
+
+The workflow still needs the secret `LOCODECK_API_KEY` (read and write, without translate) and the setting "Allow GitHub Actions to create and approve pull requests".
 
 ## The way back
 

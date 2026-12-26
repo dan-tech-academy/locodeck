@@ -48,4 +48,4 @@ Out of scope: texts of the CLI, the REST API and MCP, the README, the status pag
 | 4 | Public pages under `/vi`, dropdown in the footer, share images | done |
 | 5 | Translation of the pages | done |
 | 6 | [0.15.0](release-0.15.0.md) | live |
-| 7 | Sync with `loco-deck` through GitHub Actions | the workflow is on `main` and does nothing yet: it waits for the key |
+| 7 | Sync with `loco-deck` through GitHub Actions | the texts are in the project; the workflow is on `main` and waits for its secret |
