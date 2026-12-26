@@ -24,13 +24,8 @@ let heardAt = Date.now();
 let writes = 0;
 let wroteAt = -Infinity;
 
-const isStoring = () => writes > 0 || Date.now() - wroteAt < AFTER_WRITE;
-
-/** Waits for what is being stored, and says whether that is done within this time. */
-export async function isStored(patience) {
-  for (const until = Date.now() + patience; isStoring() && Date.now() < until; ) await new Promise((go) => setTimeout(go, 100));
-  return !isStoring();
-}
+/** Whether something is being stored. */
+export const isStoring = () => writes > 0 || Date.now() - wroteAt < AFTER_WRITE;
 
 /** Runs `work` as a part of what is being stored: the wait between two writes that belong together. */
 export async function holding(work) {

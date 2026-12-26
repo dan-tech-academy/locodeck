@@ -24,6 +24,9 @@ test("a comment shows its text as it is, with its links to press and its people 
   const text = "@Ana and @Bo <3";
   const mentions = [{ user_id: "1", name: "Ana", start: 0, end: 4 }, { user_id: null, name: "Bo", start: 9, end: 12 }];
   assert.equal(says(text, mentions, "1"), '<b class="named named--you">@Ana</b> and <b class="named">@Bo</b> &lt;3');
+  // our words for who is gone are translated, and the name of a member who is called the same is not
+  const named = (id) => says("@someone", [{ user_id: id, name: "someone", start: 0, end: 8 }]);
+  assert.deepEqual([named(null), named("1")], ['<b class="named">@Someone</b>', '<b class="named">@someone</b>']);
 });
 
 test("the people named in a text move with it, and a name that is changed is none any more", () => {

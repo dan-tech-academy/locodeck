@@ -38,7 +38,9 @@ export function namesIn({ text, mentions = [] }, named, plain = (words) => words
   const parts = [];
   let from = 0;
   for (const { user_id: id, start, end } of mentions) {
-    parts.push(plain(text.slice(from, start)), named(nameSaid(text.slice(start + 1, end)), id));
+    const name = text.slice(start + 1, end);
+    // only who is gone has words for a name: a member can be called the same
+    parts.push(plain(text.slice(from, start)), named(id ? name : nameSaid(name), id));
     from = end;
   }
   return [...parts, plain(text.slice(from))];

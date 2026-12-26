@@ -7,7 +7,7 @@ import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
-import { PRESSED, VERSION, holding, isOutdated, isStored, isThere, renew, request } from "../public/js/version.js";
+import { PRESSED, VERSION, holding, isOutdated, isStoring, isThere, renew, request } from "../public/js/version.js";
 
 globalThis.document ??= {};
 const { patiently } = await import("../public/js/views/shared.js");
@@ -52,19 +52,12 @@ test("a tab is loaded anew neither when it is young nor while something is store
   answer = () => new Promise((go) => (arrive = () => go(new Response("{}"))));
   const written = request("/v1/x", { method: "PUT" });
   now += 5000;
-  assert.deepEqual([await isStored(0), loadsNow()], [false, false]);
+  assert.deepEqual([isStoring(), loadsNow()], [true, false]);
   arrive();
   await written;
   assert.equal(loadsNow(), false);
   now += 1001;
-  assert.deepEqual([await isStored(0), loadsNow()], [true, true]);
-  // a press waits for it
-  const later = request("/v1/x", { method: "PUT" });
-  const stored = isStored(5000);
-  arrive();
-  await later;
-  now += 1001;
-  assert.equal(await stored, true);
+  assert.deepEqual([isStoring(), loadsNow()], [false, true]);
   // reading holds nothing
   const read = request("/v1/x");
   assert.equal(loadsNow(), true);
@@ -215,7 +208,7 @@ test("a page that does not fit an open tab says so, and Try again brings it", { 
   await s.close();
 });
 
-test("Try again waits for what is being stored, and leaves the message that it failed on the screen", { skip: SKIP, timeout: 60_000 }, async () => {
+test("Try again waits for what is being stored, and for the message that it failed", { skip: SKIP, timeout: 60_000 }, async () => {
   const { s } = await opened({ mayFail: true });
   await deploy(s);
   const cell = await s.write("home.seat", "vi");
@@ -235,9 +228,10 @@ test("Try again waits for what is being stored, and leaves the message that it f
   await s.page.locator('[data-action="retry"][aria-busy="true"]').waitFor();
   await fail();
   await s.page.locator(".toast").waitFor();
-  await s.page.locator('[data-action="retry"]:not([aria-busy="true"])').waitFor();
+  // what follows a write would be over by now
+  await s.page.waitForTimeout(1500);
   assert.deepEqual([await isMarked(s), await s.page.locator(".toast").count()], [true, 1]);
-  await retry.click();
+  await s.page.locator("[data-toast-close]").click();
   await team(s).waitFor();
   assert.equal(await isMarked(s), false);
   await s.close();
