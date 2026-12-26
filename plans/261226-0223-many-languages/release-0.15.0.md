@@ -21,6 +21,11 @@ Part of [plan.md](plan.md). How texts are kept and written is in [docs/translati
 - `test/page-languages.test.mjs` opens every page in each language and compares addresses, links, code and texts with the English one.
 - Two reviews by readers who did not write it, one of the pages and one of what was put right after it. Nothing that blocks.
 - The workflow ran against a local server with a folder in place of GitHub: a first run, changes on both sides, a merge after a translator went back, a correction in the pull request, and a run that could not reach GitHub.
+- [#86](https://github.com/dan-tech-academy/locodeck/pull/86) found three more things, all put right: the workflow wrote over a correction that a reviewer had committed to its pull request, links to a place of a page led nowhere in Vietnamese Markdown, and two links to the home page led to the English one.
+
+## Live
+
+On locodeck.app since 2026-12-26, 05:14 UTC, as Worker version `e330b754-82bc-480f-91c0-a2103717ddb1`. All 114 pages of the sitemap, 57 in each language, were opened at the real address before the version got visitors and again afterwards: status, language, canonical address, `hreflang`, share image and Markdown. The terms and the privacy policy have no Markdown in either language, as before.
 
 ## Before the first run of the workflow
 
