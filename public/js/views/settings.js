@@ -3,9 +3,10 @@
 // who works in it and what each may do, and the way out. Members of the owner's team see what they may
 // change, read what they may not, and leave the project instead of deleting it.
 import { api, isRefused, projectPath, enc } from "../api.js";
+import { language, listOf, rich, t } from "../i18n.js";
 import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects } from "../session.js";
 import { navigate } from "../router.js";
-import { el, fmtDay, fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { el, fmtDay, hostOf, html, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, personShape, wave } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
@@ -20,24 +21,31 @@ import { openRight, storeRight } from "./right-control.js";
 import { langName, languageName, openProject, sameAsTag } from "./shared.js";
 
 const EVENTS = [
-  { id: "translation.updated", label: "Text changes" },
-  { id: "key.created", label: "Key added" },
-  { id: "key.updated", label: "Key renamed" },
-  { id: "key.deleted", label: "Key deleted" },
-  { id: "key.restored", label: "Key restored" },
-  { id: "bulk.completed", label: "Many at once" },
-  { id: "import.completed", label: "Import done" },
-  { id: "translate.completed", label: "AI done" },
-  { id: "comment.created", label: "Comment written" },
-  { id: "comment.resolved", label: "Comments resolved" },
-  { id: "delivery.published", label: "Delivery published" },
-].map((e) => ({ ...e, tip: e.id }));
+  "translation.updated",
+  "key.created",
+  "key.updated",
+  "key.deleted",
+  "key.restored",
+  "bulk.completed",
+  "import.completed",
+  "translate.completed",
+  "comment.created",
+  "comment.resolved",
+  "delivery.published",
+].map((id) => ({
+  id,
+  tip: id,
+  get label() {
+    return t(`settings.event.${id}`);
+  },
+}));
 
 // What a webhook hears about, in the words of its form: "Text changes, key added", or "Every change".
 export function heard(events) {
   const labels = EVENTS.filter((e) => events.includes(e.id)).map((e) => e.label);
-  if (labels.length === EVENTS.length) return "Every change";
-  return labels.map((label, i) => (i && !label.startsWith("AI") ? label[0].toLowerCase() + label.slice(1) : label)).join(", ");
+  if (labels.length === EVENTS.length) return t("settings.everyChange");
+  // in the middle of a line only what is written in capitals, such as AI, begins with one
+  return listOf(labels.map((label, i) => (i && !/^\p{Lu}{2}/u.test(label) ? label[0].toLowerCase() + label.slice(1) : label)), "unit");
 }
 
 // deliveries drawn in a webhook's row, and webhooks whose deliveries are read side by side
@@ -53,12 +61,14 @@ export function webhookPatch(hook, url, events) {
 
 // ---------- API keys ----------
 
+const code = (words) => html`<code class="inline">${words}</code>`;
+
 const keyForm = () => {
   const id = nextId("key");
   return makerForm({
-    fields: html`<div class="field field--block"><label for="${id}">Name</label><input id="${id}" name="name" placeholder="Website" maxlength="100" autocomplete="off" /></div>`,
-    end: choices("scope", "What it can do", SCOPES, ["read"]),
-    submit: "Make",
+    fields: html`<div class="field field--block"><label for="${id}">${t("word.name")}</label><input id="${id}" name="name" placeholder="${t("settings.key.example")}" maxlength="100" autocomplete="off" /></div>`,
+    end: choices("scope", t("settings.key.can"), SCOPES, ["read"]),
+    submit: t("do.make"),
   });
 };
 
@@ -66,7 +76,7 @@ const keyRow = (k) => html`<li data-id="${k.id}">
   <span class="shape s-cookie6 l-amber" aria-hidden="true">${icon("key")}</span>
   ${createdCell(k.name, k, "key", ageLine(k))}
   ${scopeIcons(k.scopes || [])}
-  <button type="button" class="btn btn--text" data-drop aria-label="Revoke ${k.name}"><span data-word>Revoke</span></button>
+  <button type="button" class="btn btn--text" data-drop aria-label="${t("settings.key.revoke", { name: k.name })}"><span data-word>${t("do.revoke")}</span></button>
 </li>`;
 
 function keysTile(ctx, slug) {
@@ -76,12 +86,12 @@ function keysTile(ctx, slug) {
     form: keyForm,
     body: (fd) => {
       const scopes = fd.getAll("scope").map(String);
-      if (!scopes.length) throw fieldError("scope", "Let it read, write or translate.");
+      if (!scopes.length) throw fieldError("scope", t("settings.key.needsScope"));
       return { name: String(fd.get("name") || "").trim() || "key", scopes: scopes.join(",") };
     },
-    fresh: (k) => freshSecret(k.key, { label: "Copy key", note: html`<code class="inline">LOCODECK_API_KEY</code> for the CLI, <code class="inline">apiKey</code> for the SDK.` }),
+    fresh: (k) => freshSecret(k.key, { label: t("settings.key.copy"), note: rich("settings.key.where", { code }) }),
     row: keyRow,
-    empty: "For the CLI, CI and your website.",
+    empty: t("settings.key.none"),
     what: (k) => k.name,
   });
 }
@@ -104,18 +114,18 @@ const arrived = (d) => d.status >= 200 && d.status < 300 && !d.error;
 function hookForm(hook = null) {
   const id = nextId("hook");
   return makerForm({
-    fields: html`<div class="field field--block"><label for="${id}">Send to</label><input id="${id}" name="url" type="url" inputmode="url" placeholder="https://example.com/hook" value="${hook?.url || ""}" maxlength="1000" autocomplete="off" spellcheck="false" autocapitalize="off" /></div>`,
-    end: choices("event", "When", EVENTS, hook ? hook.events || [] : ["translation.updated"]),
-    submit: hook ? "Save" : "Add",
-    cancel: hook ? "Cancel" : "",
+    fields: html`<div class="field field--block"><label for="${id}">${t("settings.hook.to")}</label><input id="${id}" name="url" type="url" inputmode="url" placeholder="https://example.com/hook" value="${hook?.url || ""}" maxlength="1000" autocomplete="off" spellcheck="false" autocapitalize="off" /></div>`,
+    end: choices("event", t("settings.hook.when"), EVENTS, hook ? hook.events || [] : ["translation.updated"]),
+    submit: t(hook ? "do.save" : "do.add"),
+    cancel: hook ? t("do.cancel") : "",
   });
 }
 
 function hookBody(fd) {
   const url = String(fd.get("url") || "").trim();
   const events = fd.getAll("event").map(String);
-  if (!/^https?:\/\//i.test(url)) throw fieldError("url", "Start it with https://");
-  if (!events.length) throw fieldError("event", "Choose when to send.");
+  if (!/^https?:\/\//i.test(url)) throw fieldError("url", t("settings.hook.https"));
+  if (!events.length) throw fieldError("event", t("settings.hook.needsEvent"));
   return { url, events };
 }
 
@@ -123,18 +133,18 @@ function hookBody(fd) {
 // that did not. All of them are one press away.
 function beats(log) {
   if (!log) return html`<span class="beats"></span>`;
-  if (!log.length) return html`<span class="t-label">Nothing sent yet</span>`;
+  if (!log.length) return html`<span class="t-label">${t("settings.hook.nothing")}</span>`;
   const last = log.slice(0, BEATS).reverse();
-  return html`<span class="beats" role="img" aria-label="${last.filter(arrived).length} of the last ${last.length} arrived">${last.map((d) => html`<i class="${arrived(d) ? "is-good" : "is-bad"}"></i>`)}</span>`;
+  return html`<span class="beats" role="img" aria-label="${t("settings.hook.lately", { n: last.filter(arrived).length, all: last.length })}">${last.map((d) => html`<i class="${arrived(d) ? "is-good" : "is-bad"}"></i>`)}</span>`;
 }
 
 const hookRow = (w, log) => {
   const host = hostOf(w.url);
   return html`<li class="hook" data-id="${w.id}">
-    ${switchButton({ checked: w.active, label: `Send to ${host}`, attrs: "data-flip" })}
-    <span class="hook__main">${createdCell(html`<button type="button" class="hook__open" data-log data-tip="${w.url}" aria-label="Deliveries to ${shortUrl(w.url)}">${shortUrl(w.url)}</button>`, w, "webhook", `${heard(w.events || [])}, since ${fmtDay(w.created_at)}`)}<span data-beats>${beats(log)}</span></span>
-    <button type="button" class="btn" data-test>${icon("send")}<span>Test</span></button>
-    <button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="More for ${shortUrl(w.url)}">${icon("more-horizontal")}</button>
+    ${switchButton({ checked: w.active, label: t("settings.hook.sendTo", { host }), attrs: "data-flip" })}
+    <span class="hook__main">${createdCell(html`<button type="button" class="hook__open" data-log data-tip="${w.url}" aria-label="${t("settings.hook.logOf", { url: shortUrl(w.url) })}">${shortUrl(w.url)}</button>`, w, "webhook", t("settings.hook.since", { events: heard(w.events || []), day: fmtDay(w.created_at) }))}<span data-beats>${beats(log)}</span></span>
+    <button type="button" class="btn" data-test>${icon("send")}<span>${t("settings.hook.test")}</span></button>
+    <button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="${t("do.moreFor", { name: shortUrl(w.url) })}">${icon("more-horizontal")}</button>
   </li>`;
 };
 
@@ -150,10 +160,10 @@ function hooksTile(ctx, slug) {
     path,
     form: hookForm,
     body: hookBody,
-    busy: "Adding",
-    fresh: (w) => freshSecret(w.secret, { label: "Copy secret", note: html`It signs every call, in <code class="inline">x-locodeck-signature</code>.` }),
+    busy: t("doing.adding"),
+    fresh: (w) => freshSecret(w.secret, { label: t("settings.hook.copySecret"), note: rich("settings.hook.secret", { code }) }),
     row: (w) => hookRow(w, logs.get(w.id)),
-    empty: "Tell your server when a text changes.",
+    empty: t("settings.hook.none"),
     what: (w) => hostOf(w.url),
     onPaint: (items) => readLogs(items.filter((w) => !logs.has(w.id))),
   });
@@ -178,16 +188,16 @@ function hooksTile(ctx, slug) {
     return r;
   };
 
-  const logRow = (d) => html`<li>${chip(d.status ? String(d.status) : "Failed", arrived(d) ? "good" : "bad", { icon: arrived(d) ? "check" : "alert-triangle" })}<span class="grow"><b class="mono">${d.event}</b><span class="t-label">${timeAgo(d.created_at)}${d.error ? `, ${d.error}` : ""}</span></span></li>`;
+  const logRow = (d) => html`<li>${chip(d.status ? String(d.status) : t("settings.hook.failed"), arrived(d) ? "good" : "bad", { icon: arrived(d) ? "check" : "alert-triangle" })}<span class="grow"><b class="mono">${d.event}</b><span class="t-label">${timeAgo(d.created_at)}${d.error ? `, ${d.error}` : ""}</span></span></li>`;
   const openLog = async (w) => {
-    const paint = (d, log) => setHtml(d.body, log.length ? html`<ul class="log">${log.map(logRow)}</ul>` : html`<p class="t-sub">Nothing sent yet.</p>`);
+    const paint = (d, log) => setHtml(d.body, log.length ? html`<ul class="log">${log.map(logRow)}</ul>` : html`<p class="t-sub">${t("settings.hook.nothingYet")}</p>`);
     const d = openDialog({
-      title: "Deliveries",
+      title: t("settings.hook.log"),
       description: w.url,
       size: "lg",
-      submitLabel: "Send a test",
-      submitBusyLabel: "Sending",
-      cancelLabel: "Close",
+      submitLabel: t("settings.hook.sendTest"),
+      submitBusyLabel: t("doing.sending"),
+      cancelLabel: t("do.close"),
       body: bones(3),
       onSubmit: async () => {
         await test(w);
@@ -220,7 +230,7 @@ function hooksTile(ctx, slug) {
     form.addEventListener("keydown", (e) => e.key === "Escape" && back());
     wireMaker(form, {
       signal,
-      busy: "Saving",
+      busy: t("doing.saving"),
       send: async (fd) => {
         const { url, events } = hookBody(fd);
         await api(`${path}/${enc(w.id)}`, { method: "PATCH", body: webhookPatch(w, url, events) });
@@ -247,33 +257,34 @@ function hooksTile(ctx, slug) {
           w.active = next;
         } catch (err) {
           btn.setAttribute("aria-checked", String(!next));
-          if (!signal.aborted) toastError(err, "Didn’t change");
+          if (!signal.aborted) toastError(err, t("oops.change"));
         }
       } else if (btn.matches("[data-test]")) {
         setBusy(btn, true);
         try {
           const r = await test(w);
           if (signal.aborted) return;
-          if (arrived(r)) toast("It arrived", { detail: `${hostOf(w.url)} answered ${r.status}` });
-          else toast("It didn’t arrive", { type: "error", detail: r.error || `${hostOf(w.url)} answered ${r.status}` });
+          const answered = t("settings.hook.answered", { host: hostOf(w.url), status: String(r.status) });
+          if (arrived(r)) toast(t("settings.hook.arrived"), { detail: answered });
+          else toast(t("settings.hook.notArrived"), { type: "error", detail: r.error || answered });
         } catch (err) {
-          if (!signal.aborted) toastError(err, "It didn’t arrive");
+          if (!signal.aborted) toastError(err, t("settings.hook.notArrived"));
         } finally {
           setBusy(btn, false);
         }
       } else {
         openMenu(btn, {
           align: "end",
-          label: `More for ${hostOf(w.url)}`,
+          label: t("do.moreFor", { name: hostOf(w.url) }),
           items: [
-            { label: "Deliveries", icon: "history", onSelect: () => openLog(w) },
-            { label: "Edit", icon: "pencil", onSelect: () => edit(w) },
+            { label: t("settings.hook.log"), icon: "history", onSelect: () => openLog(w) },
+            { label: t("do.edit"), icon: "pencil", onSelect: () => edit(w) },
             {
-              label: "Delete",
+              label: t("do.delete"),
               icon: "trash",
               danger: true,
-              ask: "Sure?",
-              onSelect: () => list.remove(String(w.id)).catch((err) => signal.aborted || toastError(err, "Didn’t delete")),
+              ask: t("sure.ask"),
+              onSelect: () => list.remove(String(w.id)).catch((err) => signal.aborted || toastError(err, t("oops.delete"))),
             },
           ],
         });
@@ -291,10 +302,10 @@ function hooksTile(ctx, slug) {
 function mate(p, { you, opens }) {
   const name = personLabel(p);
   const inside = p.inside !== false;
-  const can = p.role === "owner" ? html`<small>Owner</small>` : p.suspended ? html`<small>No seat</small>` : inside ? rightMarkup(p) : html`<small>Not here</small>`;
-  const face = html`${personShape({ id: p.user_id, name: p.name, email: p.email })}<span class="truncate">${you ? "You" : name}</span>${can}`;
+  const can = p.role === "owner" ? html`<small>${t("team.owner")}</small>` : p.suspended ? html`<small>${t("settings.people.noSeat")}</small>` : inside ? rightMarkup(p) : html`<small>${t("settings.people.out")}</small>`;
+  const face = html`${personShape({ id: p.user_id, name: p.name, email: p.email })}<span class="truncate">${you ? t("word.you") : name}</span>${can}`;
   return opens && p.role !== "owner"
-    ? html`<button type="button" class="mate${inside ? "" : " is-out"}" data-person="${p.user_id}" aria-haspopup="dialog" aria-label="${name}: ${inside ? rightSays(p) : "Not in this project"}" data-tip="${p.email || name}">${face}</button>`
+    ? html`<button type="button" class="mate${inside ? "" : " is-out"}" data-person="${p.user_id}" aria-haspopup="dialog" aria-label="${name}: ${inside ? rightSays(p) : t("settings.people.notIn")}" data-tip="${p.email || name}">${face}</button>`
     : html`<span class="mate">${face}</span>`;
 }
 
@@ -302,22 +313,22 @@ function mate(p, { you, opens }) {
 
 const nameTile = (project, id, isOwner) =>
   isOwner
-    ? html`<form class="tile set__name" data-name novalidate><label class="t-title" for="${id}">Name</label><input class="t-display" id="${id}" name="name" value="${project.name}" maxlength="200" autocomplete="off" /><button type="submit" class="btn btn--primary" hidden><span>Save</span></button></form>`
-    : html`<section class="tile set__name"><h2 class="t-title">Name</h2><p class="t-display">${project.name}</p></section>`;
+    ? html`<form class="tile set__name" data-name novalidate><label class="t-title" for="${id}">${t("word.name")}</label><input class="t-display" id="${id}" name="name" value="${project.name}" maxlength="200" autocomplete="off" /><button type="submit" class="btn btn--primary" hidden><span>${t("do.save")}</span></button></form>`
+    : html`<section class="tile set__name"><h2 class="t-title">${t("word.name")}</h2><p class="t-display">${project.name}</p></section>`;
 
 const glossaryTile = (slug) =>
-  html`<a class="tile tile--lang l-violet set__words" href="#/p/${enc(slug)}/glossary"><h2 class="t-head">Glossary</h2><p class="t-display num" data-words></p></a>`;
+  html`<a class="tile tile--lang l-violet set__words" href="#/p/${enc(slug)}/glossary"><h2 class="t-head">${t("word.glossary")}</h2><p class="t-display num" data-words></p></a>`;
 
-export const wordCount = (n) => html`${fmtNumber(n)}<small> ${n === 1 ? "word" : "words"}</small>`;
+export const wordCount = (n) => rich("settings.words", { n, small: (words) => html`<small>${words}</small>` });
 
 const aboutTile = (project, id) =>
-  html`<form class="tile set__about" data-about novalidate><label class="t-head" for="${id}">About this app</label><textarea id="${id}" name="about" rows="3" maxlength="500" placeholder="Bus tickets for commuters. Friendly, short sentences." aria-describedby="${id}-why">${project.about}</textarea><div class="set__save"><p class="t-label" id="${id}-why">AI reads this before it translates.</p><button type="submit" class="btn btn--primary" hidden><span>Save</span></button></div></form>`;
+  html`<form class="tile set__about" data-about novalidate><label class="t-head" for="${id}">${t("settings.about.title")}</label><textarea id="${id}" name="about" rows="3" maxlength="500" placeholder="${t("settings.about.example")}" aria-describedby="${id}-why">${project.about}</textarea><div class="set__save"><p class="t-label" id="${id}-why">${t("settings.about.why")}</p><button type="submit" class="btn btn--primary" hidden><span>${t("do.save")}</span></button></div></form>`;
 
 // for whoever may not change it, and only when there is something to read
-const aboutRead = (project) => (project.about ? html`<section class="tile set__about"><h2 class="t-head">About this app</h2><p class="set__said">${project.about}</p></section>` : "");
+const aboutRead = (project) => (project.about ? html`<section class="tile set__about"><h2 class="t-head">${t("settings.about.title")}</h2><p class="set__said">${project.about}</p></section>` : "");
 
 const autoTile = (on) =>
-  html`<section class="tile tile--lang set__auto ${on ? "l-mint" : "l-off"}" data-auto>${wave(on ? 100 : 0, "xl")}<h2 class="t-head">Auto-fill new strings</h2><div class="row">${switchButton({ checked: on, label: "Auto-fill new strings", size: "xl", cls: "switch--lang" })}<b class="t-title" data-word>${on ? "On" : "Off"}</b></div></section>`;
+  html`<section class="tile tile--lang set__auto ${on ? "l-mint" : "l-off"}" data-auto>${wave(on ? 100 : 0, "xl")}<h2 class="t-head">${t("settings.auto")}</h2><div class="row">${switchButton({ checked: on, label: t("settings.auto"), size: "xl", cls: "switch--lang" })}<b class="t-title" data-word>${t(on ? "word.on" : "word.off")}</b></div></section>`;
 
 // ---------- a note for each language ----------
 
@@ -329,33 +340,33 @@ const notable = (project) => project.languages.filter((l) => !l.is_base && typeo
 
 const noteField = (l) => {
   const id = nextId("note");
-  return html`<form class="note ${langClass(l.tag)}" data-note="${l.tag}" novalidate>${langShape(l.tag)}<label for="${id}">${langName(l)}</label><textarea id="${id}" name="note" rows="1" maxlength="500" placeholder="Informal, short words" lang="en" dir="auto">${l.note}</textarea><button type="submit" class="btn btn--lang btn--sm" hidden><span>Save</span></button></form>`;
+  return html`<form class="note ${langClass(l.tag)}" data-note="${l.tag}" novalidate>${langShape(l.tag)}<label for="${id}">${langName(l)}</label><textarea id="${id}" name="note" rows="1" maxlength="500" placeholder="${t("settings.notes.example")}" lang="${language()}" dir="auto">${l.note}</textarea><button type="submit" class="btn btn--lang btn--sm" hidden><span>${t("do.save")}</span></button></form>`;
 };
 
 const notesTile = (project) => {
   const all = notable(project);
   const shown = all.length > NOTES ? all.filter((l) => l.note) : all;
-  return html`<section class="tile set__notes" data-notes><div class="set__head"><h2 class="t-head">Notes on languages</h2>${all.length > shown.length ? html`<button type="button" class="btn btn--lg" data-more-notes aria-haspopup="menu" aria-expanded="false">${icon("plus")}<span>Add</span></button>` : ""}</div><div class="notes">${shown.map(noteField)}</div><p class="t-label">AI reads them before it translates.</p></section>`;
+  return html`<section class="tile set__notes" data-notes><div class="set__head"><h2 class="t-head">${t("settings.notes.title")}</h2>${all.length > shown.length ? html`<button type="button" class="btn btn--lg" data-more-notes aria-haspopup="menu" aria-expanded="false">${icon("plus")}<span>${t("do.add")}</span></button>` : ""}</div><div class="notes">${shown.map(noteField)}</div><p class="t-label">${t("settings.notes.why")}</p></section>`;
 };
 
 const notesRead = (project) => {
   const noted = notable(project).filter((l) => l.note);
-  return noted.length ? html`<section class="tile set__notes"><h2 class="t-head">Notes on languages</h2><dl class="notes">${noted.map((l) => html`<div class="note ${langClass(l.tag)}">${langShape(l.tag)}<dt>${langName(l)}</dt><dd dir="auto">${l.note}</dd></div>`)}</dl></section>` : "";
+  return noted.length ? html`<section class="tile set__notes"><h2 class="t-head">${t("settings.notes.title")}</h2><dl class="notes">${noted.map((l) => html`<div class="note ${langClass(l.tag)}">${langShape(l.tag)}<dt>${langName(l)}</dt><dd dir="auto">${l.note}</dd></div>`)}</dl></section>` : "";
 };
 
 // ---------- the memory ----------
 
 const memoryTile = (project, isOwner) =>
-  html`<section class="tile tile--lang l-amber set__memory" data-memory><div class="set__head"><h2 class="t-head">Memory</h2>${isOwner ? html`<a class="btn btn--lang btn--icon btn--lg" href="#/memory" aria-label="Open the memory" data-tip="Open">${icon("library")}</a>` : ""}</div>
+  html`<section class="tile tile--lang l-amber set__memory" data-memory><div class="set__head"><h2 class="t-head">${t("shell.memory")}</h2>${isOwner ? html`<a class="btn btn--lang btn--icon btn--lg" href="#/memory" aria-label="${t("settings.memory.open")}" data-tip="${t("do.open")}">${icon("library")}</a>` : ""}</div>
     <div class="set__flips">${[
-      ["memory_fill", "Fills what was approved before"],
-      ["shares_memory", "Gives its texts to other projects"],
+      ["memory_fill", t("settings.memory.fills")],
+      ["shares_memory", t("settings.memory.gives")],
     ].map(([field, label]) => html`<div class="set__flip"><b>${label}</b>${switchButton({ checked: project[field], label, cls: "switch--lang", attrs: `data-field="${field}"` })}</div>`)}</div></section>`;
 
 export async function render(ctx) {
   const { slug } = ctx.params;
-  ctx.setTitle("Settings");
-  setHtml(ctx.root, html`${pageBar({ title: "Settings" })}<div class="set" aria-busy="true"><div class="tile bone set__name"></div><div class="tile bone set__words"></div><div class="tile bone set__about"></div><div class="tile bone set__auto"></div></div>`);
+  ctx.setTitle(t("shell.settings"));
+  setHtml(ctx.root, html`${pageBar({ title: t("shell.settings") })}<div class="set" aria-busy="true"><div class="tile bone set__name"></div><div class="tile bone set__words"></div><div class="tile bone set__about"></div><div class="tile bone set__auto"></div></div>`);
 
   const loaded = await openProject(ctx);
   if (!loaded) return;
@@ -367,11 +378,11 @@ export async function render(ctx) {
   const ownerName = personLabel(project.owner);
   const { signal } = ctx;
   const nameId = nextId("name");
-  ctx.setTitle("Settings", project.name);
+  ctx.setTitle(t("shell.settings"), project.name);
 
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Settings", before: isOwner ? "" : chip(`${ownerName}’s project`, "big"), actions: html`<span class="chip chip--big mono">${project.slug}${copyButton(project.slug, { label: "Copy the project’s ID", size: "sm" })}</span>` })}
+    html`${pageBar({ title: t("shell.settings"), before: isOwner ? "" : chip(t("settings.ownedBy", { owner: ownerName }), "big"), actions: html`<span class="chip chip--big mono">${project.slug}${copyButton(project.slug, { label: t("settings.copyId"), size: "sm" })}</span>` })}
     <div class="set">
       ${nameTile(project, nameId, isOwner)}
       ${glossaryTile(slug)}
@@ -379,9 +390,9 @@ export async function render(ctx) {
       ${!manages ? notesRead(project) : notable(project).length ? notesTile(project) : ""}
       ${manages && project.memory_fill !== undefined ? memoryTile(project, isOwner) : ""}
       ${manages && hasChecks(project) ? checksTile(project) : ""}
-      ${edits ? ownedTile({ id: "keys", title: "API keys" }) : ""}
-      ${manages ? ownedTile({ id: "hooks", title: "Webhooks" }) : ""}
-      <section class="tile tile--lang l-coral set__people"><h2 class="t-head">People</h2><div class="crew" data-crew>${bones(1)}</div>${isOwner ? html`<a class="btn btn--lang btn--lg" href="#/team?project=${enc(slug)}">${icon("user-plus")}<span>Invite</span></a>` : ""}</section>
+      ${edits ? ownedTile({ id: "keys", title: t("plan.apiKeysAll") }) : ""}
+      ${manages ? ownedTile({ id: "hooks", title: t("settings.hooks") }) : ""}
+      <section class="tile tile--lang l-coral set__people"><h2 class="t-head">${t("settings.people.title")}</h2><div class="crew" data-crew>${bones(1)}</div>${isOwner ? html`<a class="btn btn--lang btn--lg" href="#/team?project=${enc(slug)}">${icon("user-plus")}<span>${t("do.invite")}</span></a>` : ""}</section>
       <section class="set__end" data-end></section>
     </div>`,
   );
@@ -433,7 +444,7 @@ export async function render(ctx) {
         e.preventDefault();
         const now = input.value.trim();
         if (save.hidden || save.dataset.busy) return;
-        setBusy(save, true, "Saving");
+        setBusy(save, true, t("doing.saving"));
         try {
           sent = { text: now, answer: api(path, { method: "PATCH", body: { [name]: now } }) };
           await sent.answer;
@@ -441,7 +452,7 @@ export async function render(ctx) {
           input.defaultValue = now;
           invalidateProject(slug);
           onSaved(now);
-          if (!signal.aborted) announce("Saved");
+          if (!signal.aborted) announce(t("word.saved"));
         } catch (err) {
           if (!signal.aborted || leaves) toastError(err, failed);
         } finally {
@@ -458,19 +469,19 @@ export async function render(ctx) {
     savedField($("[data-name]"), {
       name: "name",
       needed: true,
-      failed: "Didn’t rename",
+      failed: t("oops.rename"),
       onSaved: (name) => {
         invalidateProjects();
-        if (!signal.aborted) ctx.setTitle("Settings", name);
+        if (!signal.aborted) ctx.setTitle(t("shell.settings"), name);
       },
     });
   }
-  if (manages) savedField($("[data-about]"), { name: "about", leaves: true, failed: "Didn’t save" });
+  if (manages) savedField($("[data-about]"), { name: "about", leaves: true, failed: t("oops.save") });
 
   const notes = $("[data-notes]");
   const wireNote = (form) => {
     const of = project.languages.find((l) => l.tag === form.dataset.note);
-    savedField(form, { name: "note", of, path: projectPath(slug, `/languages/${enc(of.tag)}`), leaves: true, failed: `The note on ${languageName(of.tag)} didn’t save` });
+    savedField(form, { name: "note", of, path: projectPath(slug, `/languages/${enc(of.tag)}`), leaves: true, failed: t("settings.notes.notSaved", { language: languageName(of.tag) }) });
   };
   for (const form of ctx.root.querySelectorAll("form[data-note]")) wireNote(form);
   notes?.querySelector("[data-more-notes]")?.addEventListener("click", (e) => {
@@ -478,17 +489,17 @@ export async function render(ctx) {
     const there = new Set([...notes.querySelectorAll("[data-note]")].map((form) => form.dataset.note));
     openMenu(btn, {
       align: "end",
-      label: "Languages",
+      label: t("word.languages"),
       search: true,
-      searchPlaceholder: "Name or tag",
+      searchPlaceholder: t("languages.find"),
       items: notable(project)
         .filter((l) => !there.has(l.tag))
         .map((l) => {
-          const english = languageName(l.tag);
+          const here = languageName(l.tag);
           return {
             label: langName(l),
-            description: sameAsTag(english, langName(l)) ? "" : english,
-            keywords: l.tag,
+            description: sameAsTag(here, langName(l)) ? "" : here,
+            keywords: `${languageName(l.tag, "en")} ${l.tag}`,
             lead: langShape(l.tag),
             onSelect: () => {
               const form = el(noteField(l));
@@ -519,7 +530,7 @@ export async function render(ctx) {
     auto.classList.toggle("l-off", !on);
     auto.querySelector(".wave").style.setProperty("--level", on ? 100 : 0);
     auto.querySelector(".switch").setAttribute("aria-checked", String(on));
-    auto.querySelector("[data-word]").textContent = on ? "On" : "Off";
+    auto.querySelector("[data-word]").textContent = t(on ? "word.on" : "word.off");
   };
   auto?.querySelector(".switch").addEventListener(
     "click",
@@ -534,7 +545,7 @@ export async function render(ctx) {
         project.auto_mt = !next;
         if (signal.aborted) return;
         paintAuto(!next);
-        toastError(err, "Didn’t change");
+        toastError(err, t("oops.change"));
       }
     },
     { signal },
@@ -556,7 +567,7 @@ export async function render(ctx) {
       project[field] = !next;
       if (signal.aborted) return;
       btn.setAttribute("aria-checked", String(!next));
-      toastError(err, "Didn’t change");
+      toastError(err, t("oops.change"));
     }
   }, { signal });
   const checks = $("[data-checks]");
@@ -604,7 +615,7 @@ export async function render(ctx) {
       who: name,
       project,
       access: p.inside ? p : startingRight(p.projects),
-      saveLabel: p.inside ? "Save" : "Add",
+      saveLabel: t(p.inside ? "do.save" : "do.add"),
       onSave: async (access) => {
         await store(access);
         announce(`${name}: ${rightSays(access)}`);
@@ -612,7 +623,7 @@ export async function render(ctx) {
       onOut: p.inside
         ? async () => {
             await store(null);
-            toast(`${name} is out`, { type: "info", detail: "Still has a seat on your team." });
+            toast(t("settings.people.gone", { name }), { type: "info", detail: t("settings.people.goneText") });
           }
         : null,
     });
@@ -629,7 +640,7 @@ export async function render(ctx) {
   // ---------- the way out ----------
 
   const end = $("[data-end]");
-  const [endWord, endIcon] = isOwner ? ["Delete project", "trash"] : ["Leave project", "log-out"];
+  const [endWord, endIcon] = isOwner ? [t("settings.delete"), "trash"] : [t("settings.leave"), "log-out"];
   const shutEnd = (focus = true) => {
     setHtml(end, html`<button type="button" class="btn btn--bad btn--lg" data-open>${icon(endIcon)}<span>${endWord}</span></button>`);
     if (focus) end.querySelector("button").focus({ preventScroll: true });
@@ -637,8 +648,8 @@ export async function render(ctx) {
   const deleteForm = () => {
     const id = nextId("gone");
     return html`<form class="set__out in" novalidate>
-      <div class="field field--block"><label for="${id}">Type ${slug} to delete ${plural(project.key_count, "string")} in ${plural(project.languages.length, "language")}</label><input class="mono" id="${id}" name="typed" autocomplete="off" spellcheck="false" autocapitalize="off" /></div>
-      <button type="submit" class="btn btn--danger btn--lg" disabled><span>Delete</span></button><button type="button" class="btn btn--text btn--lg" data-keep>Keep</button>
+      <div class="field field--block"><label for="${id}">${t("settings.deleteAsk", { slug, n: project.key_count, languages: project.languages.length })}</label><input class="mono" id="${id}" name="typed" autocomplete="off" spellcheck="false" autocapitalize="off" /></div>
+      <button type="submit" class="btn btn--danger btn--lg" disabled><span>${t("do.delete")}</span></button><button type="button" class="btn btn--text btn--lg" data-keep>${t("do.keep")}</button>
       ${errorBox({ box: true })}
     </form>`;
   };
@@ -652,8 +663,8 @@ export async function render(ctx) {
     const ownerId = projects.find((p) => p.slug === slug)?.owner?.id;
     const last = projects.filter((p) => p.owner?.id === ownerId).length === 1;
     return html`<form class="set__out in" novalidate>
-      <div class="chips">${myKeys ? chip(`${fmtNumber(myKeys)} ${myKeys === 1 ? "key stops" : "keys stop"}`, "warn", { icon: "key" }) : ""}${myHooks ? chip(`${fmtNumber(myHooks)} ${myHooks === 1 ? "webhook stops" : "webhooks stop"}`, "warn", { icon: "webhook" }) : ""}${last ? chip(`You leave ${ownerName}’s team`, "warn", { icon: "users" }) : ""}${chip("What you wrote stays", "", { icon: "check" })}</div>
-      <button type="submit" class="btn btn--danger btn--lg"><span>Leave</span></button><button type="button" class="btn btn--text btn--lg" data-keep>Stay</button>
+      <div class="chips">${myKeys ? chip(t("settings.keysStop", { n: myKeys }), "warn", { icon: "key" }) : ""}${myHooks ? chip(t("settings.hooksStop", { n: myHooks }), "warn", { icon: "webhook" }) : ""}${last ? chip(t("settings.leaveTeam", { owner: ownerName }), "warn", { icon: "users" }) : ""}${chip(t("settings.wordsStay"), "", { icon: "check" })}</div>
+      <button type="submit" class="btn btn--danger btn--lg"><span>${t("do.leave")}</span></button><button type="button" class="btn btn--text btn--lg" data-keep>${t("settings.stay")}</button>
       ${errorBox({ box: true })}
     </form>`;
   };
@@ -670,14 +681,14 @@ export async function render(ctx) {
     form.addEventListener("keydown", (e) => e.key === "Escape" && !submit.dataset.busy && shutEnd());
     wireMaker(form, {
       signal,
-      busy: isOwner ? "Deleting" : "Leaving",
+      busy: t(isOwner ? "doing.deleting" : "doing.leaving"),
       send: async () => {
         if (isOwner) await api(projectPath(slug), { method: "DELETE" });
         else await api(projectPath(slug, `/members/${enc((await getMe()).id)}`), { method: "DELETE" });
       },
       onDone: () => {
         forgetProject(slug);
-        toast(isOwner ? `${project.name} is gone` : `You left ${project.name}`, { type: "info" });
+        toast(t(isOwner ? "settings.deleted" : "projects.left", { name: project.name }), { type: "info" });
         navigate("#/projects");
       },
     });

@@ -2,9 +2,10 @@
 // and an open string shows which of its words it holds. A word is added above the list and changed
 // where it stands, by whoever may edit; for everybody else it is a list to read.
 import { api, projectPath } from "../api.js";
+import { t } from "../i18n.js";
 import { may, mayWrite, writable } from "../rights.js";
 import { termKey } from "../terms.js";
-import { debounce, el, fmtNumber, fold, html, nextId, plural, setHtml } from "../ui/dom.js";
+import { debounce, el, fmtNumber, fold, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -50,11 +51,11 @@ const wordChip = (l, text) =>
 // `languages` are those of the project without its base language, in their order. A word that cannot be
 // changed is no button.
 export function wordRow(entry, languages, { edits = true } = {}) {
-  const said = entry.keep ? chip("Never translated") : languages.filter((l) => entry.translations[l.tag]).map((l) => wordChip(l, entry.translations[l.tag]));
-  const term = edits ? html`<button type="button" class="word__term" data-edit aria-label="Edit ${entry.term}">${entry.term}</button>` : html`<b class="word__term">${entry.term}</b>`;
+  const said = entry.keep ? chip(t("glossary.keep")) : languages.filter((l) => entry.translations[l.tag]).map((l) => wordChip(l, entry.translations[l.tag]));
+  const term = edits ? html`<button type="button" class="word__term" data-edit aria-label="${t("glossary.edit", { term: entry.term })}">${entry.term}</button>` : html`<b class="word__term">${entry.term}</b>`;
   return html`<div class="word__say">${term}${entry.note ? html`<span class="t-label">${entry.note}</span>` : ""}</div>
     <div class="word__in">${said}</div>
-    ${edits ? html`<button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="More for ${entry.term}">${icon("more-horizontal")}</button>` : ""}`;
+    ${edits ? html`<button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="${t("do.moreFor", { name: entry.term })}">${icon("more-horizontal")}</button>` : ""}`;
 }
 
 // `languages` are the ones whose texts may be written, and `shut` those of the project that may not. A word
@@ -65,24 +66,24 @@ export function wordForm(entry, languages, { shut = [] } = {}) {
   const keeps = !shut.some((l) => entry?.translations[l.tag]);
   return makerForm({
     fields: html`<div class="word__what">
-        <label class="field field--block"><span class="field__label">Word</span><input name="term" value="${entry?.term}" placeholder="stop" maxlength="100" autocomplete="off" autocapitalize="off" /></label>
-        <label class="field field--block"><span class="field__label">Note</span><input name="note" value="${entry?.note}" placeholder="Where a bus stops" maxlength="200" autocomplete="off" /></label>
+        <label class="field field--block"><span class="field__label">${t("glossary.word")}</span><input name="term" value="${entry?.term}" placeholder="${t("glossary.wordExample")}" maxlength="100" autocomplete="off" autocapitalize="off" /></label>
+        <label class="field field--block"><span class="field__label">${t("glossary.note")}</span><input name="note" value="${entry?.note}" placeholder="${t("glossary.noteExample")}" maxlength="200" autocomplete="off" /></label>
       </div>
-      ${keeps ? html`<div class="word__keep">${switchButton({ id, checked: keep, label: "Never translated", attrs: "data-keep" })}<label for="${id}">Never translated</label></div>` : ""}
+      ${keeps ? html`<div class="word__keep">${switchButton({ id, checked: keep, label: t("glossary.keep"), attrs: "data-keep" })}<label for="${id}">${t("glossary.keep")}</label></div>` : ""}
       <div class="word__langs" ${keep ? html`hidden` : ""}>${languages.map(
         (l) => html`<label class="field ${langClass(l.tag)}">${langShape(l.tag, { own: false })}<span class="field__label">${langName(l)}</span><input name="in:${l.tag}" value="${entry?.translations[l.tag]}" lang="${l.tag}" dir="auto" maxlength="100" autocomplete="off" autocapitalize="off" /></label>`,
       )}</div>`,
-    end: entry ? html`<button type="button" class="btn btn--text btn--lg" data-drop aria-label="Delete ${entry.term}"><span data-word>Delete</span></button>` : "",
-    submit: entry ? "Save" : "Add",
-    cancel: entry ? "Cancel" : "",
+    end: entry ? html`<button type="button" class="btn btn--text btn--lg" data-drop aria-label="${t("glossary.delete", { term: entry.term })}"><span data-word>${t("do.delete")}</span></button>` : "",
+    submit: t(entry ? "do.save" : "do.add"),
+    cancel: entry ? t("do.cancel") : "",
   });
 }
 
 // The button beside the title. A glossary that is full says so there.
 export function newWordButton({ count, limit, open }) {
-  if (open) return html`<button type="button" class="btn btn--lg" data-new aria-expanded="true">${icon("x")}<span>Close</span></button>`;
-  if (count >= limit) return html`<button type="button" class="btn btn--lg" data-new disabled><span>Full at ${plural(limit, "word")}</span></button>`;
-  return html`<button type="button" class="btn btn--primary btn--lg" data-new aria-expanded="false">${icon("plus")}<span>New word</span></button>`;
+  if (open) return html`<button type="button" class="btn btn--lg" data-new aria-expanded="true">${icon("x")}<span>${t("do.close")}</span></button>`;
+  if (count >= limit) return html`<button type="button" class="btn btn--lg" data-new disabled><span>${t("glossary.full", { n: limit })}</span></button>`;
+  return html`<button type="button" class="btn btn--primary btn--lg" data-new aria-expanded="false">${icon("plus")}<span>${t("glossary.new")}</span></button>`;
 }
 
 // ---------- the page ----------
@@ -90,8 +91,8 @@ export function newWordButton({ count, limit, open }) {
 export async function render(ctx) {
   const { slug } = ctx.params;
   const { signal } = ctx;
-  ctx.setTitle("Glossary");
-  setHtml(ctx.root, html`${pageBar({ title: "Glossary" })}<section class="tile">${bones(3)}</section>`);
+  ctx.setTitle(t("word.glossary"));
+  setHtml(ctx.root, html`${pageBar({ title: t("word.glossary") })}<section class="tile">${bones(3)}</section>`);
 
   const loaded = await openProject(ctx, "/glossary");
   if (!loaded) return;
@@ -102,14 +103,14 @@ export async function render(ctx) {
   const shut = project.languages.filter((l) => !mayWrite(project.access, l));
   let entries = data;
   let q = "";
-  ctx.setTitle("Glossary", project.name);
+  ctx.setTitle(t("word.glossary"), project.name);
 
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Glossary", actions: html`<span data-top></span>` })}
+    html`${pageBar({ title: t("word.glossary"), actions: html`<span data-top></span>` })}
     <div class="texts">
-      <div class="tools" data-tools hidden><label class="search">${icon("search")}<input type="search" placeholder="Search" aria-label="Search words" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="search__hits num" data-hits aria-hidden="true" hidden></span></label></div>
-      <section class="tile list words" aria-label="Words" data-tile><div data-make hidden></div><ul></ul></section>
+      <div class="tools" data-tools hidden><label class="search">${icon("search")}<input type="search" placeholder="${t("menu.search")}" aria-label="${t("glossary.search")}" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="search__hits num" data-hits aria-hidden="true" hidden></span></label></div>
+      <section class="tile list words" aria-label="${t("glossary.words")}" data-tile><div data-make hidden></div><ul></ul></section>
       <div data-none></div>
     </div>`,
   );
@@ -179,11 +180,11 @@ export async function render(ctx) {
     if (slot.dataset.kind === kind) return;
     slot.dataset.kind = kind;
     if (kind === "match") {
-      setHtml(slot, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: "No match", actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>Show all</button>` }));
+      setHtml(slot, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: t("menu.none"), actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>${t("do.showAll")}</button>` }));
     } else if (kind === "words" && !edits) {
-      setHtml(slot, emptyState({ icon: "book-open", shape: "clover", palette: "lime", title: "No words yet" }));
+      setHtml(slot, emptyState({ icon: "book-open", shape: "clover", palette: "lime", title: t("glossary.none") }));
     } else if (kind === "words") {
-      setHtml(slot, emptyState({ icon: "book-open", shape: "clover", palette: "lime", title: "Your own words", text: "Names that AI must not translate, and words it should always translate your way.", actions: html`<button type="button" class="btn btn--lang btn--lg" data-new>${icon("plus")}<span>New word</span></button>` }));
+      setHtml(slot, emptyState({ icon: "book-open", shape: "clover", palette: "lime", title: t("glossary.empty.title"), text: t("glossary.empty.text"), actions: html`<button type="button" class="btn btn--lang btn--lg" data-new>${icon("plus")}<span>${t("glossary.new")}</span></button>` }));
     } else slot.replaceChildren();
   };
 
@@ -208,10 +209,10 @@ export async function render(ctx) {
   });
   const store = async (form, entry) => {
     const now = read(form);
-    if (!now.term) throw fieldError("term", "Which word?");
+    if (!now.term) throw fieldError("term", t("glossary.needsWord"));
     const taken = () => {
       const twin = entries.find((e) => e.id !== entry?.id && sameTerm(e.term, now.term));
-      return twin && fieldError("term", `${twin.term} is there already.`);
+      return twin && fieldError("term", t("glossary.taken", { term: twin.term }));
     };
     if (taken()) throw taken();
     const patch = wordPatch(entry, now);
@@ -220,11 +221,11 @@ export async function render(ctx) {
       if (!signal.aborted && (err.status === 409 || err.status === 404)) {
         await ask({ signal }).catch(() => {});
         if (!signal.aborted) paint();
-        if (entry && !entries.some((e) => e.id === entry.id)) err = fieldError("term", "Someone deleted this word.");
+        if (entry && !entries.some((e) => e.id === entry.id)) err = fieldError("term", t("glossary.gone"));
         else err = taken() || err;
       }
       // the form was closed before the answer came
-      if (!form.isConnected && err.status !== 401) toastError(err, `Not saved: ${now.term}`);
+      if (!form.isConnected && err.status !== 401) toastError(err, t("glossary.notSaved", { term: now.term }));
       throw err;
     });
     return now;
@@ -254,11 +255,11 @@ export async function render(ctx) {
     wireKeep(form);
     wireMaker(form, {
       signal,
-      busy: "Adding",
+      busy: t("doing.adding"),
       send: () => store(form, null),
       onDone: (sent) => {
         const { id } = entries.find((e) => sameTerm(e.term, sent.term)) || {};
-        announce(`${sent.term} added`);
+        announce(t("glossary.added", { term: sent.term }));
         if (entries.length < limit) {
           // it stays open for the next word, with what was typed for it meanwhile
           setBusy(form.querySelector('[type="submit"]'), false);
@@ -294,7 +295,7 @@ export async function render(ctx) {
     if (signal.aborted) return;
     row.classList.remove("is-open");
     paint();
-    announce(`${entry.term} deleted`);
+    announce(t("glossary.deleted", { term: entry.term }));
     focusWord(next?.dataset.id);
   };
   // The form takes the row's place.
@@ -316,27 +317,27 @@ export async function render(ctx) {
     });
     const drop = form.querySelector("[data-drop]");
     drop.addEventListener("click", async () => {
-      if (!sure(drop, `Delete ${entry.term}`)) return;
+      if (!sure(drop, t("glossary.delete", { term: entry.term }))) return;
       setBusy(drop, true);
       try {
         await remove(entry);
       } catch (err) {
         if (signal.aborted) return;
         setBusy(drop, false);
-        toastError(err, `Still there: ${entry.term}`);
+        toastError(err, t("glossary.stillThere", { term: entry.term }));
       }
     });
-    wireMaker(form, { signal, busy: "Saving", send: () => store(form, entry), onDone: close });
+    wireMaker(form, { signal, busy: t("doing.saving"), send: () => store(form, entry), onDone: close });
     form.elements.term.focus({ preventScroll: true });
     row.scrollIntoView({ block: "nearest" });
   };
   const moreMenu = (btn, entry) =>
     openMenu(btn, {
       align: "end",
-      label: `More for ${entry.term}`,
+      label: t("do.moreFor", { name: entry.term }),
       items: [
-        { label: "Edit", icon: "pencil", onSelect: () => edit(entry) },
-        { label: "Delete", icon: "trash", danger: true, ask: "Sure?", onSelect: () => remove(entry).catch((err) => signal.aborted || toastError(err, `Still there: ${entry.term}`)) },
+        { label: t("do.edit"), icon: "pencil", onSelect: () => edit(entry) },
+        { label: t("do.delete"), icon: "trash", danger: true, ask: t("sure.ask"), onSelect: () => remove(entry).catch((err) => signal.aborted || toastError(err, t("glossary.stillThere", { term: entry.term }))) },
       ],
     });
 
@@ -345,7 +346,7 @@ export async function render(ctx) {
   const show = (text) => {
     q = text;
     paint();
-    if (q) announce(plural(findWords(entries, q).length, "word"));
+    if (q) announce(t("glossary.found", { n: findWords(entries, q).length }));
   };
   const searchSoon = debounce(() => show(search.value.trim()), 120);
   search.addEventListener("input", searchSoon);
