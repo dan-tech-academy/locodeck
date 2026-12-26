@@ -3,9 +3,10 @@
 // server's (worker/routes/comments.ts); who may resolve or delete is worked out here too, so that no button
 // stands there that it would refuse.
 import { api, enc, projectPath } from "../api.js";
+import { listOf, rich, t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
-import { debounce, el, fold, html, modKey, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { debounce, el, fold, html, modKey, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape, personShape } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
@@ -51,9 +52,8 @@ export function commentText({ text, mentions = [] }, me = "") {
   return html`${[...out, linked(text.slice(from))]}`;
 }
 
-const or = new Intl.ListFormat("en", { type: "disjunction" });
 /** What to tell the writer of names that are nobody's in the project; "" when there are none. */
-export const saysNobody = (names = []) => (names.length ? `Nobody here is called ${or.format(names.map((name) => name.replace(/^@/, "")))}` : "");
+export const saysNobody = (names = []) => (names.length ? t("thread.nobody", { names: listOf(names.map((name) => name.replace(/^@/, "")), "disjunction") }) : "");
 
 /**
  * Where the people named in a text stand once it was edited: before the edit they stay, after it they move
@@ -95,12 +95,12 @@ export function peopleFor(people, typed) {
 // ---------- how many ----------
 
 const countOf = (row, tag) => row.comments?.[tag] || 0;
-const threadsSay = (n) => plural(n, "open thread");
+const threadsSay = (n) => t("thread.open", { n });
 
 /** The mark of a string or a cell with open threads, or with a comment that somebody began here. "" without. */
 export const talkMark = ({ open, begun }) =>
   open || begun ? html`<span class="talks" aria-hidden="true">${icon(begun ? "pencil" : "message")}${open ? html`<b class="num">${open}</b>` : ""}</span>` : "";
-export const talkSays = ({ open, begun }) => [open ? threadsSay(open) : "", begun ? "a comment that is not sent" : ""].filter(Boolean).join(", ");
+export const talkSays = ({ open, begun }) => [open ? threadsSay(open) : "", begun ? t("thread.begun") : ""].filter(Boolean).join(", ");
 
 // ---------- the field ----------
 
@@ -114,12 +114,12 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
   const begun = kept.get() || { ...was, whole: false };
   const box = el(html`<div class="say">
     <label class="say__in"><span class="sr-only">${label}</span><textarea rows="1" dir="auto" maxlength="${MOST_LETTERS}" aria-autocomplete="list" aria-controls="${id}"></textarea></label>
-    <div class="chips say__people" id="${id}" role="listbox" aria-label="People in this project" hidden></div>
+    <div class="chips say__people" id="${id}" role="listbox" aria-label="${t("thread.people")}" hidden></div>
     <div class="say__do">
-      <button type="button" class="btn btn--text btn--icon btn--sm" data-at aria-label="Name somebody" data-tip="Name somebody">${icon("at")}</button>
-      ${whole ? html`<button type="button" class="chip chip--tap" data-whole aria-pressed="false">Whole string</button>` : ""}
+      <button type="button" class="btn btn--text btn--icon btn--sm" data-at aria-label="${t("thread.name")}" data-tip="${t("thread.name")}">${icon("at")}</button>
+      ${whole ? html`<button type="button" class="chip chip--tap" data-whole aria-pressed="false">${t("thread.whole")}</button>` : ""}
       <span class="grow"></span>
-      ${onCancel ? html`<button type="button" class="btn btn--text btn--sm" data-cancel>Cancel</button>` : ""}
+      ${onCancel ? html`<button type="button" class="btn btn--text btn--sm" data-cancel>${t("do.cancel")}</button>` : ""}
       <button type="button" class="btn btn--sm" data-send data-tip="${modKey} Enter">${icon(onCancel ? "check" : "send")}<span>${sends}</span></button>
     </div>
     ${errorBox({ box: true })}
@@ -176,7 +176,7 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
     offers.hidden = !offered.length;
     if (offered.length) area.setAttribute("aria-activedescendant", `${id}-${at}`);
     else area.removeAttribute("aria-activedescendant");
-    if (offered.length && !had) announce(plural(offered.length, "person", "people"));
+    if (offered.length && !had) announce(t("thread.offered", { n: offered.length }));
   };
   // Puts something in the place of a part of the text, so that the field's own undo knows it.
   const put = (from, to, text) => {
@@ -227,7 +227,7 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
       [area.value, before, names] = ["", "", []];
     } catch (err) {
       if (box.isConnected) fail(err);
-      else toastError(err, "Comment not sent");
+      else toastError(err, t("thread.notSent"));
     } finally {
       busy = false;
       area.readOnly = false;
@@ -447,13 +447,13 @@ export function projectTalk({ slug, project, signal, onCount }) {
   const cell = (row, tag, { thread: wanted = "" } = {}) => {
     const about = aboutOf(tag);
     const place = placeOf(row, tag);
-    const flip = el(html`<button type="button" class="btn btn--text btn--sm threads__flip" data-tip="Comments" aria-pressed="false">${icon("message")}<b class="num"></b></button>`);
-    const panel = el(html`<section class="threads" aria-label="Comments" tabindex="-1" hidden>
+    const flip = el(html`<button type="button" class="btn btn--text btn--sm threads__flip" data-tip="${t("thread.title")}" aria-pressed="false">${icon("message")}<b class="num"></b></button>`);
+    const panel = el(html`<section class="threads" aria-label="${t("thread.title")}" tabindex="-1" hidden>
       <div data-new></div>
       <ol class="threads__list" data-open></ol>
       <button type="button" class="btn btn--text btn--sm threads__more" data-talk="settled" aria-expanded="false" hidden>${icon("check")}<span></span>${icon("chevron-down")}</button>
       <ol class="threads__list" data-settled hidden></ol>
-      <button type="button" class="btn btn--text btn--sm threads__more" data-talk="older" hidden><span>Older</span></button>
+      <button type="button" class="btn btn--text btn--sm threads__more" data-talk="older" hidden><span>${t("thread.older")}</span></button>
       <div data-state></div>
     </section>`);
     const $ = (sel) => panel.querySelector(sel);
@@ -475,7 +475,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
     };
     const paintFlip = () => {
       const n = openHere();
-      flip.setAttribute("aria-label", n ? `Comments, ${n} open` : "Comments");
+      flip.setAttribute("aria-label", n ? t("thread.titleOpen", { n }) : t("thread.title"));
       flip.querySelector("b").textContent = n || "";
     };
 
@@ -495,13 +495,13 @@ export function projectTalk({ slug, project, signal, onCount }) {
       const oops = node.querySelector(".oops");
       const said = new Map();
       const answer = commentField({
-        label: "Answer",
-        says: () => "Answer",
-        sends: "Send",
+        label: t("thread.answer"),
+        says: () => t("thread.answer"),
+        sends: t("do.send"),
         kept: keptAt(data.id, place),
         people,
         onSend: async ({ text, mentions }) => {
-          took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }).catch(comesBack), "Answer sent");
+          took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }).catch(comesBack), t("thread.answered"));
           // whoever answers has read the thread, which the server knows by itself
           renewBell();
         },
@@ -513,10 +513,10 @@ export function projectTalk({ slug, project, signal, onCount }) {
         const gone = !text;
         const miss = saysNobody(nobody.get(comment.id));
         return html`${by.type === "user" ? personShape({ name: by.name || "?" }, { size: 40 }) : html`<span class="shape s-cookie6" style="--size:40px" aria-hidden="true">${icon(by.type === "api_key" ? "key" : "plug")}</span>`}
-          <p class="said__who"><b>${byWhom(by, yours)}</b> <span class="t-label">${timeAgo(comment.created_at)}${comment.edited_at && !gone ? ", edited" : ""}</span></p>
-          ${gone ? html`<p class="said__text muted">Deleted</p>` : html`<div class="said__text" dir="auto" data-text>${commentText(comment, me.id)}</div>`}
+          <p class="said__who"><b>${byWhom(by, yours)}</b> <span class="t-label">${comment.edited_at && !gone ? rich("thread.edited", { time: timeAgo(comment.created_at) }) : timeAgo(comment.created_at)}</span></p>
+          ${gone ? html`<p class="said__text muted">${t("thread.gone")}</p>` : html`<div class="said__text" dir="auto" data-text>${commentText(comment, me.id)}</div>`}
           ${miss ? html`<p class="said__miss">${icon("alert-triangle")}<span>${miss}</span></p>` : ""}
-          ${gone || !(yours || may(access, "manage")) ? "" : html`<div class="said__do">${yours ? html`<button type="button" class="btn btn--text btn--icon btn--sm" data-talk="edit" aria-label="Edit" data-tip="Edit">${icon("pencil")}</button>` : ""}<button type="button" class="btn btn--text btn--icon btn--sm" data-talk="delete" aria-label="Delete" data-tip="Delete">${icon("trash")}<span data-word></span></button></div>`}`;
+          ${gone || !(yours || may(access, "manage")) ? "" : html`<div class="said__do">${yours ? html`<button type="button" class="btn btn--text btn--icon btn--sm" data-talk="edit" aria-label="${t("do.edit")}" data-tip="${t("do.edit")}">${icon("pencil")}</button>` : ""}<button type="button" class="btn btn--text btn--icon btn--sm" data-talk="delete" aria-label="${t("do.delete")}" data-tip="${t("do.delete")}">${icon("trash")}<span data-word></span></button></div>`}`;
       };
       const edit = (item) => {
         const { comment, line } = item;
@@ -528,9 +528,9 @@ export function projectTalk({ slug, project, signal, onCount }) {
           line.querySelector('[data-talk="edit"]')?.focus({ preventScroll: true });
         };
         item.field = commentField({
-          label: "Edit the comment",
+          label: t("thread.edit"),
           says: () => "",
-          sends: "Save",
+          sends: t("do.save"),
           kept,
           people,
           was: { text: comment.text, names: comment.mentions.filter((m) => m.user_id).map((m) => ({ id: m.user_id, name: m.name, start: m.start, end: m.end })) },
@@ -539,7 +539,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
             // before the answer is drawn, which leaves alone what is being changed
             kept.drop();
             over();
-            took(res, "Comment changed");
+            took(res, t("thread.changed"));
             line.querySelector('[data-talk="edit"]')?.focus({ preventScroll: true });
           },
           onCancel: over,
@@ -561,9 +561,10 @@ export function projectTalk({ slug, project, signal, onCount }) {
         on.hidden = !other && !data.resolved_at;
         setHtml(
           on,
-          html`${!other ? "" : data.language ? html`<span>${langShape(data.language, { size: 28 })}${langName(find(data.language) || { tag: data.language })}</span>` : html`<span>${icon("strings")}Whole string</span>`}${data.resolved_at ? html`<span>${icon("check")}<span>Resolved by ${byWhom(data.resolved_by)}, ${timeAgo(data.resolved_at)}</span></span>` : ""}`,
+          html`${!other ? "" : data.language ? html`<span>${langShape(data.language, { size: 28 })}${langName(find(data.language) || { tag: data.language })}</span>` : html`<span>${icon("strings")}${t("thread.whole")}</span>`}${data.resolved_at ? html`<span>${icon("check")}<span>${rich("thread.resolvedBy", { who: byWhom(data.resolved_by), time: timeAgo(data.resolved_at) })}</span></span>` : ""}`,
         );
-        node.setAttribute("aria-label", `${byWhom(data.comments[0].by, data.comments[0].yours)}${data.resolved_at ? ", resolved" : ""}`);
+        const who = byWhom(data.comments[0].by, data.comments[0].yours);
+        node.setAttribute("aria-label", data.resolved_at ? t("thread.settledOf", { who }) : who);
         const lines = data.comments.map((comment) => {
           let item = said.get(comment.id);
           if (!item) {
@@ -580,7 +581,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
         node.classList.toggle("is-settled", Boolean(data.resolved_at));
         const btn = node.querySelector('[data-talk="resolve"]');
         btn.hidden = !mayResolve(data);
-        setHtml(btn, data.resolved_at ? html`${icon("undo")}<span>Open again</span>` : html`${icon("check")}<span>Resolve</span>`);
+        setHtml(btn, data.resolved_at ? html`${icon("undo")}<span>${t("thread.openAgain")}</span>` : html`${icon("check")}<span>${t("thread.resolve")}</span>`);
       };
 
       node.addEventListener("click", async (e) => {
@@ -592,14 +593,14 @@ export function projectTalk({ slug, project, signal, onCount }) {
           edit(item);
           item.field.focus();
         } else if (btn.dataset.talk === "delete") {
-          if (!sure(btn, "Delete the comment")) return;
+          if (!sure(btn, t("thread.delete"))) return;
           // the keyboard stays with the thread while its button is away
           node.focus({ preventScroll: true });
           item.line.classList.add("is-going");
           try {
             const res = await api(projectPath(slug, `/comments/${enc(item.comment.id)}`), { method: "DELETE" });
             begun.drop(`${item.comment.id}/edit`);
-            took(res, "Comment deleted", data);
+            took(res, t("thread.deleted"), data);
           } catch (err) {
             item.line.classList.remove("is-going");
             if (err?.status === 404) again();
@@ -613,7 +614,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
             const res = await api(projectPath(slug, `/comments/${enc(data.id)}`), { method: "PATCH", body: { resolved } });
             setBusy(btn, false);
             const here = panel.contains(document.activeElement) || document.activeElement === document.body;
-            took(res, resolved ? "Resolved" : "Open again");
+            took(res, t(resolved ? "thread.resolved" : "thread.opened"));
             if (here) (resolved && $("[data-settled]").hidden ? $('[data-talk="settled"]') : node.querySelector('[data-talk="resolve"]')).focus({ preventScroll: true });
           } catch (err) {
             setBusy(btn, false);
@@ -669,7 +670,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
       arrange($("[data-settled]"), settled.map((t) => t.el));
       const more = $('[data-talk="settled"]');
       more.hidden = !settled.length;
-      more.querySelector("span").textContent = `${settled.length} resolved`;
+      more.querySelector("span").textContent = t("thread.settled", { n: settled.length });
       if (!settled.length) unfold(false);
       // a thread that moves to the other list lets go of the keyboard
       if (had && had !== document.activeElement && had.getClientRects().length) had.focus({ preventScroll: true });
@@ -704,14 +705,14 @@ export function projectTalk({ slug, project, signal, onCount }) {
         await ready;
         if (!field) {
           field = commentField({
-            label: "Comment",
-            says: (whole) => (tag === base || whole ? "Comment on the string" : `Comment on ${langName(find(tag))}`),
-            sends: "Send",
+            label: t("thread.comment"),
+            says: (whole) => (tag === base || whole ? t("thread.onString") : t("thread.onLanguage", { language: langName(find(tag)) })),
+            sends: t("do.send"),
             kept: keptAt(place, place),
             people,
             whole: tag !== base,
             onSend: async ({ text, mentions, whole }) =>
-              took(await api(projectPath(slug, "/comments"), { method: "POST", body: { namespace: row.namespace, key: row.key, language: whole || tag === base ? null : tag, text, mentions } }), "Comment sent"),
+              took(await api(projectPath(slug, "/comments"), { method: "POST", body: { namespace: row.namespace, key: row.key, language: whole || tag === base ? null : tag, text, mentions } }), t("thread.sent")),
           });
           $("[data-new]").replaceWith(field.el);
         }
@@ -719,7 +720,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
         for (let i = 0; ((wanted && !threads.has(wanted)) || strays().length) && isMore() && i < LOOKED_FOR; i++) await readMore();
       } catch (err) {
         if (signal.aborted) return;
-        setHtml(state, html`${errorBox({ box: true, err })}<button type="button" class="btn btn--text btn--sm threads__more" data-talk="again">${icon("refresh-cw")}<span>Try again</span></button>`);
+        setHtml(state, html`${errorBox({ box: true, err })}<button type="button" class="btn btn--text btn--sm threads__more" data-talk="again">${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button>`);
         return;
       }
       setHtml(state, "");
@@ -783,7 +784,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
         setBusy(btn, true);
         await readMore().then(
           () => isMore() || toField(strays()),
-          (err) => signal.aborted || toastError(err, "Didn’t load"),
+          (err) => signal.aborted || toastError(err, t("oops.load")),
         );
         setBusy(btn, false);
         paint();
@@ -821,7 +822,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
           // also what does not fit on the screen
           markRead(thread.data.comments);
         } else if (field) {
-          if (wanted) toast("This comment is gone", { type: "info" });
+          if (wanted) toast(t("thread.isGone"), { type: "info" });
           else if (!threads.size) field.focus();
           panel.scrollIntoView({ block: "nearest" });
         }

@@ -265,7 +265,7 @@ export async function render(ctx) {
   };
   const purge = async (ids) => {
     let deleted = 0;
-    await many({ say: t("trash.purging"), failed: t("trash.purgeFailed") }, { ids, rest: null }, (part) => api(projectPath(slug, "/trash"), { method: "DELETE", body: { ids: part } }), (res) => {
+    await many({ say: t("trash.purging"), failed: t("bulk.failed.delete") }, { ids, rest: null }, (part) => api(projectPath(slug, "/trash"), { method: "DELETE", body: { ids: part } }), (res) => {
       deleted += res.deleted;
     });
     if (deleted) toast(t("trash.purged", { n: deleted }));

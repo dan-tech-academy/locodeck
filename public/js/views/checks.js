@@ -367,7 +367,7 @@ export async function render(ctx) {
     const jobs = fixesOf(kind).flatMap(({ tag, fixable }) => chunks(fixable, MOST_NAMED).map((keys) => ({ tag, keys })));
     const done = { changed: 0, operation: null, stopped: false, error: null };
     const tags = [...new Set(jobs.map((job) => job.tag))];
-    await run({ say: t("checks.fixing"), still: t("checks.stillFixing"), total: sum(jobs, (job) => job.keys.length) }, async ({ going, step, wait }) => {
+    await run({ say: t("bulk.doing.fix"), still: t("bulk.still.fix"), total: sum(jobs, (job) => job.keys.length) }, async ({ going, step, wait }) => {
       let n = 0;
       try {
         for (const { tag, keys } of jobs) {
@@ -391,7 +391,7 @@ export async function render(ctx) {
       slug,
       action: "fix",
       detail: checkName(kind.code),
-      failed: t("checks.fixFailed"),
+      failed: t("bulk.failed.fix"),
       show: ({ total }, job) => (bar.running ? job({ step() {} }) : run({ say: t("undo.running"), still: t("undo.stillRunning"), total, stop: false, back: true }, job)),
     });
     if (!ctx.signal.aborted) await lookAgain(tags);

@@ -1,6 +1,7 @@
 // Strings: every text of a project beside its translations. A cell is empty, pale once it has a text,
 // and in full color once someone approved it. It opens where it stands to be written.
 import { api, enc, projectPath } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { baseLanguage, getMe, invalidateProject, setShownLanguages, shownLanguages } from "../session.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
@@ -40,13 +41,14 @@ const ROOM_TO_SCROLL = 120;
 const OPEN_WIDTH = 460;
 const OPEN_SHARE = 0.62;
 
+// `name` is the text of its button, and `none` what the page says when it finds nothing
 const FILTERS = [
-  { id: "all", name: "All", icon: "strings", query: "" },
-  { id: "missing", name: "Missing", icon: "plus", query: "&missing=1", none: "Nothing missing" },
-  { id: "review", name: "Review", icon: "eye", query: "&state=translated", none: "Nothing to review" },
-  { id: "done", name: "Done", icon: "check-double", query: "&state=reviewed", none: "Nothing approved yet" },
-  { id: "fix", name: "To fix", icon: "wrench", query: "", none: "Nothing to fix" },
-  { id: "talk", name: "Comments", icon: "message", query: "&comments=open", none: "No open comments" },
+  { id: "all", name: "word.all", icon: "strings", query: "" },
+  { id: "missing", name: "strings.missing", icon: "plus", query: "&missing=1", none: "fill.done" },
+  { id: "review", name: "strings.review", icon: "eye", query: "&state=translated", none: "strings.noReview" },
+  { id: "done", name: "strings.done", icon: "check-double", query: "&state=reviewed", none: "strings.noneDone" },
+  { id: "fix", name: "strings.toFix", icon: "wrench", query: "", none: "checks.nothing" },
+  { id: "talk", name: "thread.title", icon: "message", query: "&comments=open", none: "strings.noTalk" },
 ];
 // whether a cell is one the filter asks for
 const unreviewed = (state) => state === "translated" || state === "machine";
@@ -59,7 +61,6 @@ const filterOf = (query) => (query.get("missing") === "1" ? "missing" : query.ge
 const FIRST = '[data-nav="text"]';
 
 const MARKS = { missing: "plus", translated: "check", machine: "sparkle", reviewed: "check-double" };
-const SAY = { missing: "missing", translated: "translated", machine: "translated by AI", reviewed: "approved" };
 
 // A text with what was searched for marked in it.
 function marked(text, q) {
@@ -85,10 +86,10 @@ export async function render(ctx) {
   // the one namespace that is shown; empty for all of them
   let ns = ctx.query.get("namespace") || "";
   const statsPath = () => `/stats${ns ? `?namespace=${enc(ns)}` : ""}`;
-  ctx.setTitle("Strings");
+  ctx.setTitle(t("word.strings"));
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Strings" })}<div class="texts">${COMING}</div>`,
+    html`${pageBar({ title: t("word.strings") })}<div class="texts">${COMING}</div>`,
   );
   const loaded = await openProject(ctx, statsPath());
   if (!loaded) return;
@@ -98,7 +99,7 @@ export async function render(ctx) {
   const { access } = project;
   const edits = may(access, "edit");
   const writesBase = mayWrite(access, base);
-  ctx.setTitle("Strings", project.name);
+  ctx.setTitle(t("word.strings"), project.name);
   let me = null;
   getMe().then(
     (user) => (me = user),
@@ -210,30 +211,30 @@ export async function render(ctx) {
   setHtml(
     ctx.root,
     html`${pageBar({
-      title: "Strings",
+      title: t("word.strings"),
       before: html`<div class="bar__ways">
-        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/checks" aria-label="Checks" data-tip="Checks">${icon("shield-check")}</a>
-        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/glossary" aria-label="Glossary" data-tip="Glossary">${icon("book-open")}</a>
-        <button type="button" class="btn btn--text btn--icon" data-action="lately" aria-haspopup="dialog" aria-expanded="false" aria-label="Last actions" data-tip="Last actions">${icon("history")}</button>
-        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/trash" aria-label="Trash" data-tip="Trash">${icon("trash")}</a>
+        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/checks" aria-label="${t("checks.title")}" data-tip="${t("checks.title")}">${icon("shield-check")}</a>
+        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/glossary" aria-label="${t("word.glossary")}" data-tip="${t("word.glossary")}">${icon("book-open")}</a>
+        <button type="button" class="btn btn--text btn--icon" data-action="lately" aria-haspopup="dialog" aria-expanded="false" aria-label="${t("undo.last")}" data-tip="${t("undo.last")}">${icon("history")}</button>
+        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/trash" aria-label="${t("trash.title")}" data-tip="${t("trash.title")}">${icon("trash")}</a>
       </div>`,
-      actions: html`<div class="deck deck--s" data-deck role="group" aria-label="Languages shown"></div><span data-all></span>`,
+      actions: html`<div class="deck deck--s" data-deck role="group" aria-label="${t("strings.languages")}"></div><span data-all></span>`,
     })}
     <div class="texts">
     <div class="tools">
       ${topBox}
-      <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
-      <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="Tags" data-tip="Tags">${icon("tag")}<span>Tags</span></button>
-      <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}" ${f.id === "talk" ? html`data-tip="${f.name}"` : ""}>${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
-      ${edits ? html`<button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>` : ""}
+      <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="${t("menu.search")}" aria-label="${t("strings.search")}" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
+      <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="${t("word.tags")}" data-tip="${t("word.tags")}">${icon("tag")}<span>${t("word.tags")}</span></button>
+      <div class="group" role="group" aria-label="${t("strings.show")}">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}" ${f.id === "talk" ? html`data-tip="${t(f.name)}"` : ""}>${icon(f.icon)}<span>${t(f.name)}</span><span class="count num"></span></button>`)}</div>
+      ${edits ? html`<button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>${t("strings.new")}</span></button>` : ""}
       <div class="tools__held" data-held hidden></div>
     </div>
     <div data-new></div>
-    <div class="strings" role="grid" aria-label="Strings" aria-multiselectable="true"></div>
+    <div class="strings" role="grid" aria-label="${t("word.strings")}" aria-multiselectable="true"></div>
     ${COMING}
     <div data-dock></div>
     <div data-none></div>
-    <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-action="more-rows">More</button></div>
+    <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-action="more-rows">${t("do.more")}</button></div>
     </div>`,
   );
   const $ = (sel) => ctx.root.querySelector(sel);
@@ -257,7 +258,7 @@ export async function render(ctx) {
       if (!slot.querySelector(".lang--more")) {
         slot.insertAdjacentHTML(
           "beforeend",
-          String(html`${targets().length > DECK ? html`<button type="button" class="lang lang--more" data-action="langs" aria-haspopup="menu" aria-expanded="false" aria-label="Languages shown" data-tip="Languages shown"><span class="shape s-cookie12" aria-hidden="true">${icon("chevrons-up-down")}</span></button>` : ""}${may(access, "manage") ? html`<a class="lang lang--more" href="#/p/${enc(slug)}?add=1" aria-label="Add language" data-tip="Add language"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span></a>` : ""}`),
+          String(html`${targets().length > DECK ? html`<button type="button" class="lang lang--more" data-action="langs" aria-haspopup="menu" aria-expanded="false" aria-label="${t("strings.languages")}" data-tip="${t("strings.languages")}"><span class="shape s-cookie12" aria-hidden="true">${icon("chevrons-up-down")}</span></button>` : ""}${may(access, "manage") ? html`<a class="lang lang--more" href="#/p/${enc(slug)}?add=1" aria-label="${t("strings.addLanguage")}" data-tip="${t("strings.addLanguage")}"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span></a>` : ""}`),
         );
       }
       if (focused) slot.querySelector(`[data-tag="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -277,7 +278,7 @@ export async function render(ctx) {
     if (slot.dataset.now === now) return;
     slot.dataset.now = now;
     slot.hidden = !ns && !tagged.length && !only;
-    setHtml(slot, html`${only ? html`<button type="button" class="held" data-action="check-off" aria-label="Only ${checkName(only)}, show all there is to fix">${icon("wrench")}<span class="truncate">${checkName(only)}</span>${icon("x")}</button>` : ""}${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="Only ${ns}, show all">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
+    setHtml(slot, html`${only ? html`<button type="button" class="held" data-action="check-off" aria-label="${t("strings.checkOff", { check: checkName(only) })}">${icon("wrench")}<span class="truncate">${checkName(only)}</span>${icon("x")}</button>` : ""}${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="${t("strings.namespaceOff", { namespace: ns })}">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
   };
   // The figures of what is on the page: the water in the languages, the filters and the loud button. The
   // server has them for a namespace, and not for a search or tags: then the filters say no number.
@@ -301,7 +302,7 @@ export async function render(ctx) {
       setHtml(slot, "");
       delete slot.dataset.next;
     } else if (!targets().length) {
-      if (slot.dataset.next !== "add") setHtml(slot, html`<a class="btn btn--primary btn--lg" href="#/p/${enc(slug)}?add=1">${icon("plus")}<span>Add a language</span></a>`);
+      if (slot.dataset.next !== "add") setHtml(slot, html`<a class="btn btn--primary btn--lg" href="#/p/${enc(slug)}?add=1">${icon("plus")}<span>${t("strings.addFirstLanguage")}</span></a>`);
       slot.dataset.next = "add";
     } else {
       const next = fillAllState(mine, filler.mode);
@@ -320,15 +321,15 @@ export async function render(ctx) {
   let several = false;
   const nsLabel = (row) => (several && row.namespace !== ns ? row.namespace : "");
   const sourceMarkup = (row, picture, tag, words, said) => html`${pickBox({ on: choice.has(row), label: row.key, attrs: html`data-nav="pick" data-action="pick" tabindex="-1"` })}<div class="src__say">
-      <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="Show only ${row.namespace}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
-      <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span class="${tag ? langClass(tag) : ""}" lang="${base.tag}" dir="auto">${withHoles(row.base_text, markWords(words, found))}</span>` : html`<span class="muted">No text yet</span>`}</button>
+      <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="${t("strings.onlyNamespace", { namespace: row.namespace })}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
+      <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span class="${tag ? langClass(tag) : ""}" lang="${base.tag}" dir="auto">${withHoles(row.base_text, markWords(words, found))}</span>` : html`<span class="muted">${t("editor.noText")}</span>`}</button>
       ${findingLine(slipsFor(row, base.tag))}
       ${row.description ? html`<span class="src__note">${row.description}</span>` : ""}
       ${tagChips(row.tags, { filter: tagged, all: unfolded.has(row.key_id) })}
     </div>
     ${said.open || said.begun ? html`<button type="button" class="src__talk" data-nav="talk" data-action="talk" tabindex="-1" aria-label="${row.key}: ${talkSays(said)}">${talkMark(said)}</button>` : ""}
-    <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${row.key}">${icon("more-horizontal")}</button>
-    ${picture ? html`<button type="button" class="thumb" data-nav="picture" data-action="pictures" tabindex="-1" aria-label="Pictures of ${row.key}"><img src="${picture}" alt="" /></button>` : ""}`;
+    <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="${t("strings.moreFor", { key: row.key })}">${icon("more-horizontal")}</button>
+    ${picture ? html`<button type="button" class="thumb" data-nav="picture" data-action="pictures" tabindex="-1" aria-label="${t("pictures.of", { key: row.key })}"><img src="${picture}" alt="" /></button>` : ""}`;
 
   const cellMarkup = (row, tag, { state, slips, waiting, said, arrived }) => {
     if (state === "loading") return html`<div class="cell bone"></div>`;
@@ -337,8 +338,8 @@ export async function render(ctx) {
     // what somebody else has to write opens for its comments
     const shut = state === "missing" && !writes(tag);
     return html`<button type="button" class="cell ${langClass(tag)}${look}${long(text)}${arrived ? " is-new" : ""}" data-nav="${tag}" data-action="open" tabindex="-1">
-      <span class="sr-only">${[languageName(tag), SAY[state], talkSays(said)].filter(Boolean).join(", ")}${text ? ": " : ""}</span>
-      ${text ? html`<span class="cell__say"><span class="cell__text" lang="${tag}" dir="auto">${withHoles(text, found)}</span>${findingLine(slips)}</span>` : waiting ? html`<span class="wiggle" aria-hidden="true"></span>` : html`<span aria-hidden="true">Missing</span>`}
+      <span class="sr-only">${[languageName(tag), t(`strings.state.${state}`), talkSays(said)].filter(Boolean).join(", ")}${text ? ": " : ""}</span>
+      ${text ? html`<span class="cell__say"><span class="cell__text" lang="${tag}" dir="auto">${withHoles(text, found)}</span>${findingLine(slips)}</span>` : waiting ? html`<span class="wiggle" aria-hidden="true"></span>` : html`<span aria-hidden="true">${t("strings.missing")}</span>`}
       <span class="cell__end">${talkMark(said)}<span aria-hidden="true">${tag.toUpperCase()}</span>${shut ? "" : icon(waiting && !text ? "sparkle" : MARKS[state])}</span>
     </button>`;
   };
@@ -442,7 +443,7 @@ export async function render(ctx) {
     $(".tools").hidden = empty;
     if (rows.length) setHtml(slot, "");
     else if (empty) {
-      setHtml(slot, edits ? bring() : emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: "No strings yet" }));
+      setHtml(slot, edits ? bring() : emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: t("strings.empty") }));
       if (!edits) return;
       wireBring(slot, slug, {
         languages: writable(access, stats.languages),
@@ -464,8 +465,8 @@ export async function render(ctx) {
           icon: done ? (filter === "done" ? "eye" : "check") : "search",
           shape: "cookie12",
           palette: done ? "mint" : "violet",
-          title: done || "No match",
-          actions: html`<button type="button" class="btn btn--lang btn--lg" data-action="all">Show all</button>`,
+          title: t(done || "menu.none"),
+          actions: html`<button type="button" class="btn btn--lang btn--lg" data-action="all">${t("do.showAll")}</button>`,
         }),
       );
     }
@@ -476,7 +477,7 @@ export async function render(ctx) {
     // what there is to fix comes in while the strings are looked through
     const says = broke ? "broke" : filter === "fix" ? "looks" : "more";
     if (slot.dataset.says !== says) {
-      setHtml(slot.firstElementChild, { broke: html`${icon("refresh-cw")}<span>Try again</span>`, looks: html`<span class="spinner" aria-hidden="true"></span><span>Looking for more</span>`, more: "More" }[says]);
+      setHtml(slot.firstElementChild, { broke: html`${icon("refresh-cw")}<span>${t("do.tryAgain")}</span>`, looks: html`<span class="spinner" aria-hidden="true"></span><span>${t("checks.looking")}</span>`, more: t("do.more") }[says]);
     }
     slot.dataset.says = says;
     // asking anew makes the observer answer again when the end is still in view
@@ -609,7 +610,7 @@ export async function render(ctx) {
       loadingOver();
       const gaps = rows.some((r) => shown.some((t) => stateOf(r, t) === "loading"));
       if (how === "more" || (how === "again" && !gaps)) {
-        if (how === "more") toastError(err, "Didn’t load");
+        if (how === "more") toastError(err, t("oops.load"));
         // nothing would ask again by itself
         if (cursor) broke = err;
         paintNone();
@@ -680,7 +681,7 @@ export async function render(ctx) {
     open?.editor.renew(dataOf(open.row, open.tag));
     open?.editor.check(slipsFor(open.row, open.tag));
     const found = listed().length;
-    if (how === "new" && (found || !cursor)) announce(found === 1 ? "1 string" : `${fmtNumber(found)}${cursor ? " and more" : ""} strings`);
+    if (how === "new" && (found || !cursor)) announce(t(cursor ? "strings.countMore" : "strings.count", { n: found }));
   };
   // The first string with these letters in its key that `fits`, as the server has it now, or null. More of
   // them than a page holds can have the same letters.
@@ -897,7 +898,7 @@ export async function render(ctx) {
     // what was asked for before this knows nothing of it
     markStored(row, tag);
     await loadRow(row, [tag]);
-    if (!res.translated && !textOf(row, tag)) throw new Error("The AI has no answer for this one.");
+    if (!res.translated && !textOf(row, tag)) throw new Error(t("strings.noAnswer"));
     changed(row, tag, was);
     return row.translations[tag];
   };
@@ -909,15 +910,15 @@ export async function render(ctx) {
     // what was asked for before this knows nothing of it
     markStored(row, tag);
     // said before the text is read again: that can fail, and the way back is there all the same
-    if (res.changed) doneMessage("Put right", { detail: checkName(code), slug, action: "fix", operation: res.operation, changed: res.changed });
-    else toast("Nothing to fix any more", { type: "info" });
+    if (res.changed) doneMessage(t("strings.fixed"), { detail: checkName(code), slug, action: "fix", operation: res.operation, changed: res.changed });
+    else toast(t("strings.nothingToFix"), { type: "info" });
     try {
       await loadRow(row, [tag]);
     } catch (err) {
       if (ctx.signal.aborted) return dataOf(row, tag);
       if (!res.changed) throw err;
       // the finding knows the text without it, unless something else was typed and stored first
-      if (!asFound) throw new Error("Put right, but it didn’t load. Reload the page.");
+      if (!asFound) throw new Error(t("strings.fixedNotLoaded"));
       if (tag === base.tag) row.base_text = fix;
       else row.translations[tag] = { text: fix, state: "translated", mt: 0, updated_at: new Date().toISOString() };
       row.issues = { ...row.issues, [tag]: [] };
@@ -943,7 +944,7 @@ export async function render(ctx) {
     // without this the finding is out of sight all the same
     await loadRow(row, [tag]).catch(() => {});
     if (ctx.signal.aborted) return;
-    if (gone) toast("Nothing to ignore any more", { type: "info", detail: textOf(row, tag) === text ? "" : "The text has changed" });
+    if (gone) toast(t("strings.nothingToIgnore"), { type: "info", detail: textOf(row, tag) === text ? "" : t("strings.textChanged") });
     drawFound(row);
     if (open?.row !== row || open.tag !== tag) return;
     open.editor.renew(dataOf(row, tag));
@@ -1120,16 +1121,19 @@ export async function render(ctx) {
 
   // ---------- a new string, and another key for one ----------
 
-  const formMarkup = (row) => html`<form class="newrow in" novalidate aria-label="${row ? `Edit ${row.key}` : "New string"}">
-    <label class="field field--block"><span class="field__label">Key</span><input class="mono" name="key" value="${row?.key}" placeholder="home.buy" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
-    ${writesBase ? html`<label class="field field--block"><span class="field__label">${langName(base)}</span><textarea name="text" rows="1" lang="${base.tag}" dir="auto" placeholder="Buy ticket" maxlength="100000"></textarea></label>` : ""}
-    <button type="submit" class="btn btn--primary btn--lg">${row ? "Save" : "Add"}</button>
+  const formMarkup = (row) => html`<form class="newrow in" novalidate aria-label="${row ? t("strings.edit", { key: row.key }) : t("strings.new")}">
+    <label class="field field--block"><span class="field__label">${t("strings.key")}</span><input class="mono" name="key" value="${row?.key}" placeholder="home.buy" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+    ${writesBase ? html`<label class="field field--block"><span class="field__label">${langName(base)}</span><textarea name="text" rows="1" lang="${base.tag}" dir="auto" placeholder="${t("strings.textExample")}" maxlength="100000"></textarea></label>` : ""}
+    <button type="submit" class="btn btn--primary btn--lg">${t(row ? "do.save" : "do.add")}</button>
     <div class="newrow__more">
-      <label class="mini-field">Namespace<input name="namespace" value="${row?.namespace || ns || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+      <label class="mini-field">${t("word.namespace")}<input name="namespace" value="${row?.namespace || ns || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
       <div data-tags></div>
-      <label class="mini-field">At most<input name="max_length" value="${row?.max_length ?? ""}" placeholder="any" maxlength="9" inputmode="numeric" autocomplete="off" aria-label="At most this many characters" /><span>characters</span></label>
-      <label class="mini-field mini-field--text">Note<textarea name="description" rows="1" placeholder="Where it appears" maxlength="1000"></textarea></label>
-      ${row ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>Cancel</button>` : ""}
+      <label class="mini-field">${rich("strings.atMost", {
+        input: html`<input name="max_length" value="${row?.max_length ?? ""}" placeholder="${t("strings.anyLength")}" maxlength="9" inputmode="numeric" autocomplete="off" aria-label="${t("strings.maxLength")}" />`,
+        unit: (words) => html`<span>${words}</span>`,
+      })}</label>
+      <label class="mini-field mini-field--text">${t("strings.note")}<textarea name="description" rows="1" placeholder="${t("strings.noteHint")}" maxlength="1000"></textarea></label>
+      ${row ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>${t("do.cancel")}</button>` : ""}
     </div>
     ${errorBox({ box: true })}
   </form>`;
@@ -1177,11 +1181,11 @@ export async function render(ctx) {
       // a new string gets its key from its text; one that has a key does not lose it
       if (!values.key && (row || !values.text.trim())) {
         const named = row || !writesBase;
-        showFormError(form, oops, fieldError(named ? "key" : "text", named ? "Give it a key, like home.buy." : "Type its text first."));
+        showFormError(form, oops, fieldError(named ? "key" : "text", t(named ? "strings.needsKey" : "strings.needsText")));
         return;
       }
       if (values.max_length !== null && !(values.max_length >= 1 && values.max_length <= MOST_CHARS)) {
-        showFormError(form, oops, fieldError("max_length", `A whole number from 1 to ${fmtNumber(MOST_CHARS)}.`));
+        showFormError(form, oops, fieldError("max_length", t("strings.wrongLength", { n: MOST_CHARS })));
         return;
       }
       setBusy(submit, true);
@@ -1189,7 +1193,7 @@ export async function render(ctx) {
         await onSave(values, was);
       } catch (err) {
         if (form.isConnected) showFormError(form, oops, err);
-        else toastError(err, "Didn’t save");
+        else toastError(err, t("editor.saveFailed"));
       } finally {
         setBusy(submit, false);
       }
@@ -1216,7 +1220,7 @@ export async function render(ctx) {
     try {
       await store(row, base.tag, text);
     } catch (err) {
-      throw Object.assign(new Error(`Its text is not saved. ${err.message}`), { code: err.code, told: err.told, details: { ...err.details, field: "text" } });
+      throw Object.assign(new Error(t("strings.textNotSaved", { message: err.message })), { code: err.code, told: err.told, details: { ...err.details, field: "text" } });
     } finally {
       if (!ctx.signal.aborted) paintRow(row);
     }
@@ -1257,7 +1261,7 @@ export async function render(ctx) {
         form.stored("namespace", ...sent.map(([name]) => name));
         // whoever leaves the key to the text goes on with the next text
         if (sent.length === 3) form.elements[key || !writesBase ? "key" : "text"].focus({ preventScroll: true });
-        announce(`${row.key} added`);
+        announce(t("strings.added", { key: row.key }));
       },
     });
     slot.replaceChildren(form);
@@ -1341,7 +1345,7 @@ export async function render(ctx) {
       ({ operation } = await api(keyPath(row), { method: "DELETE" }));
     } catch (err) {
       line.classList.remove("is-going");
-      if (!ctx.signal.aborted) toastError(err, "Didn’t delete");
+      if (!ctx.signal.aborted) toastError(err, t("bulk.failed.delete"));
       return;
     }
     if (ctx.signal.aborted) return;
@@ -1355,7 +1359,7 @@ export async function render(ctx) {
     paint();
     const next = rows[Math.min(i, rows.length - 1)];
     if (next) focusOn(next, "more");
-    doneMessage("In the trash", {
+    doneMessage(t("strings.inTrash"), {
       detail: row.key,
       slug,
       action: "delete",
@@ -1418,7 +1422,7 @@ export async function render(ctx) {
   const choose = (row, range) => {
     choice.press(row, range);
     paintChoice();
-    if (range) announce(`${fmtNumber(choice.size)} chosen`);
+    if (range) announce(t("strings.chosen", { n: choice.size }));
   };
   const tagsOf = (btn) =>
     openTagFilter(btn, {
@@ -1446,20 +1450,20 @@ export async function render(ctx) {
   const rowMenu = (btn, row) =>
     openMenu(btn, {
       align: "end",
-      label: `More for ${row.key}`,
+      label: t("strings.moreFor", { key: row.key }),
       items: [
         {
-          label: "Copy key",
+          label: t("strings.copyKey"),
           icon: "copy",
           onSelect: async () => {
-            if (await copyText(row.key)) toast("Copied", { detail: row.key });
-            else toast("Didn’t copy", { type: "error" });
+            if (await copyText(row.key)) toast(t("copy.done"), { detail: row.key });
+            else toast(t("editor.copyFailed"), { type: "error" });
           },
         },
-        ...(edits ? [{ label: "Edit", icon: "pencil", onSelect: () => editString(row) }] : []),
-        { label: "Pictures", icon: "image", onSelect: () => showPictures(row) },
+        ...(edits ? [{ label: t("do.edit"), icon: "pencil", onSelect: () => editString(row) }] : []),
+        { label: t("pictures.title"), icon: "image", onSelect: () => showPictures(row) },
         // it goes to the trash, with a way back in the message: nothing to ask about
-        ...(edits ? [{ label: "Delete", icon: "trash", danger: "asks", onSelect: () => deleteString(row) }] : []),
+        ...(edits ? [{ label: t("do.delete"), icon: "trash", danger: "asks", onSelect: () => deleteString(row) }] : []),
       ],
     });
 
@@ -1507,7 +1511,7 @@ export async function render(ctx) {
   const flipLanguage = async (tag) => {
     const on = shown.includes(tag);
     if (!on && shown.length >= mostShown) {
-      toast(`${mostShown} languages at a time`, { type: "info" });
+      toast(t("strings.mostLanguages", { n: mostShown }), { type: "info" });
       return;
     }
     if (!(await settle())) return;
@@ -1526,9 +1530,9 @@ export async function render(ctx) {
   const languagesMenu = (btn) =>
     openMenu(btn, {
       align: "end",
-      label: "Languages shown",
+      label: t("strings.languages"),
       search: true,
-      searchPlaceholder: "Name or tag",
+      searchPlaceholder: t("languages.find"),
       items: targets().map((l) => {
         const english = languageName(l.tag);
         return {
@@ -1540,7 +1544,7 @@ export async function render(ctx) {
           checked: shown.includes(l.tag),
           onSelect: (on) => {
             if (on && shown.length >= mostShown) {
-              toast(`${mostShown} languages at a time`, { type: "info" });
+              toast(t("strings.mostLanguages", { n: mostShown }), { type: "info" });
               return false;
             }
             flipLanguage(l.tag);
@@ -1695,7 +1699,7 @@ export async function render(ctx) {
         case "pick-shown":
           choice.flipShown();
           paintChoice();
-          announce(choice.size ? `${fmtNumber(choice.size)} chosen` : "None chosen");
+          announce(choice.size ? t("strings.chosen", { n: choice.size }) : t("strings.chosenNone"));
           break;
         case "tags":
           tagsOf(btn);
@@ -1776,7 +1780,7 @@ export async function render(ctx) {
     if (!row && thread) row = await stringOf(thread).catch(() => null);
     if (ctx.signal.aborted) return;
     if (row && thread) openCell(row, shown.find((t) => named.includes(t)) || base.tag, { part: "talk", thread });
-    else if (!row && thread) toast("This string is gone", { type: "info" });
+    else if (!row && thread) toast(t("strings.gone"), { type: "info" });
     else if (row) openCell(row, checked().find((t) => (filter === "fix" ? slipsFor(row, t).length : t !== base.tag && FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
   }
   keepAddress();
