@@ -1,0 +1,30 @@
+# Temporary: how long the speed check of test/qa.test.mjs takes on a runner that does nothing else.
+name: Measure
+on:
+  push:
+    branches: [claude/beautiful-archimedes-fgo6dp]
+    paths: [.github/workflows/measure.yml]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        runner: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread'
+          sed 's/assert.ok(best < 50, .*/console.log(`MEASURED best ${best.toFixed(1)} ms`);/' test/qa.test.mjs > test/measure.mjs
+          grep -c MEASURED test/measure.mjs
+          for i in 1 2 3; do node --test-name-pattern='1,000 texts' test/measure.mjs | grep -E '^MEASURED|MEASURED best' ; done
+          for i in 1 2 3 4; do timeout 60 node -e 'for(;;);' & done
+          echo "with four busy processes beside it"
+          node --test-name-pattern='1,000 texts' test/measure.mjs | grep 'MEASURED best'
