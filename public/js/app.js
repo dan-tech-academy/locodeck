@@ -13,7 +13,7 @@ import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProje
 import { ask, isKept, isSince } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
-import { play, unfold } from "./ui/motion.js";
+import { fold, play, unfold } from "./ui/motion.js";
 import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
@@ -193,8 +193,10 @@ async function gather(mod, match, query) {
     const { slug } = match.params;
     // a project that is not listed is not asked for
     if (slug && mod?.needs) await ensureListed(slug);
-    const paths = await needsOf(mod, match, query);
-    await Promise.allSettled(paths.map((path) => isKept(path) || ask(path)));
+    const paths = (await needsOf(mod, match, query)).filter((path) => !isKept(path));
+    // what was changed a moment ago is asked for once the server has it
+    if (paths.length && writing()) await allSent();
+    await Promise.allSettled(paths.map(ask));
   } catch {
     // see above
   }
@@ -214,15 +216,26 @@ function sendOff(root, at) {
   play(root, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => root.remove());
 }
 
-// Where the things stand that the next page may show as well: a project's card and the head of its page.
-const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, x.getBoundingClientRect()]));
+// The things that the next page may show as well, and where they stand: a language in the card of a project, and
+// its tube on the page of that.
+const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, { x, at: x.getBoundingClientRect() }]));
+const isSeen = (at) => at.width > 0 && at.bottom > 0 && at.top < innerHeight;
 
 let entrance = Promise.resolve();
 function comeIn(root, places) {
   entrance = play(root, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" });
   for (const x of root.querySelectorAll("[data-same]")) {
-    const from = places.get(x.dataset.same);
-    if (from && from.bottom > 0 && from.top < innerHeight) unfold(x, from);
+    const old = places.get(x.dataset.same);
+    if (!old || !isSeen(old.at)) continue;
+    const to = x.getBoundingClientRect();
+    // what was larger closes to it on the page that leaves
+    if (old.x.isConnected && old.at.width > to.width && old.at.height > to.height) {
+      if (isSeen(to)) fold(old.x, to);
+      continue;
+    }
+    // it was here before, so it does not come in as well
+    x.classList.remove("in");
+    unfold(x, old.at);
   }
 }
 
@@ -431,7 +444,13 @@ async function keepUp(shown) {
   };
   const isFree = () => !writing() && !document.querySelector("dialog[open], .menu");
   if (!(await calm(isFree))) return;
-  if (ctx.renew && (await ctx.renew()) !== false) return;
+  try {
+    if (ctx.renew && (await ctx.renew()) !== false) return;
+  } catch (e) {
+    // it is gone, or not for this account any more
+    if (e?.status >= 400 && e.status < 500) return failed(e, shown);
+    throw e;
+  }
   if (await calm(() => isFree() && !holdsText() && !ctx.root.querySelector('[data-busy="1"], input:focus, textarea:focus'))) await redraw(shown);
 }
 

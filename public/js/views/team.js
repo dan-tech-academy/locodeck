@@ -53,16 +53,16 @@ function jobs(owned, row, { at = null } = {}) {
 const who = (row) => ({ id: row.user_id || row.id, name: row.name, email: row.email });
 const since = (at) => html`<p class="t-label">${t("time.since", { day: fmtDay(at) })}</p>`;
 
-const ownerCard = (me) => html`<li class="seat ${personClass(me)}" data-id="owner">
+const ownerCard = (me) => html`<li class="seat in ${personClass(me)}" data-id="owner">
   <div class="seat__top">${personShape(me)}</div>
   <div class="seat__who"><h2 class="t-title">${personLabel(me)}</h2><p class="truncate">${me.email}</p></div>
   <div class="chips">${chip(t("team.owner"), "wave")}</div>
 </li>`;
 
 // `swap` is the person who gives up a seat when a suspended one takes it.
-const memberCard = (m, owned, swap) => {
+const memberCard = (m, owned, swap, n) => {
   const name = personLabel(m);
-  return html`<li class="seat ${m.suspended ? "l-off" : personClass(who(m))}" data-id="${m.user_id}">
+  return html`<li class="seat in ${m.suspended ? "l-off" : personClass(who(m))}" style="--n: ${n}" data-id="${m.user_id}">
     <div class="seat__top">${personShape(who(m))}<button type="button" class="btn btn--text" data-drop aria-label="${t("teamPage.remove", { name })}"><span data-word>${t("do.remove")}</span></button></div>
     <div class="seat__who"><h2 class="t-title">${name}${m.suspended ? html` ${chip(t("teamPage.noSeat"), "warn")}` : ""}</h2>${m.email && m.email !== name ? html`<p class="truncate">${m.email}</p>` : ""}${since(m.joined_at)}</div>
     ${jobs(owned, m)}
@@ -70,14 +70,14 @@ const memberCard = (m, owned, swap) => {
   </li>`;
 };
 
-const inviteCard = (i, owned) => html`<li class="seat seat--waiting ${personClass(who(i))}" data-id="${i.id}">
+const inviteCard = (i, owned, n) => html`<li class="seat seat--waiting in ${personClass(who(i))}" style="--n: ${n}" data-id="${i.id}">
   <div class="seat__top">${personShape(who(i))}<button type="button" class="btn btn--text" data-drop aria-label="${t("teamPage.cancelInvite", { email: i.email })}"><span data-word>${t("do.cancel")}</span></button></div>
   <div class="seat__who"><h2 class="t-title">${t("teamPage.waiting")}</h2><p class="truncate">${i.email}</p>${since(i.created_at)}</div>
   ${jobs(owned, i)}
   <button type="button" class="btn btn--lang btn--lg btn--wide" data-link aria-label="${t("teamPage.copyLinkFor", { email: i.email })}">${icon("link")}<span>${t("teamPage.copyLink")}</span></button>
 </li>`;
 
-const freeSeat = (n = 0) => html`<li class="seat seat--free" data-id="free ${n}"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">${t("do.invite")}</b></button></li>`;
+const freeSeat = (i, n) => html`<li class="seat seat--free in" style="--n: ${n}" data-id="free ${i}"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">${t("do.invite")}</b></button></li>`;
 // a place that first needs something else: a project to invite into, or a plan with seats
 const shutSeat = (href, glyph, title, text) =>
   html`<li class="seat seat--free" data-id="shut"><a class="seat__open" href="${href}"><span class="shape s-cookie12">${icon(glyph)}</span><b class="t-title">${title}</b>${text ? html`<span>${text}</span>` : ""}</a></li>`;
@@ -145,8 +145,9 @@ export async function render(ctx) {
   const freeSeats = () => {
     if (!owned.length) return shutSeat("#/projects/new", "deck", t("teamPage.newProject"), t("teamPage.toInviteInto"));
     const { allowed, used } = team.seats;
-    if (isUnlimited(allowed)) return freeSeat();
-    if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, (_, n) => freeSeat(n))}`;
+    const taken = 1 + team.members.length + team.invites.length;
+    if (isUnlimited(allowed)) return freeSeat(0, taken);
+    if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, (_, i) => freeSeat(i, taken + i))}`;
     if (SEAT_PLANS.includes(account?.plan?.id)) {
       // the bar sells them, but only while the subscription is live and goes on
       if (account.seats?.for_sale) return "";
@@ -158,7 +159,7 @@ export async function render(ctx) {
 
   const paint = () => {
     const swap = team.members.filter((m) => !m.suspended).at(-1);
-    const page = html`${bar()}<ul class="seats">${ownerCard(me)}${team.members.map((m) => memberCard(m, owned, swap))}${team.invites.map((i) => inviteCard(i, owned))}${freeSeats()}</ul>`;
+    const page = html`${bar()}<ul class="seats">${ownerCard(me)}${team.members.map((m, i) => memberCard(m, owned, swap, 1 + i))}${team.invites.map((invite, i) => inviteCard(invite, owned, 1 + team.members.length + i))}${freeSeats()}</ul>`;
     if (ctx.root.querySelector(".bone")) setHtml(ctx.root, page);
     // a half-written invite stays as it is while the seats around it change
     else flip(() => ctx.root.querySelectorAll(".seats > li"), () => renewHtml(ctx.root, page), { gone: "shrink" });

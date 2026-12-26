@@ -3,7 +3,7 @@
 // stored comes back. The API is slowed down, since over a fast one nobody would see the difference.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { call } from "./strings-api.mjs";
+import { call, joinAs } from "./strings-api.mjs";
 import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
 
 const TRIP = { "a.buy": { en: "Buy a ticket", vi: "Mua vé", ja: "切符を買う" }, "b.pay": { en: "Pay", vi: "Trả tiền" }, "c.late": { en: "Late" } };
@@ -355,4 +355,110 @@ test("a right on the team, a switch of the notifications and a mark at the bell 
   atOnce(await takes(hers.page, ".surface [data-all]", { there: ".rail__bell b[hidden]" }));
   await holds(async () => (await call(linh.token, "GET", "/v1/notifications")).body.unread, (n) => n === 0);
   await hers.close();
+});
+
+// Writes down what motion.js plays from here on: on what, for which reason, and where it begins.
+const watchMotion = (page) =>
+  page.evaluate(() => {
+    window.played = [];
+    const { animate } = Element.prototype;
+    Element.prototype.animate = function (frames, options) {
+      window.played.push({ on: this.dataset.tag ?? this.closest("[data-id]")?.dataset.id ?? "", same: this.dataset.same ?? "", id: options.id, part: options.pseudoElement ?? "", from: frames[0].transform ?? "", to: frames.at(-1).transform ?? "", leaves: Boolean(this.closest("[inert]")) });
+      return animate.call(this, frames, options);
+    };
+  });
+const played = (page) => page.evaluate(() => window.played.splice(0));
+const settled = (page) => page.waitForFunction(() => document.getAnimations().every((a) => a.playState === "finished" || a.effect.getComputedTiming().endTime === Infinity));
+
+test("a card opens into its page and closes again, and the mark of the rail goes along", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "", { motion: true, before: slowly });
+  const { page } = s;
+  await now(page, ".tube").first().waitFor();
+  await goTo(page, "#/projects");
+  await settled(page);
+  await watchMotion(page);
+  const same = (tag) => `${world.slug} ${tag}`;
+
+  await goTo(page, `#/p/${world.slug}`);
+  const opened = (await played(page)).filter((p) => p.id === "unfold");
+  assert.deepEqual(opened.map((p) => p.same).sort(), [same("ja"), same("vi")], "the mark of each language becomes its tube");
+  assert.ok(opened.every((p) => !p.leaves && /^translate\(/.test(p.from) && p.to === "none"));
+  assert.equal(await now(page, ".tube.in").count(), 0, "it does not come in a second time");
+
+  await goTo(page, "#/projects");
+  const closed = (await played(page)).filter((p) => p.id === "unfold");
+  assert.deepEqual(closed.map((p) => p.same).sort(), [same("ja"), same("vi")]);
+  assert.ok(closed.every((p) => p.leaves && p.from === "none" && /^translate\(/.test(p.to)), "and the tube closes to the mark on the page that leaves");
+  await goTo(page, `#/p/${world.slug}`);
+
+  // the mark goes from item to item, sideways where the rail lies at the bottom
+  for (const [width, way] of [[1280, /^translate\(0px, -?\d[\d.]*px\)/], [400, /^translate\(-?\d[\d.]*px, 0px\)/]]) {
+    await page.setViewportSize({ width, height: 800 });
+    await settled(page);
+    await played(page);
+    await page.locator('.rail a[data-id="files"]').click();
+    await page.locator('.rail a[data-id="files"][aria-current]').waitFor();
+    const [mark, ...more] = (await played(page)).filter((p) => p.part === "::before");
+    assert.equal(more.length, 0);
+    assert.equal(mark.on, "files");
+    assert.match(mark.from, way);
+    assert.notEqual(mark.from.replace(/ scaleX.*/, ""), "translate(0px, 0px)");
+    await now(page, "h1").filter({ hasText: "Files" }).waitFor();
+    await page.locator('.rail a[data-id="project"]').click();
+    await now(page, ".tube").first().waitFor();
+    assert.equal(await page.locator(".rail [aria-current]").count(), 1);
+  }
+  await s.close();
+});
+
+test("cards come in once, and the one that was pressed shows that its page is on the way", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const { owner, slug } = world;
+  const s = await open(owner, slug, "#/projects", { motion: true, before: slowly });
+  const { page } = s;
+  await now(page, ".proj__link").waitFor();
+  const begun = () => page.evaluate(() => (window.begun = [], document.addEventListener("animationstart", (e) => window.begun.push(e.animationName))));
+  await settled(page);
+  await begun();
+  await does(owner, "PATCH", `/v1/projects/${slug}`, { name: "Ferries" });
+  // it opens as it was, and the new name comes in without the cards coming again
+  await goTo(page, "#/notifications");
+  await goTo(page, "#/projects");
+  await page.evaluate(() => (window.begun.length = 0));
+  await now(page, ".proj__link").filter({ hasText: "Ferries" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.begun.filter((name) => name === "rise")), []);
+
+  // no page of it is here: the card shows that it was pressed, and the rail names the project
+  const other = await newWorld(TRIP);
+  await joinAs(other.owner, other, owner, "view");
+  await page.reload();
+  const link = now(page, `.proj[data-id="${other.slug}"] .proj__link`);
+  await link.waitFor();
+  const name = await link.innerText();
+  await settled(page);
+  await page.evaluate((slug) => document.querySelector(`.proj[data-id="${slug}"] .proj__link`).click(), other.slug);
+  await now(page, `.proj[data-id="${other.slug}"]:has(.is-going)`).waitFor();
+  assert.equal(await now(page, `.proj[data-id="${other.slug}"]`).evaluate((card) => getComputedStyle(card).animationName), "going");
+  assert.equal(await page.locator('.rail a[data-id="project"]').getAttribute("aria-label"), name);
+  await now(page, ".tube").first().waitFor();
+  assert.equal(await page.locator(".is-going").count(), 0);
+  await s.close();
+});
+
+test("who asks for less motion gets none, and everything is where it belongs", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "#/projects");
+  const { page } = s;
+  await now(page, ".proj__link").waitFor();
+  await watchMotion(page);
+  await now(page, ".proj__link").click();
+  await now(page, ".tube").first().waitFor();
+  await page.locator('.rail a[data-id="settings"]').click();
+  await now(page, "[data-name] input").waitFor();
+  await page.locator(".rail__logo").click();
+  await now(page, ".proj__link").waitFor();
+  assert.deepEqual(await played(page), []);
+  assert.equal(await page.locator(".ghosts > *").count(), 0);
+  await s.close();
 });

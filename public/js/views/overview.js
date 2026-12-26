@@ -100,7 +100,7 @@ function tube(slug, l, i, run, access) {
   const c = coverageParts(l);
   const name = langName(l);
   const next = nextOf(l, run, access);
-  return html`<article class="tube in ${langClass(l.tag)}" style="--n: ${i}" data-id="${l.tag}" data-tag="${l.tag}">
+  return html`<article class="tube in ${langClass(l.tag)}" style="--n: ${i}" data-id="${l.tag}" data-tag="${l.tag}" data-same="${slug} ${l.tag}">
     ${wave(c.level)}
     <div class="tube__top">${langShape(l.tag, { own: false })}<button type="button" class="btn btn--text btn--icon" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${t("do.moreFor", { name })}">${icon("more-horizontal")}</button></div>
     <p class="tube__pct num"><span data-pct>${c.level}</span><small>%</small></p>

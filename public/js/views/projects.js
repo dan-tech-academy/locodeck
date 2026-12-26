@@ -29,12 +29,13 @@ function overall(stats) {
   );
 }
 
-function deck(stats) {
+// Each language is a mark in the card, and opens into its tube on the page of the project.
+function deck(slug, stats) {
   const targets = stats.languages.filter((l) => !l.is_base).map((l) => ({ tag: l.tag, level: coverageParts(l).level }));
   if (!targets.length) return "";
   const shown = targets.length > MAX_LANGS ? targets.slice(0, MAX_LANGS - 1) : targets;
   return html`<div class="deck deck--s" role="img" aria-label="${targets.map((l) => `${l.tag} ${l.level}%`).join(", ")}">${shown.map(
-    (l) => html`<span class="lang ${langClass(l.tag)}">${langShape(l.tag, { level: l.level, own: false })}</span>`,
+    (l) => html`<span class="lang ${langClass(l.tag)}" data-same="${slug} ${l.tag}">${langShape(l.tag, { level: l.level, own: false })}</span>`,
   )}${targets.length > shown.length ? chip(`+${targets.length - shown.length}`) : ""}</div>`;
 }
 
@@ -62,7 +63,7 @@ function card(p, stats, i, twin) {
     }</div>
     ${member || twin ? html`<div class="chips">${member ? html`${chip(t("projects.of", { owner: ownerOf(p) }))}${p.suspended ? "" : html`<span class="chip">${rightMarkup(p)}</span>`}` : ""}${twin ? html`<span class="chip mono">${twin}</span>` : ""}</div>` : ""}
     ${figure(p, stats)}
-    ${stats && !p.suspended ? deck(stats) : ""}
+    ${stats && !p.suspended ? deck(p.slug, stats) : ""}
   </article>`;
 }
 
@@ -141,7 +142,7 @@ export async function render(ctx) {
     { signal },
   );
 
-  const cards = () => ctx.root.querySelectorAll(".proj");
+  const cards = () => ctx.root.querySelectorAll(".invite, .proj");
   // Draws what is kept, in place: the water rises, a new card comes in, and one that is gone leaves.
   const show = async () => {
     const [{ data }, invites] = await Promise.all([
