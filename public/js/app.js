@@ -1,6 +1,7 @@
 // Dashboard entry: routes, layouts (beside the rail, or a page of its own) and the view lifecycle.
 // Each navigation renders into a fresh root element with its own AbortSignal, so listeners and
 // requests of the previous view can never touch the new one.
+import { readPagesAhead, whenLikely } from "./ahead.js";
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, holdAddress, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
@@ -174,9 +175,8 @@ async function settleLanguage() {
 
 // ---------- what a page is drawn from ----------
 
-// A link that the pointer rests on, or that is touched, is probably followed: its page is made ready. That is
-// asked for sparingly, since the API gives each account a number of requests for every ten seconds.
-const REST = 70;
+// A link that is probably followed has its page made ready. That is asked for sparingly, since the API gives each
+// account a number of requests for every ten seconds.
 const AHEAD = 20;
 const AHEAD_FOR = 10_000;
 let lately = [];
@@ -205,21 +205,59 @@ const turn = () => new Promise((go) => setTimeout(go));
 
 // ---------- from one page to the next ----------
 
-// The page that is left goes where it stands, over the next one, which is there and works from the first moment.
-function sendOff(root, at) {
+// The page that is left stays where it stands, over the next one, which is there and works from the first moment, and
+// goes as soon as that one has something to show. That is the page beside the rail, or the rail with it.
+let leaving = null;
+const PINNED = ["position", "z-index", "left", "top", "width", "margin", "pointer-events", "--foot"];
+
+function pin(root, at) {
+  leaving = root;
+  if (root.inert) return;
+  // what is measured by the room that the foot leaves keeps its height without it
+  const foot = getComputedStyle(root).getPropertyValue("--foot");
   root.inert = true;
   root.setAttribute("aria-hidden", "true");
-  for (const x of root.querySelectorAll("[id]")) x.removeAttribute("id");
-  Object.assign(root.style, { position: "fixed", zIndex: 1, left: `${at.left}px`, top: `${at.top}px`, width: `${at.width}px`, margin: "0", pointerEvents: "none" });
-  play(root, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => root.remove());
+  if (root !== shell?.root) for (const x of [root, ...root.querySelectorAll("[id]")]) x.removeAttribute("id");
+  const over = root.parentElement === app ? "calc(var(--z-rail) + 1)" : "1";
+  ["fixed", over, `${at.left}px`, `${at.top}px`, `${at.width}px`, "0", "none", foot].forEach((value, i) => root.style.setProperty(PINNED[i], value));
+}
+
+// The rail comes back with the next page that has one.
+function unpin(root) {
+  if (leaving === root) leaving = null;
+  root.inert = false;
+  root.removeAttribute("aria-hidden");
+  for (const name of PINNED) root.style.removeProperty(name);
+  for (const a of root.getAnimations()) a.cancel();
+}
+
+function letGo() {
+  const root = leaving;
+  leaving = null;
+  // the page of another document that was held for this one (css/site.css)
+  delete document.documentElement.dataset.app;
+  if (!root) return;
+  play(root, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => {
+    // somebody was quicker and it is on the page again
+    if (!root.inert) return;
+    root.remove();
+    if (root === shell?.root) unpin(root);
+  });
 }
 
 // Where the things stand that the next page may show as well: a project's card and the head of its page.
 const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, x.getBoundingClientRect()]));
 
+// Two pages in the same frame, such as log in and sign up: it stands still, and only what fills it comes in.
+function movesIn(root, old) {
+  const frame = root.querySelector("[data-frame]");
+  const same = frame && frame.dataset.frame === old?.querySelector("[data-frame]")?.dataset.frame;
+  return same ? [...frame.querySelectorAll("[data-fill]")] : [root];
+}
+
 let entrance = Promise.resolve();
-function comeIn(root, places) {
-  entrance = play(root, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" });
+function comeIn(root, places, old) {
+  entrance = Promise.all(movesIn(root, old).map((x) => play(x, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" })));
   for (const x of root.querySelectorAll("[data-same]")) {
     const from = places.get(x.dataset.same);
     if (from && from.bottom > 0 && from.top < innerHeight) unfold(x, from);
@@ -228,7 +266,7 @@ function comeIn(root, places) {
 
 // Something was pressed and its page is on its way: what was pressed shows it.
 let pressed = null;
-addEventListener("click", (e) => (pressed = e.target.closest?.('a[href^="#/"]') ?? null), { capture: true });
+addEventListener("click", (e) => (pressed = e.target.closest?.('a[href*="#/"]') ?? null), { capture: true });
 function showGoing() {
   const link = pressed?.isConnected && pressed.hash === location.hash ? pressed : null;
   const timer = setTimeout(() => {
@@ -304,8 +342,8 @@ async function render() {
   const coming = route?.view();
   coming?.catch(() => {});
   // Until the next page can be drawn the one before stays, and the rail says already where it goes.
-  if (!firstRender && layout === "shell" && current) {
-    if (shell?.mounted) shell.update({ section: route?.section || "", slug });
+  if (!firstRender && current) {
+    if (layout === "shell" && shell?.mounted) shell.update({ section: route?.section || "", slug });
     const here = showGoing();
     holdAddress(true);
     const mod = await coming?.catch(() => null);
@@ -319,26 +357,32 @@ async function render() {
   } catch (e) {
     console.warn(e);
     // Without its texts a page has no words of its own. One that the Worker sent has them.
-    if (mySeq === seq && !(firstRender && path === page)) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
+    if (mySeq !== seq) return;
+    if (!(firstRender && path === page)) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
+    letGo();
     return;
   }
   if (mySeq !== seq) return;
   holdAddress(false);
 
-  // where the page that is left stands, before anything changes
+  // the rail was on its way out, and is needed again
+  if (layout === "shell" && shell?.root.inert) unpin(shell.root);
+  // Where the page that is left stands, before anything changes: with the rail, when the next one has none. One that
+  // was left before it and is still on show goes instead, since the one between them had nothing to show yet.
   const old = current?.ctx.root.isConnected ? current.ctx.root : null;
-  const at = old?.getBoundingClientRect();
+  const leaves = layout !== "shell" && shell?.mounted ? shell.root : (leaving ?? old);
+  const at = leaves?.getBoundingClientRect();
   const places = placesIn(old);
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
   current?.controller.abort();
   let container;
   if (layout === "shell") {
-    openShell().mount(app);
+    openShell().mount(app, leaves);
     shell.update({ section: route?.section || "", slug });
     container = shell.content;
   } else {
-    shell?.unmount();
+    shell?.unmount({ show: true });
     container = app;
   }
   // the shell brings its own <main>, and a page the Worker sent is there already
@@ -351,10 +395,9 @@ async function render() {
     const foot = layout === "bare" && route.public && !route.site && path !== "/edit" ? el(languageFoot()) : null;
     // The page that is left stays in its place in the document, since what moves there begins its motion again
     // when it is put elsewhere. The new one stands before it, for whoever looks for something on the page.
-    const leaves = layout === "shell" && old?.parentElement === container;
-    for (const x of [...container.childNodes]) if (!leaves || x !== old) x.remove();
+    for (const x of [...container.childNodes]) if (x !== leaves) x.remove();
     container.prepend(root, ...(foot ? [foot] : []));
-    if (leaves) sendOff(old, at);
+    if (leaves?.isConnected) pin(leaves, at);
   }
   if (!firstRender) window.scrollTo(0, 0);
 
@@ -377,7 +420,12 @@ async function render() {
     const drawing = mod.render(ctx);
     if (!drawn) {
       await Promise.race([drawing, turn()]);
-      if (mySeq === seq) comeIn(root, places);
+      // one that still has nothing to show leaves the page before over it
+      if (!root.hasChildNodes()) await drawing;
+      if (mySeq === seq) {
+        comeIn(root, places, leaves);
+        letGo();
+      }
     }
     await drawing;
     if (mySeq !== seq) return;
@@ -394,6 +442,7 @@ async function render() {
     if (mySeq === seq) failed(e, shown);
   } finally {
     firstRender = false;
+    if (mySeq === seq) letGo();
   }
 }
 
@@ -468,13 +517,15 @@ async function redraw(shown) {
 // ---------- ahead of a press ----------
 
 async function makeReady(link) {
-  if (!getToken() || !speaks()) return;
+  if (!speaks()) return;
   const { path, query } = parseHash(link.hash);
   const match = matchRoute(path);
-  if (!match || (match.route.layout || "shell") !== "shell") return;
+  if (!match) return;
   const at = Date.now();
   const { hash } = link;
-  const mod = await match.route.view();
+  // a page in front of the app has the texts of the app, and the public page before it may have others
+  const [mod] = await Promise.all([match.route.view(), readTexts(readerLanguage(), ["common", "app", "errors"])]);
+  if (!getToken() || (match.route.layout || "shell") !== "shell") return;
   if (!mod.needs) return;
   if (match.params.slug) await ensureListed(match.params.slug);
   lately = lately.filter((time) => at - time < AHEAD_FOR);
@@ -486,22 +537,9 @@ async function makeReady(link) {
   await Promise.all(old.map(ask));
 }
 
-let resting = null;
-let under = null;
-function ahead(link, after) {
-  if (link === under) return;
-  clearTimeout(resting);
-  under = link;
-  // what goes wrong with it is said when the page opens
-  if (link) resting = setTimeout(() => makeReady(link).catch(() => {}), after);
-}
-const linkAt = (e) => e.target.closest?.('a[href^="#/"]') ?? null;
-document.addEventListener("pointerover", (e) => e.pointerType !== "touch" && ahead(linkAt(e), REST));
-document.addEventListener("pointerdown", (e) => {
-  under = null;
-  ahead(linkAt(e), 0);
-});
-document.addEventListener("focusin", (e) => e.target.matches?.(":focus-visible") && ahead(linkAt(e), 2 * REST));
+// what goes wrong with it is said when the page opens
+whenLikely('a[href*="#/"]', (link) => makeReady(link).catch(() => {}));
+readPagesAhead();
 
 // What was changed and is not stored yet would be lost with the tab.
 addEventListener("beforeunload", (e) => writing() && e.preventDefault());

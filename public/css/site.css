@@ -30,6 +30,12 @@
 :root:not([data-signed-in]) .when-in, :root[data-signed-in] .when-out { display: none; }
 /* the page the Worker sent, while its address asks for a screen of the app instead */
 :root[data-app] #served-page { display: none; }
+/* until that screen is drawn (js/app.js) the page that was left stays on show, at most this long */
+:root[data-app]::view-transition-group(gone), :root[data-app]::view-transition-old(gone) { animation: page-stay 4s; }
+
+/* the head stands still from page to page, and what is below it comes in; the first section of the front page has it inside */
+:root:active-view-transition .view > .site > :not(.top, :has(> .top)),
+:root:active-view-transition .top ~ .hero__grid { animation: page-in var(--t-page) var(--spring); }
 
 /* ---------- cards that lead on, and questions ---------- */
 

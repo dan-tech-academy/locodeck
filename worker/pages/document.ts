@@ -4,7 +4,7 @@
 // All of it is in the language that is spoken while it is written, with the addresses of that language.
 import { language } from "../../public/js/i18n.js";
 import { BASE, LANGUAGES, addressIn, directionOf } from "../../public/js/languages.js";
-import { hrefIn } from "../../public/js/site.js";
+import { FOOT, hrefIn } from "../../public/js/site.js";
 import { html, raw } from "../../public/js/ui/dom.js";
 import shell from "../../public/index.html";
 import type { Site } from "../site.ts";
@@ -57,6 +57,15 @@ export const fullTitle = ({ path, title }: Pick<Head, "path" | "title">): string
 
 // Inside a script element only "<" could end it or start a comment.
 const script = (value: unknown): Markup => raw(JSON.stringify(value).replace(/</g, "\\u003c"));
+
+// The browser reads the next page while the pointer rests on its link. It does not open it ahead: Cloudflare Web
+// Analytics, which an instance may have, counts a page as seen from the moment its scripts run. A link into the app
+// asks for the front page too. public/js/ahead.js does it where a browser has no rules like these.
+const ahead = (): Markup => {
+  const pages = ["/", ...FOOT.flatMap((name) => [`/${name}`, `/${name}/*`])].map((path) => addressIn(language(), path));
+  const where = { and: [{ href_matches: [...new Set(["/", ...pages])] }, { not: { href_matches: "/*.md" } }, { not: { selector_matches: ":root[data-sparing] a" } }] };
+  return html`<script type="speculationrules">${script({ prefetch: [{ where, eagerness: "moderate" }] })}</script>`;
+};
 
 function headTags(head: Head, owner: Owner): Markup {
   const { origin } = owner;
@@ -120,7 +129,7 @@ const start = (page: string, home: string): Markup => raw(`<script>
 export function appDocument(head: Head, owner: Owner, { main, served, modules }: { main: Markup; served: object; modules: string[] }): string {
   let document = put(shell, GENERIC_HEAD, () => `${headTags(head, owner)}\n    `);
   document = put(document, BEFORE_STYLES, () => String(start(head.path, hrefIn(language(), "/#/").slice(0, -2))));
-  document = put(document, /(?=<\/head>)/, () => modules.map((path) => `  <link rel="modulepreload" href="${path}" />\n  `).join(""));
+  document = put(document, /(?=<\/head>)/, () => `${modules.map((path) => `  <link rel="modulepreload" href="${path}" />\n  `).join("")}  ${ahead()}\n  `);
   return put(
     spoken(document),
     PLACEHOLDER,
@@ -145,6 +154,7 @@ export function readingDocument(head: Head | null, owner: Owner, body: Markup, t
   const tags = head ? String(headTags(head, owner)) : String(html`<title>${title} | ${SITE_NAME}</title>\n    <meta name="robots" content="noindex" />`);
   return `${spoken(opening()).replace("|HEAD|", () => tags)}${STYLES.map((name) => `<link rel="stylesheet" href="/css/${name}.css" />`).join("\n    ")}
     <script type="module" src="/js/page.js"></script>
+    ${ahead()}
   </head>
   <body>
     <div class="view view--bare">${linked(body)}</div>
