@@ -461,6 +461,7 @@
   .gate__foot > .group .btn { flex: 1; padding: 0 12px; }
 }
 @media (max-width: 375px) {
+  .every > .btn--lg { padding-inline: 20px; font-size: 1.0625rem; }
   .formats .group { flex-wrap: wrap; }
   .formats .group .btn { flex: 0 0 auto; padding: 0 18px; border-radius: calc(var(--h) / 2); }
   .pips { gap: 3px; }
