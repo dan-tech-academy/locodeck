@@ -4,6 +4,7 @@ import { api, projectPath } from "../api.js";
 import { said } from "../errors.js";
 import { takenBack } from "../session.js";
 import { hasText, t } from "../i18n.js";
+import { sendAbout } from "../strings.js";
 import { html } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { messageBack } from "./undo.js";
@@ -87,12 +88,12 @@ export const setIgnored = (slug, { namespace, key }, language, { code, detail },
 
 /** Ignores one finding and says so, with a way back that brings the page there is by then up to date. */
 export async function ignoreFinding(slug, row, language, finding) {
-  await setIgnored(slug, row, language, finding, true);
+  await sendAbout(slug, row, (name) => setIgnored(slug, name, language, finding, true));
   messageBack(t("findings.ignored"), {
     detail: said(finding.detail),
     failed: t("findings.stillIgnored"),
     back: async () => {
-      await setIgnored(slug, row, language, finding, false);
+      await sendAbout(slug, row, (name) => setIgnored(slug, name, language, finding, false));
       await takenBack(slug);
     },
   });

@@ -1,12 +1,13 @@
 // Strings: every text of a project beside its translations. A cell is empty, pale once it has a text,
 // and in full color once someone approved it. It opens where it stands to be written.
-import { api, enc, projectPath } from "../api.js";
+import { ApiError, api, enc, projectPath } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { navigate, setQuery } from "../router.js";
 import { baseLanguage, dropText, getMe, invalidateProject, keepText, keptText, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
 import { follow, isKept, isWrong, patch, read, standIn } from "../store.js";
-import { asKept, letGo, sendAgain, showTexts, storeText, textAt, textsOf } from "../texts.js";
-import { allSent, send, writing } from "../writes.js";
+import { findString, heardOf, moment, nameOf, queueOf, sendAbout, setName } from "../strings.js";
+import { asKept, letGo, pageOf, sendAgain, sendUnasked, setInTrash, showTexts, storeText, textAt, textsOf } from "../texts.js";
+import { allSent, quiet, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
@@ -26,7 +27,7 @@ import { findMatches } from "./matches.js";
 import { stringEditor } from "./string-editor.js";
 import { firstPicture, picturesDialog } from "./string-pictures.js";
 import { filterChips, openTagFilter, projectTags, readTags, sameTag, sameTags, tagChips, tagField, writeTags } from "./tags.js";
-import { doneMessage, openLastActions } from "./undo.js";
+import { doneMessage, fromTrash, openLastActions } from "./undo.js";
 
 const PAGE = 100;
 // the API lists up to ten languages side by side
@@ -198,23 +199,29 @@ export const needs = async ({ params: { slug }, query }) => {
 
 // A text could not be stored and its page is left: it waits in its string, and the message leads there. Whoever
 // may not write it any more, or finds no string there, takes it along instead. Where several are left, the last
-// one says it for all of them, as they wait on the same page.
-let told = { cell: null, dismiss: () => {} };
+// one says it for all of them, as they wait on the same page. One that somebody outdid has no mark there, so each of
+// those is said.
+const told = new Map();
+const unsay = (cell) => {
+  told.get(cell)?.();
+  told.delete(cell);
+};
 const tellOf = (cell, title, options) => {
-  told.dismiss();
-  told = { cell, dismiss: toast(title, { type: "error", error: cell.err, ...options }) };
+  for (const other of [...told.keys()]) if (other === cell || other.err?.code !== "outdone") unsay(other);
+  told.set(cell, toast(title, { type: "error", error: cell.err, ...options }));
 };
 const placeHref = ({ slug, tag, name }) => {
   const { namespace, key } = name?.() ?? {};
   return stringsHref(slug, { langs: tag, q: key, open: namespace });
 };
+const leadsTo = (cell) => ({ label: t("do.open"), onClick: () => (pageOf(cell) ? pageOf(cell).lead(cell) : navigate(placeHref(cell))) });
+const isLost = (err) => err?.status === 403 || err?.status === 404;
 function leftBehind(cell) {
   const { wanted, err } = cell;
-  const isLost = err?.status === 403 || err?.status === 404;
-  cell.isGivenUp = isLost;
-  const action = isLost
+  cell.isGivenUp = isLost(err);
+  const action = cell.isGivenUp
     ? { label: t("editor.copyText"), onClick: async () => ((await copyText(wanted.text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) }
-    : { label: t("do.open"), onClick: () => navigate(placeHref(cell)) };
+    : leadsTo(cell);
   tellOf(cell, notDone(cell), { detail: err?.message, duration: 15_000, action: isPlanLimit(err) ? null : action });
 }
 const notDone = ({ wanted, stored }) => t(wanted.text === stored.text ? "bulk.failed.approve" : "oops.save");
@@ -269,9 +276,6 @@ export async function render(ctx) {
   const forms = new Map();
   // when this page last stored a text, so an answer that was already under way does not undo it
   const stored = new WeakMap();
-  // which came first of two things on this page: two of them can happen in the same millisecond
-  let moments = 0;
-  const moment = () => (moments += 1);
   const markStored = (row, what) => stored.set(row, { ...stored.get(row), [what]: moment() });
   // the project's words, all of them: an open text is searched for them
   let glossary = [];
@@ -323,7 +327,7 @@ export async function render(ctx) {
   // the state of a base text is in no list, so it is not known
   const dataOf = (row, tag) =>
     tag === base.tag ? { text: textOf(row, tag), state: "translated", mt: 0, unknown: Boolean(row.base_text) } : row.translations[tag] || { text: "", state: "untranslated", mt: 0 };
-  const keyPath = (row) => projectPath(slug, `/keys/${enc(row.key)}?namespace=${enc(row.namespace)}`);
+  const keyPath = ({ namespace, key }) => projectPath(slug, `/keys/${enc(key)}?namespace=${enc(namespace)}`);
   // the text of a cell while it is on its way
   const sentText = (row, tag) => {
     const cell = textAt({ user: me?.id, slug, key_id: row.key_id, tag });
@@ -332,13 +336,11 @@ export async function render(ctx) {
   // One that could not be stored. Once somebody stored another text there, it is only offered to whoever opens it.
   const lostText = (row, tag) => {
     const cell = textAt({ user: me?.id, slug, key_id: row.key_id, tag });
-    return cell?.err ? cell : null;
+    return cell?.err && !cell.isInTrash ? cell : null;
   };
   // What was changed in the form of a string and is on its way, { body, sent }, over what the server has.
   const edited = new Map();
   const seen = (row) => (edited.has(row) ? Object.assign({ ...row }, ...edited.get(row).map(({ body }) => body)) : row);
-  // writes to one string go one after the other, so each finds it under the name that it has by then (texts.js)
-  const queueOf = (row) => ["string", slug, row.key_id];
   const isOutdone = (cell, row) => (cell.stored.text ?? "") !== textOf(row, cell.tag);
   const unsaved = (row, tag) => {
     const cell = lostText(row, tag);
@@ -811,8 +813,8 @@ export async function render(ctx) {
   // before that.
   const going = new Map();
   const rowNamed = (id) => byId.get(id) ?? going.get(id)?.row;
-  // those that somebody took back and that the server does not have yet
-  const returning = new Set();
+  // those that somebody took back and that the server does not have yet, each with its delete
+  const returning = new Map();
   // What was changed here goes into what is kept as well, so the page opens again as it was left. With `sent` it is
   // still on its way, and is taken out again when the server refuses it.
   const keepLists = (change, sent) => {
@@ -837,7 +839,9 @@ export async function render(ctx) {
           if (!row) return r;
           const { key, namespace, description, max_length, tags, base_text, comments } = row;
           const of = (from) => Object.fromEntries(Object.keys(r.translations).map((tag) => [tag, from?.[tag] ?? null]));
-          const now = { ...r, key, namespace, description, max_length, tags, base_text, comments, translations: of(row.translations), issues: { ...r.issues, ...row.issues } };
+          // what is only on its way there is said by the list
+          const own = row.isAhead ? {} : { key, namespace, description, max_length, tags };
+          const now = { ...r, ...own, base_text, comments, translations: of(row.translations), issues: { ...r.issues, ...row.issues } };
           return waiting.reduce((it, cell) => (cell.key_id === r.key_id ? withText(it, cell.tag, cell.stored) : it), now);
         };
         for (const path of readLists) standIn(path, (list) => ({ ...list, data: list.data.map(asItIs) }));
@@ -846,20 +850,20 @@ export async function render(ctx) {
         standIn(projectPath(slug, statsPath()), () => ({ ...stats, languages: stats.languages.map(({ stuck, ...l }) => l) }));
       }
       for (const [id, { deleted }] of going) if (gone.has(id)) keepLists((data) => data.filter((r) => r.key_id !== id), deleted);
-      for (const [row, changes] of edited) for (const { body, sent } of changes) keepRow(row.key_id, (r) => ({ ...r, ...body }), sent);
+      for (const [row, changes] of edited) for (const { body, sent } of changes) keepRow(row.key_id, (r) => ({ ...r, ...body, isAhead: true }), sent);
       // the cell that is open sends its text with this as well
       queueMicrotask(() => {
-        for (const cell of textsOf(me?.id, slug)) {
-          if (cell.err || !cell.running) continue;
-          const sent = cell.running.then((isStored) => {
-            if (!isStored) throw cell.err;
-          });
-          keepRow(cell.key_id, (r) => withText(r, cell.tag, asWanted(cell)), sent);
-        }
+        for (const cell of textsOf(me?.id, slug)) if (!cell.err && cell.running) keepSent(cell, cell.running);
       });
     },
     { once: true },
   );
+  const keepSent = (cell, running) => {
+    const sent = running.then((isStored) => {
+      if (!isStored) throw cell.err;
+    });
+    keepRow(cell.key_id, (r) => withText(r, cell.tag, asWanted(cell)), sent);
+  };
   let listing = null;
   // resolves when the list that was asked for last is on the page
   let loading = Promise.resolve();
@@ -880,7 +884,10 @@ export async function render(ctx) {
     const isThere = (path) => isKept(path) && (kept === "any" || (kept && !isWrong(path) && !writing()));
     let said = "";
     const pageOf = pageReader(async (path) => {
-      const page = await read(path, { signal: request.signal, fresh: kept !== "any" && !isThere(path) });
+      const fresh = kept !== "any" && !isThere(path);
+      const page = await read(path, { signal: request.signal, fresh });
+      // what is kept can be older than the name that a string has now
+      if (fresh || !isWrong(path)) heardOf(page.data, fresh ? askedAt : Infinity);
       if (path === opening) said = JSON.stringify(page);
       return page;
     });
@@ -954,6 +961,8 @@ export async function render(ctx) {
     grid.removeAttribute("aria-busy");
   };
   const merge = (r, askedAt) => {
+    // it is not in the trash any more
+    for (const cell of textsOf(me?.id, slug)) if (cell.isInTrash && cell.key_id === r.key_id) setInTrash(cell, false);
     r.comments = talk.counts(r.comments);
     const row = byId.get(r.key_id);
     if (!row) {
@@ -974,7 +983,7 @@ export async function render(ctx) {
       if (r.issues?.[base.tag]) row.issues = { ...row.issues, [base.tag]: r.issues[base.tag] };
     }
     if (!older("talk")) row.comments = { ...row.comments, ...r.comments };
-    if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, max_length: r.max_length, tags: r.tags });
+    if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, max_length: r.max_length, tags: r.tags, isAhead: r.isAhead });
     return row;
   };
   // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
@@ -1021,20 +1030,12 @@ export async function render(ctx) {
       { fresh: "pop", gone: "fade", key: (cell) => `${cell.parentElement?.dataset.id} ${cell.dataset.tag}` },
     );
   };
-  // The first string with these letters in its key that `fits`, as the server has it now, or null. More of
-  // them than a page holds can have the same letters.
-  const readString = async (tags, namespace, letters, fits) => {
-    for (let from = ""; from !== null; ) {
-      const page = await api(projectPath(slug, `/translations/matrix?languages=${enc((tags.length ? tags : [base.tag]).join(","))}&checks=1&namespace=${enc(namespace)}&q=${enc(letters)}&limit=200${from ? `&cursor=${enc(from)}` : ""}`), { signal: ctx.signal });
-      const now = page.data.find(fits);
-      if (now) return now;
-      from = page.next_cursor;
-    }
-    return null;
-  };
+  const readString = (tags, name, fits) => findString(slug, { languages: tags.length ? tags : [base.tag], ...name, checks: true }, fits, { signal: ctx.signal });
   const loadRow = async (row, tags = shown) => {
+    // what is on its way for it is in the answer then
+    await quiet(queueOf(slug, row));
     const askedAt = moment();
-    const now = await readString(tags, row.namespace, row.key, (r) => r.key_id === row.key_id);
+    const now = await readString(tags, nameOf(row), (r) => r.key_id === row.key_id);
     if (now) merge(now, askedAt);
     return now;
   };
@@ -1043,9 +1044,12 @@ export async function render(ctx) {
     const it = (r) => r.key === key && r.namespace === namespace;
     if (rows.some(it)) return rows.find(it);
     const askedAt = moment();
-    const now = await readString(list().checked, namespace, key, it);
-    if (!now) return null;
-    const row = merge(now, askedAt);
+    const now = await readString(list().checked, { namespace, key }, it);
+    return now && stand(merge(now, askedAt));
+  };
+  // Puts a string that the list does not find on top of it.
+  const stand = (row) => {
+    if (rows.includes(row)) return row;
     rows.unshift(row);
     beside.add(row);
     paint();
@@ -1087,6 +1091,8 @@ export async function render(ctx) {
     for (const l of stats.languages) l.stuck = stuck.has(l.tag) && coverageParts(l).missing > 0;
     // one of the languages on the page can be gone from the project by now
     if (!shown.every(find)) {
+      // what was typed in it is said, and can be copied
+      if (open && !find(open.tag)) open.editor.leave();
       if (open && !find(open.tag)) dropOpen();
       [shown, columns] = [shown.filter(find), columns.filter(find)];
       paintRows();
@@ -1211,27 +1217,26 @@ export async function render(ctx) {
     if (tag === base.tag && text) for (const l of stats.languages) l.stuck = false;
     return storeText(
       { user: me?.id, slug, key_id: row.key_id, tag },
-      { name: () => row, stored: storedAs(held), wanted: { text, approved }, left: leftBehind },
+      // a page that is left stores what is typed in it, and nobody pressed anything for that
+      { name: () => nameOf(row), stored: storedAs(held), wanted: { text, approved }, isAsked: !ctx.signal.aborted, left: leftBehind },
     );
   };
   const storedAs = ({ text, state, mt, updated_at }) => ({ text: text || "", state, mt, updated_at });
-  // Sends one that was refused once more. It can be from a visit before, so the page says what the string is now.
-  const tryAgain = (cell) => {
-    if (told.cell === cell) told.dismiss();
+  // One that is sent once more can be from a visit before, so the page says what the string is now.
+  const asOfNow = (cell) => {
+    unsay(cell);
     const row = rowNamed(cell.key_id);
-    if (row) Object.assign(cell, { name: () => row, stored: storedAs(dataOf(row, cell.tag)) });
-    return sendAgain(Object.assign(cell, { left: leftBehind }));
+    if (row) Object.assign(cell, { name: () => nameOf(row), stored: storedAs(dataOf(row, cell.tag)) });
+    return Object.assign(cell, { left: leftBehind });
   };
   // what was refused since the page is open
   const refusedHere = new WeakSet();
   // The same for whoever goes on with it once it is stored, and says itself what went wrong.
   const storeFirst = async (row, tag, text, held) => {
-    if (!(await store(row, tag, { text, held }))) {
-      const lost = lostText(row, tag);
-      letGo(lost);
-      throw lost.err;
-    }
-    return dataOf(row, tag);
+    if (await store(row, tag, { text, held })) return dataOf(row, tag);
+    const { err } = lostText(row, tag);
+    // once its cell is not there, a message has said it
+    throw Object.assign(new ApiError(err.message, err), { told: true });
   };
   showTexts(
     {
@@ -1239,7 +1244,7 @@ export async function render(ctx) {
       user: () => me?.id,
       sending(cell) {
         const { key_id, tag, stored, wanted } = cell;
-        if (told.cell === cell) told.dismiss();
+        unsay(cell);
         const row = rowNamed(key_id);
         if (!row) return;
         const was = put(row, tag, asWanted(cell));
@@ -1273,7 +1278,9 @@ export async function render(ctx) {
         if (open?.row === row && open.tag === tag && tag !== base.tag) open.editor.renew(stored);
       },
       failed(cell) {
-        const { key_id, tag, stored, err } = cell;
+        const { key_id, tag, err } = cell;
+        // somebody else can have stored another one since
+        const stored = err.now ?? cell.stored;
         refusedHere.add(cell);
         const row = rowNamed(key_id);
         if (!row) return leftBehind(cell);
@@ -1282,23 +1289,38 @@ export async function render(ctx) {
         cell.found = undefined;
         markStored(row, tag);
         moveFigures(row, tag, was);
+        const says = () => open?.row === row && open.tag === tag && shake(open.editor.el);
+        const isOpen = open?.row === row && open.tag === tag;
+        // closing the cell gives up what is in the field: another text than this one leaves this one there
+        if (isOpen && open.editor.refused({ ...cell, stored })) open.typed = cell;
         // it is sent once more when the next page is there, and what comes of that is said then
         if (ctx.isLeft) return;
-        const says = () => open?.row === row && open.tag === tag && shake(open.editor.el);
-        if (open?.row === row && open.tag === tag) {
-          // closing the cell gives up what is in the field: another text than this one leaves this one there
-          if (open.editor.refused(cell)) open.typed = cell;
-          says();
-          return;
-        }
+        if (isOpen) return says();
         const box = lines.has(row.key_id) ? boxOf(row, tag) : null;
-        const isStillThere = !open && box?.contains(document.activeElement);
+        if (!box && isLost(err)) return leftBehind(cell);
+        const isMarked = Boolean(unsaved(row, tag));
+        const isStillThere = isMarked && !open && box?.contains(document.activeElement);
         moved(() => drawFound(row, { now: true }));
         // whoever is still there goes on where it was: in the text, or at the button that sends it once more
         if (isStillThere && cell.isAgain) box.querySelector('[data-nav="again"]').focus({ preventScroll: true });
         else if (isStillThere) return openCell(row, tag).then(says);
-        if (isInSight(box)) return;
-        tellOf(cell, notDone(cell), { detail: `${row.key}: ${err.message}`, action: { label: t("do.open"), onClick: () => (ctx.isLeft ? navigate(placeHref(cell)) : openCell(row, tag, { top: innerHeight / 3 })) } });
+        if (isMarked && isInSight(box)) return;
+        tellOf(cell, notDone(cell), { detail: `${row.key}: ${err.message}`, action: leadsTo(cell) });
+      },
+      // Opens its cell. Its language comes back beside the others, and its string on top of what the list finds.
+      async lead(cell) {
+        const { key_id, tag } = cell;
+        const isShown = () => tag === base.tag || shown.includes(tag);
+        if (!isShown() && shown.length < mostShown) {
+          await flipLanguage(tag);
+          await loading;
+        }
+        const { namespace, key } = cell.name?.() ?? {};
+        const row = byId.get(key_id) ?? (key ? await stringNamed(key, namespace).catch(() => null) : null);
+        if (ctx.isLeft || !isShown() || row?.key_id !== key_id) return navigate(placeHref(cell));
+        stand(row);
+        if (stateOf(row, tag) === "loading") await loadRow(row, [tag]).catch(() => {});
+        openCell(row, tag, { top: innerHeight / 3 });
       },
     },
     { signal: ctx.signal },
@@ -1308,12 +1330,12 @@ export async function render(ctx) {
     "abort",
     () => {
       for (const cell of textsOf(me?.id, slug)) {
-        if (!cell.err) continue;
+        if (!cell.err || cell.isInTrash) continue;
         const row = rowNamed(cell.key_id);
         // somebody stored another text there by now, or nobody saw it on this page
         if (row ? isOutdone(cell, row) : !refusedHere.has(cell)) continue;
-        if (cell.err.status === 403 || cell.err.status === 404) leftBehind(cell);
-        else tryAgain(cell);
+        if (isLost(cell.err)) leftBehind(cell);
+        else keepSent(cell, sendUnasked(asOfNow(cell)));
       }
     },
     { once: true },
@@ -1347,8 +1369,11 @@ export async function render(ctx) {
     const was = stateOf(row, tag);
     let res;
     try {
+      // it takes too long to have the next write wait for it, but goes after the ones before
+      await quiet(queueOf(slug, row));
+      const { namespace, key } = nameOf(row);
       // the memory may have filled it meanwhile, which costs nothing and stays
-      res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace: row.namespace, keys: [row.key], only_missing: true } });
+      res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, keys: [key], only_missing: true } });
     } catch (err) {
       if (isPlanLimit(err)) throw err;
       const m = mtErrorMessage(err);
@@ -1365,7 +1390,7 @@ export async function render(ctx) {
   // Puts right what one check finds in a text, where there is one right answer.
   const fixOne = async (row, tag, { code, fix }, asFound) => {
     const was = stateOf(row, tag);
-    const res = await api(projectPath(slug, "/bulk"), { method: "POST", body: { action: "fix", codes: [code], languages: [tag], keys: [{ namespace: row.namespace, key: row.key }] } });
+    const res = await sendAbout(slug, row, (name) => api(projectPath(slug, "/bulk"), { method: "POST", body: { action: "fix", codes: [code], languages: [tag], keys: [name] } }));
     // what was asked for before this knows nothing of it
     markStored(row, tag);
     // said before the text is read again: that can fail, and the way back is there all the same
@@ -1400,7 +1425,7 @@ export async function render(ctx) {
     showIssues(found.filter((it) => it.code !== finding.code || it.detail !== finding.detail));
     let isGone = false;
     try {
-      await send(queueOf(row), () => ignoreFinding(slug, row, tag, finding));
+      await ignoreFinding(slug, row, tag, finding);
     } catch (err) {
       // the server names the check when it does not find that in the text any more
       if (err?.status !== 404 || !err.details?.code) {
@@ -1473,11 +1498,11 @@ export async function render(ctx) {
   const settleAll = async () => {
     if (!(await settle())) return false;
     const mine = textsOf(me?.id, slug).filter((cell) => !cell.err);
-    await Promise.all(mine.map((cell) => cell.running));
+    // a new key as well: the action names the strings
+    await quiet(["string", slug]);
     return mine.every((cell) => !cell.err);
   };
   const dropOpen = () => {
-    letGo(lostText(open.row, open.tag));
     open.editor.drop();
     open = null;
   };
@@ -1494,12 +1519,13 @@ export async function render(ctx) {
   };
 
   const closed = (how) => {
-    const { row, tag, editor, typed } = open;
+    const { row, tag, editor, typed, offered } = open;
     const done = open;
     const { top } = editor.el.getBoundingClientRect();
     open = null;
     // it was seen, and left without being stored
-    if (typed) letGo(unsaved(row, tag));
+    if (how === "cancel") letGo(typed ?? offered);
+    else if (typed) letGo(unsaved(row, tag));
     if (ctx.signal.aborted) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
@@ -1512,12 +1538,15 @@ export async function render(ctx) {
       paintRow(row);
       drawWaiting();
     };
+    const form = forms.get(row);
     // the next one opens where this one stood, and the list moves on by itself
-    moved(() => (next ? shut() : foldInto(editor.el, shut, () => box.querySelector(".cell") ?? box)));
+    moved(() => (next || form ? shut() : foldInto(editor.el, shut, () => box.querySelector(".cell") ?? box)));
     holdTab();
     if (leaving) return;
     if (next) openCell(next, tag, { top, part: how === "approve" ? "approve" : "text" });
-    else if (how !== "leave") focusOn(row, tag === base.tag ? "text" : tag);
+    else if (how === "leave") return;
+    else if (form) form.elements.key.focus({ preventScroll: true });
+    else focusOn(row, tag === base.tag ? "text" : tag);
   };
 
   // `top` is where on the screen it should stand: where it was pressed, or where the one before it
@@ -1535,6 +1564,8 @@ export async function render(ctx) {
     if (!box || stateOf(row, tag) === "loading") return;
     const isBase = tag === base.tag;
     const typed = unsaved(row, tag);
+    // whoever may write there sees it beside the text that outdid it
+    const offered = typed || !writes(tag) ? null : lostText(row, tag);
     const editor = stringEditor({
       slug,
       row,
@@ -1552,7 +1583,7 @@ export async function render(ctx) {
       mayReview: writes(tag, "review"),
       signal: ctx.signal,
       typed: typed && { text: typed.wanted.text, err: typed.err },
-      kept: typed ? null : (lostText(row, tag)?.wanted.text ?? null),
+      kept: offered?.wanted.text ?? null,
       store: (wanted) => store(row, tag, wanted),
       save: (text, held) => storeFirst(row, tag, text, held),
       fill: isBase ? null : () => translateOne(row, tag),
@@ -1574,7 +1605,7 @@ export async function render(ctx) {
       moved,
       onDone: closed,
     });
-    open = { row, tag, was: stateOf(row, tag), flawed: slipsFor(row, tag).length > 0, editor, typed };
+    open = { row, tag, was: stateOf(row, tag), flawed: slipsFor(row, tag).length > 0, editor, typed, offered };
     const from = (box.querySelector(".cell") ?? box).getBoundingClientRect();
     moved(() => {
       drawn.delete(box);
@@ -1772,7 +1803,7 @@ export async function render(ctx) {
     const isLost = err.status === 403 || err.status === 404;
     const text = row ? values.description : values.text;
     const copy = { label: t("editor.copyText"), onClick: async () => ((await copyText(text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) };
-    const back = { label: t("do.open"), onClick: () => navigate(stringsHref(slug, row ? { q: row.key, open: row.namespace } : { new: "1" })) };
+    const back = { label: t("do.open"), onClick: () => navigate(stringsHref(slug, row ? { q: nameOf(row).key, open: nameOf(row).namespace } : { new: "1" })) };
     if (!isLost) keepForm(row, values, err);
     toast(t("oops.save"), {
       type: "error",
@@ -1848,7 +1879,7 @@ export async function render(ctx) {
   // on it waits for that (`made`).
   const add = async ({ key, text, namespace, description, max_length, tags: given }) => {
     const row = { key_id: `new ${moment()}`, namespace, key: key || keyFor(text), description: description || null, max_length, tags: given, base_text: text || null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
-    row.made = send(queueOf(row), () => atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}), ...(max_length ? { max_length } : {}), ...(given.length ? { tags: given } : {}) })));
+    row.made = sendAbout(slug, row, () => atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}), ...(max_length ? { max_length } : {}), ...(given.length ? { tags: given } : {}) })));
     several ||= namespace !== "default";
     // nothing takes it along with the others yet
     beside.add(row);
@@ -1977,7 +2008,13 @@ export async function render(ctx) {
   const change = async (row, body) => {
     const before = several;
     several ||= Boolean(body.namespace) && body.namespace !== "default";
-    const sent = send(queueOf(row), () => atKey(api(keyPath(row), { method: "PATCH", body })));
+    // the name that it has until the server says yes, also for a page that shows the new one
+    setName(row.key_id, nameOf(row));
+    const sent = sendAbout(slug, row, async (name) => {
+      const answer = await atKey(api(keyPath(name), { method: "PATCH", body }));
+      setName(row.key_id, { ...name, ...body });
+      return answer;
+    });
     const mine = { body, sent };
     edited.set(row, [...(edited.get(row) ?? []), mine]);
     drawFound(row);
@@ -1985,7 +2022,7 @@ export async function render(ctx) {
     try {
       made = await sent;
       // the tags as the project spells them
-      Object.assign(row, body, body.tags ? { tags: made.tags || body.tags } : {});
+      Object.assign(row, body, nameOf(row), { isAhead: false }, body.tags ? { tags: made.tags || body.tags } : {});
       markStored(row, "key");
     } catch (err) {
       several = before;
@@ -2007,42 +2044,59 @@ export async function render(ctx) {
     const at = rows.indexOf(row);
     if (at < 0) return;
     const [before] = rows.slice(at - 1, at);
+    const { key_id } = row;
     takeOut(row);
-    gone.set(row.key_id, Infinity);
+    returning.delete(row);
+    gone.set(key_id, Infinity);
     const next = rows[Math.min(at, rows.length - 1)];
     if (next) focusOn(next, "more");
+    // What was typed in it goes along, and comes back with it: a text that is on its way is stored before, and one that
+    // was refused waits here.
+    const texts = textsOf(me?.id, slug).filter((cell) => cell.key_id === key_id);
+    const sending = texts.filter((cell) => !cell.err);
+    const setAside = (is) => texts.forEach((cell) => cell.err && setInTrash(cell, is));
+    setAside(true);
     // where it was, also when others came or went meanwhile
     const putBack = () => {
-      gone.delete(row.key_id);
-      going.delete(row.key_id);
-      if (!ctx.signal.aborted && !byId.has(row.key_id)) putIn(row, rows.includes(before) ? rows.indexOf(before) + 1 : at);
+      gone.delete(key_id);
+      going.delete(key_id);
+      setAside(false);
+      if (!ctx.signal.aborted && !byId.has(key_id)) putIn(row, rows.includes(before) ? rows.indexOf(before) + 1 : at);
     };
-    const texts = () => textsOf(me?.id, slug).filter((cell) => cell.key_id === row.key_id);
-    const deleted = (async () => {
-      // what was typed in it goes along, and comes back with it
-      for (const cell of texts()) if (cell.running && !(await cell.running)) throw cell.err;
-      const { operation } = await send(queueOf(row), () => api(keyPath(row), { method: "DELETE" }));
-      texts().forEach(letGo);
-      if (going.delete(row.key_id)) gone.set(row.key_id, moment());
+    let isTakenBack = false;
+    const mine = { row };
+    const deleted = sendAbout(slug, row, async (name) => {
+      const refused = sending.find((cell) => cell.err);
+      if (refused) throw refused.err;
+      const operation = await deleteNow(row, name);
+      // it can have been taken back and deleted once more
+      if (going.get(key_id) === mine) {
+        going.delete(key_id);
+        gone.set(key_id, moment());
+      }
       return operation;
-    })();
-    going.set(row.key_id, { row, deleted });
+    });
+    going.set(key_id, Object.assign(mine, { deleted }));
     const dismiss = doneMessage(t("strings.inTrash"), {
       detail: row.key,
       slug,
       action: "delete",
       operation: deleted,
       changed: 1,
-      // it is there again with the press; a delete that is still on its way is waited for
+      // It is there again with the press. The server does that in the turn of its string: after a delete that is still
+      // on its way, and before what is typed in it from now on.
       show: async (_, job) => {
-        returning.add(row);
+        isTakenBack = true;
+        returning.set(row, mine);
         putBack();
         if (!ctx.signal.aborted) focusOn(row, "more");
         try {
-          const isDeleted = await deleted.then(Boolean, () => false);
-          return isDeleted ? await send(queueOf(row), () => job({ step() {} })) : null;
+          return await sendAbout(slug, row, async () => {
+            if (!(await deleted.then(() => true, () => false))) return null;
+            return (await deleted) ? job({ step() {} }) : fromTrash(slug, key_id);
+          });
         } finally {
-          returning.delete(row);
+          if (returning.get(row) === mine) returning.delete(row);
         }
       },
       onBack: () => {
@@ -2054,11 +2108,20 @@ export async function render(ctx) {
     deleted.catch((err) => {
       dismiss();
       // whoever took it back has what was wanted
-      if (returning.has(row)) return;
+      if (isTakenBack) return;
       putBack();
       // a text that did not get through says so in its cell
-      if (!texts().some((cell) => cell.err === err)) notStored(err, t("bulk.failed.delete"), ctx.signal);
+      if (!sending.some((cell) => cell.err === err)) notStored(err, t("bulk.failed.delete"), ctx.signal);
     });
+  };
+  // Answers with what takes it back, or null when that did not arrive: then the server is asked whether it still has it.
+  const deleteNow = async (row, name) => {
+    try {
+      return (await api(keyPath(name), { method: "DELETE" })).operation;
+    } catch (err) {
+      if (err.code !== "network" || (await findString(slug, { languages: [base.tag], ...name }, (r) => r.key_id === row.key_id))) throw err;
+      return null;
+    }
   };
 
   // ---------- many strings at once ----------
@@ -2379,7 +2442,7 @@ export async function render(ctx) {
           break;
         case "save-again": {
           const { tag } = btn.closest("[data-tag]").dataset;
-          tryAgain(unsaved(row, tag));
+          sendAgain(asOfNow(unsaved(row, tag)));
           focusOn(row, tag === base.tag ? "text" : tag);
           break;
         }

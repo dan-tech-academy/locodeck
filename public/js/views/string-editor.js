@@ -4,6 +4,7 @@
 // approving it takes one more.
 import { api, enc, projectPath } from "../api.js";
 import { t } from "../i18n.js";
+import { nameOf } from "../strings.js";
 import { nameSaid } from "../team.js";
 import { el, html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -89,7 +90,8 @@ async function flipHistory(btn, slot, { slug, row, tag, me, signal, reviewed }) 
   if (!on) return;
   setHtml(slot, bones(2));
   try {
-    const { data } = await api(projectPath(slug, `/translations/history?key=${enc(row.key)}&namespace=${enc(row.namespace)}&language=${enc(tag)}`), { signal });
+    const { namespace, key } = nameOf(row);
+    const { data } = await api(projectPath(slug, `/translations/history?key=${enc(key)}&namespace=${enc(namespace)}&language=${enc(tag)}`), { signal });
     const context = { reviewed, tag, me };
     setHtml(slot, data.length ? html`<ol class="hist">${data.map((h, i) => historyItem(h, { ...context, older: data.slice(i + 1), newest: i === 0 }))}</ol>` : html`<p class="hist__none">${t("editor.noChanges")}</p>`);
   } catch (err) {
@@ -627,11 +629,14 @@ export function stringEditor(options) {
     // What was stored here a moment ago did not get through, and it was opened again meanwhile. `stored` is what
     // the server has. Answers with whether the text that was refused is what stands here.
     refused({ stored, wanted, err }) {
-      if (over || busy) return false;
+      if (over) return false;
       held = { ...held, ...stored };
       area.defaultValue = held.text || "";
-      sync();
-      say(err);
+      // whatever waits for it here says so itself
+      if (!busy) {
+        sync();
+        say(err);
+      }
       return area.value === wanted.text;
     },
   };

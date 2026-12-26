@@ -21,6 +21,12 @@ export function send(key, work) {
   return now;
 }
 
+/** Resolves once what was sent until now for `key`, or for a key that begins with it, is over, whatever became of it. */
+export function quiet(key) {
+  const start = JSON.stringify(key).slice(0, -1);
+  return Promise.allSettled([...lines].filter(([name]) => name.startsWith(start)).map(([, last]) => last));
+}
+
 /** Resolves when nothing is on its way any more, or after `ms`. */
 export async function allSent(ms = 3000) {
   const end = Date.now() + ms;

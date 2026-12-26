@@ -18,6 +18,8 @@ const LIST = "/v1/projects";
 const BILLING = "/v1/billing";
 
 let mePromise = null;
+// whose token this browser had when that was asked: another tab can sign in as somebody else
+let askedWith = "";
 let configPromise = null;
 const listeners = new Set();
 let takenBackHandler = () => {};
@@ -32,7 +34,9 @@ function emit() {
 }
 
 export function getMe() {
+  if (askedWith !== getToken()) mePromise = null;
   if (!mePromise) {
+    askedWith = getToken();
     const request = api("/v1/me")
       .then(({ user }) => {
         // somebody can have signed in since this was asked
@@ -54,7 +58,7 @@ export async function setMyLanguage(language) {
   const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
   // somebody else can have signed in since
   if (getToken() !== token) return;
-  mePromise = Promise.resolve(user);
+  [mePromise, askedWith] = [Promise.resolve(user), token];
   forgetOthers(user.id);
 }
 
