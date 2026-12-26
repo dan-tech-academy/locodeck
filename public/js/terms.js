@@ -16,21 +16,26 @@ const longer = (char) => {
   return /\p{Script=Latin}/u.test(char) ? "[\\p{Script=Latin}\\p{N}\\p{M}]" : `(?!${UNSPACED.source})[\\p{L}\\p{N}\\p{M}]`;
 };
 
-// Markdown code, as `strings.xml`. Code inside of a line ends in its paragraph, a block of code goes on. The signs that
-// end a block may be more than those that began it.
-const MARKDOWN_CODE = /(?<!`)(?<ticks>`{1,2})(?!`)(?:(?!\n[ \t\r]*\n)[^])*?(?<!`)\k<ticks>(?!`)|(?<!`)(?<fence>`{3,})(?!`)[^]*?\k<fence>`*|(?<=(?:^|\n) {0,3})(?<tildes>~{3,})(?!~)[^]*?\n {0,3}\k<tildes>~*/g;
+// A block of Markdown code begins and ends with a line of its own, or goes on to the end of the text.
+const BLOCK = /(?<=(?:^|\n) {0,12})(?:(?<ticks>`{3,})[^`\n]*(?=\n)[^]*?(?:\n {0,12}\k<ticks>`*[ \t\r]*(?=\n|$)|$)|(?<tildes>~{3,})[^~\n]*(?=\n)[^]*?(?:\n {0,12}\k<tildes>~*[ \t\r]*(?=\n|$)|$))/.source;
+// Code inside of a line, as `strings.xml`, ends in its paragraph.
+const INLINE = /(?<!`)(?<signs>`+)(?!`)(?:(?!\n[ \t\r]*\n)[^])*?(?<!`)\k<signs>(?!`)/.source;
 // Where a link leads, as the address in [Rights](/docs/teams#members). A title behind the address is for people.
 // Letters of other scripts end an address: "请访问https://example.com。"
-const ADDRESSES = /(?<=\])\([ \t]*[^()\s`]*(?:\([^()\s`]*\)[^()\s`]*)*|\b(?:https?:\/\/|www\.)[^\s<>"'()`\u0080-\uFFFF]+/g;
+const ADDRESS = /(?<=\])\([ \t]*[^()\s`]*(?:\([^()\s`]*\)[^()\s`]*)*|\b(?:https?:\/\/|www\.)[^\s<>"'()`\u0080-\uFFFF]+/.source;
+const MARKDOWN = new RegExp(`(?<code>${BLOCK}|${INLINE})|${ADDRESS}`, "g");
 // What an app fills in or reads is no word of the text either: placeholders, tags, the head of a plural.
 const CODE = /\{\{[^{}]*\}\}|[$%]?\{\s*[\w.$-]+\s*\}|\{\s*\w+\s*,\s*(?:plural|selectordinal|select)\s*,|<(?:\/?[A-Za-z]|[!?])[^<>]*>|%\([^()\s]+\)\w|%(?:\d+\$)?(?:[@a-zA-Z]|l{1,2}[dux])/g;
 
 // A sign that is no letter and no space, so that "Night {day} Pass" has no "Night Pass" in it.
 const blank = (code) => "\uFFFC".repeat(code.length);
 
-/** A text with signs in place of its Markdown code, or of the addresses of its links, so that places stay the same. */
-export const withoutMarkdownCode = (text) => text.replace(MARKDOWN_CODE, blank);
-export const withoutAddresses = (text) => text.replace(ADDRESSES, blank);
+/**
+ * A text with signs in place of the addresses of its links, and one with those in place of its Markdown code too, so
+ * that places stay the same. What looks like an address in code is code.
+ */
+export const withoutAddresses = (text) => text.replace(MARKDOWN, (found, ...rest) => (rest.at(-1).code === undefined ? blank(found) : found));
+export const withoutMarkdown = (text) => text.replace(MARKDOWN, blank);
 
 const patterns = new WeakMap();
 // A term as it stands in a text, in upper or lower case and with an English plural or possessive "s".
@@ -54,8 +59,7 @@ function patternOf(entry) {
 // two that overlap the longer one counts: in "Night Pass" that is "Night Pass", not "pass". Nobody translates code, so
 // only what is never translated counts there: it has to come back in code too.
 export function termsIn(text, terms) {
-  const all = withoutAddresses(String(text ?? ""));
-  const [words, translated] = [all, withoutMarkdownCode(all)].map((it) => it.replace(CODE, blank));
+  const [words, translated] = [withoutAddresses, withoutMarkdown].map((without) => without(String(text ?? "")).replace(CODE, blank));
   const found = [];
   for (const entry of terms) {
     const pattern = patternOf(entry);

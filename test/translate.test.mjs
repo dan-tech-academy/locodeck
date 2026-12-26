@@ -925,6 +925,9 @@ test("the words of a glossary do not count in Markdown code and in the address o
     ["[Rights]( /member ) of a member", ["member"]],
     ["~~~\nstring\n\n~~~~\nmember", ["member"]],
     ["````\n```\nstring\n`````\nmember", ["member"]],
+    ["```md\nShow ````\nmember\n```\nstring", ["string"]],
+    ["```\nmember\n\nstring", []],
+    ["```member``` and\nstring", ["string"]],
     ["[a member](/teams_(member)_b \"every member\")", ["member", "member"]],
     ["![member](/member.png)", ["member"]],
     ["https://example.com/member?string=1 and www.example.com/member. A member", ["member"]],
@@ -946,6 +949,8 @@ test("the words of a glossary do not count in Markdown code and in the address o
   // what is never translated has to come back, in code too, but not in an address
   const kept = termsIn("Push `main` to main, see [main](/main) and https://example.com/main", [{ term: "main", keep: true }, { term: "push", keep: false }]);
   assert.deepEqual(kept.map(({ start }) => start), [0, 6, 15, 26]);
+  // what looks like an address in code is code
+  assert.equal(termsIn("Call `done[index]( main )` here", [{ term: "main", keep: true }]).length, 1);
   // signs that begin code and never end it take no time
   const start = performance.now();
   for (const text of ["` ``".repeat(20_000), "](".repeat(30_000), "`\n\n".repeat(20_000), "` ".repeat(3) + "\n ".repeat(30_000), Array.from({ length: 300 }, (_, i) => "`".repeat(i + 1)).join(" ")]) found(text);

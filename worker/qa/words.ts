@@ -1,5 +1,5 @@
 // Words: the capital a text begins with, a word that stands twice, and the words of the glossary.
-import { termsIn, withoutAddresses, withoutMarkdownCode } from "../../public/js/terms.js";
+import { termsIn, withoutAddresses, withoutMarkdown } from "../../public/js/terms.js";
 import { HOLE } from "./code.ts";
 import type { Found } from "./findings.ts";
 import { hasNounCapitals, isDoubledByMistake, isSpaced, neverDoubles, tongueOf } from "./languages.ts";
@@ -130,8 +130,8 @@ export function checkTerms({ view, base }: Pair, terms: QaTerm[], language: stri
   if (!likely.length) return [];
   // a word that stands only in code or in an address is not used, as it does not count in the base text
   const kept = fold(withoutAddresses(view.plain));
-  const text = withoutMarkdownCode(kept);
-  const prose = withoutMarkdownCode(base.text);
+  const text = fold(withoutMarkdown(view.plain));
+  const prose = withoutMarkdown(base.text);
   const found: Found[] = [];
   const hits = termsIn(base.text, likely) as { entry: QaTerm; start: number; end: number }[];
   // "@room" and "/session" are names that the text has as they are
