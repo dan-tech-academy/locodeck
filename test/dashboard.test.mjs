@@ -401,6 +401,7 @@ test("prices read from the currency's smallest unit and drop decimals only when 
   assert.equal(formatMoney(6000, "usd"), "$60");
   // zero-decimal currencies are whole units already
   assert.equal(formatMoney(1000, "jpy"), "¥1,000");
+  assert.equal(formatMoney(900, "cad"), "CA$9", "the dollars of another country");
   // an unknown or missing currency shows the number, never a made-up symbol
   assert.equal(formatMoney(900, "not-a-currency"), "9");
   assert.equal(formatMoney(950, undefined), "9.50");
@@ -1035,7 +1036,7 @@ test("a paused project shows the server's explanation and the way back, not a ge
 });
 
 test("projects say whether the user owns them or works in them for their owner", () => {
-  const { roleLabel, isMemberProject, ownedProjects, personLabel, projectNames, inviteTitle } = team;
+  const { roleLabel, isMemberProject, ownedProjects, personLabel, projectNames, inviteTitle, nameSaid } = team;
   assert.equal(roleLabel({ role: "owner", owner: { id: "u1", name: "Me" } }), "Owner");
   assert.equal(roleLabel({ slug: "old" }), "Owner", "a project listed without a role is the user's own");
   assert.equal(roleLabel({ role: "member", owner: { id: "u2", name: "Dan" } }), "Member, owned by Dan");
@@ -1046,6 +1047,7 @@ test("projects say whether the user owns them or works in them for their owner",
   assert.deepEqual(ownedProjects(undefined), []);
 
   assert.equal(personLabel({ name: "Minh", email: "minh@example.test" }), "Minh");
+  assert.deepEqual(["Former member", "someone", "constructor", " Lan "].map(nameSaid), ["Former member", "Someone", "constructor", "Lan"]);
   assert.equal(personLabel({ name: "", email: "lan@example.test" }), "lan@example.test");
   assert.equal(projectNames([{ slug: "app-mobile", name: "App mobile" }, { slug: "web", name: "" }]), "App mobile, web");
   assert.equal(projectNames([]), "No projects");

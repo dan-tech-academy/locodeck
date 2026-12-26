@@ -109,8 +109,9 @@ export function formatMoney(amount, currency) {
   const value = units / 10 ** digits;
   const fraction = Number.isInteger(value) ? 0 : digits;
   const digitsShown = { minimumFractionDigits: fraction, maximumFractionDigits: fraction };
-  // "$9" in English and "9 $" in Vietnamese, never "US$"
-  const money = code ? { style: "currency", currency: code, currencyDisplay: "narrowSymbol", ...digitsShown } : digitsShown;
+  // "$9" in English and "9 $" in Vietnamese, never "US$"; the dollars of other countries say whose they are
+  const currencyDisplay = code === "USD" ? "narrowSymbol" : "symbol";
+  const money = code ? { style: "currency", currency: code, currencyDisplay, ...digitsShown } : digitsShown;
   return formatter(Intl.NumberFormat, numberLocale(), money).format(value);
 }
 

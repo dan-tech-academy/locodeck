@@ -1,6 +1,6 @@
 // The languages to read locodeck in, as a dropdown: at the foot of the public pages and of those in front of
 // the app, and out of the account menu inside it.
-import { keepLanguage, language, t } from "./i18n.js";
+import { keepLanguage, language, speaks, t } from "./i18n.js";
 import { LANGUAGES } from "./languages.js";
 import { html, on } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
@@ -34,6 +34,8 @@ export function openLanguages(trigger, { align = "start", onPick }) {
  */
 export function installPageLanguages() {
   on(document, "click", ".tongues > summary", (e, summary) => {
+    // the links open by themselves
+    if (!speaks()) return;
     e.preventDefault();
     openLanguages(summary, {
       align: "end",

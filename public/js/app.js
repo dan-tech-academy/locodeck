@@ -4,9 +4,9 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
-import { isUntold, keepLanguage, language, loadTexts, readerLanguage, startLanguage, t, takeLanguage, wantedLanguage } from "./i18n.js";
+import { isUntold, keepLanguage, language, readTexts, readerLanguage, startLanguage, t, takeLanguage, wantedLanguage } from "./i18n.js";
 import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
-import { isLanguage } from "./languages.js";
+import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
 import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, setMyLanguage } from "./session.js";
@@ -113,16 +113,21 @@ async function redirectOf(path, query, route) {
 const pageLanguage = document.documentElement.lang;
 let spoken = "";
 
-async function speak(path, route) {
+// While the texts are on their way somebody can go on or choose another language: then nothing changes here.
+async function speak(path, route, isNewest) {
   const wanted = path === page ? pageLanguage : readerLanguage();
+  // What the server says is met behind the log-in and in front of it, not on a page to read. It shows in
+  // English where these texts do not come.
+  const sentences = route?.site || wanted === BASE ? null : readTexts(wanted, ["errors"]).catch(() => {});
+  const [texts] = await Promise.all([readTexts(wanted, ["common", route?.site ? "site" : "app"]), sentences]);
+  if (!isNewest()) return;
+  startLanguage(wanted, texts);
   if (wanted !== spoken) {
-    await startLanguage(wanted);
     spoken = wanted;
     shell?.unmount();
     shell = null;
   }
-  // what the server says is met behind the log-in and in front of it, not on a page to read
-  await Promise.all(route?.site ? [loadTexts("site")] : [loadTexts("app"), loadSentences()]);
+  if (!route?.site) await loadSentences();
 }
 
 // Kept in this browser and with the account, and the page is drawn again in it.
@@ -145,7 +150,8 @@ async function settleLanguage() {
   if (isUntold() || !me.language) return here ? tellLanguage(here) : undefined;
   if (!isLanguage(me.language) || me.language === here) return;
   keepLanguage(me.language, { told: true });
-  if (me.language !== spoken) await render();
+  // what somebody has begun by now is worth more: the next page has the language then
+  if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
 }
 
 async function render() {
@@ -167,12 +173,14 @@ async function render() {
     navigate(elsewhere, { replace: true });
     return;
   }
+  // on its way with the texts; what goes wrong with it is said below
+  route?.view().catch(() => {});
   try {
-    await speak(path, route);
+    await speak(path, route, () => mySeq === seq);
   } catch (e) {
     console.warn(e);
-    // without its texts a page has no words of its own
-    if (mySeq === seq) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
+    // Without its texts a page has no words of its own. One that the Worker sent has them.
+    if (mySeq === seq && !(firstRender && path === page)) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
     return;
   }
   if (mySeq !== seq) return;

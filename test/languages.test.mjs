@@ -12,7 +12,7 @@ async function ask(path, { token, language, method = "POST", body } = {}) {
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers: { "content-type": "application/json", ...(token && { authorization: `Bearer ${token}` }), ...(language && { "accept-language": language }) },
-    body: body && JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
   return { status: res.status, type: res.headers.get("content-type"), body: text.startsWith("{") ? JSON.parse(text) : text };
@@ -31,9 +31,9 @@ test("an account has the language it was made in, and changes it", async () => {
   assert.equal(await languageOf(token), null, "a language that locodeck does not speak is not taken for English");
   const { status, body } = await ask("/v1/me", { token, method: "PATCH", body: { language: "vi" } });
   assert.deepEqual([status, body.user.language], [200, "vi"]);
-  for (const language of ["fr", "", null, 5, "constructor", undefined]) {
-    const { status, body } = await ask("/v1/me", { token, method: "PATCH", body: { language } });
-    assert.deepEqual([status, body.error.code, body.error.details.field], [400, "validation", "language"], String(language));
+  for (const body of [...["fr", "", null, 5, "constructor", undefined].map((language) => ({ language })), null, [], "vi"]) {
+    const { status, body: said } = await ask("/v1/me", { token, method: "PATCH", body });
+    assert.deepEqual([status, said.error.code, said.error.details.field], [400, "validation", "language"], JSON.stringify(body));
   }
   assert.equal(await languageOf(token), "vi");
   // a key of a project is nobody, and reads no language
@@ -106,6 +106,22 @@ test("the foot of the log-in page has the languages, and the choice stays", { sk
   assert.equal(await page.locator("[data-languages]").getAttribute("aria-label"), "Ngôn ngữ: Tiếng Việt");
   await page.reload();
   await page.locator('html[lang="vi"] .auth').waitFor();
+  await s.close();
+});
+
+test("somebody whose language is not there is not taken for a reader of English", { skip: SKIP }, async () => {
+  const s = await open({ token: "" }, "", "#/signup", { language: "fr" });
+  const { page } = s;
+  await page.locator('[name="name"]').fill("Fr");
+  await page.locator('[name="email"]').fill(`language-signup-${RUN}@example.com`);
+  await page.locator('[name="password"]').fill("password123");
+  await page.locator('[name="password"]').press("Enter");
+  await page.waitForFunction(() => localStorage.getItem("locodeck_token"));
+  await page.goto(`${BASE}/#/projects`);
+  await page.locator(".rail").waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(await kept(page), ["en", null]);
+  assert.equal(await languageOf(await page.evaluate(() => localStorage.getItem("locodeck_token"))), null);
   await s.close();
 });
 

@@ -6,7 +6,7 @@
 // Three names mean something. {why} is a sentence of its own ("Text of 'title': {why}"), and {rest} is one about
 // the file without its first word, "data". A name of COUNTS is a number that the server wrote as "20,000".
 import { BASE } from "./languages.js";
-import { hasText, language, loadTexts, messageParts, t } from "./i18n.js";
+import { hasText, language, messageParts, readTexts, startLanguage, t } from "./i18n.js";
 
 const plain = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -46,10 +46,14 @@ let find = null;
 
 /** Loads what said() needs. A view waits for it together with what it shows. */
 export async function loadSentences() {
-  if (language() === BASE) return;
-  finder ??= fetch(`/locales/errors/${BASE}.json`).then((res) => (res.ok ? res.json() : Promise.reject(res))).then(sentenceFinder);
+  const tag = language();
+  if (tag === BASE) return;
+  finder ??= readTexts(BASE, ["errors"]).then(sentenceFinder);
   try {
-    [find] = await Promise.all([finder, loadTexts("errors")]);
+    const [found, texts] = await Promise.all([finder, readTexts(tag, ["errors"])]);
+    find = found;
+    // the page can have got another language by now, which brings its own
+    if (language() === tag) startLanguage(tag, texts);
   } catch {
     // English until somebody asks again
     finder = null;

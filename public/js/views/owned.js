@@ -1,18 +1,22 @@
 // A tile that lists what someone made: keys, webhooks, tokens. "New" opens a form inside the tile,
 // what the API shows only once stays on top until the page is left, and "Revoke" asks once.
 import { api, enc } from "../api.js";
-import { rich, t } from "../i18n.js";
+import { listOf, rich, t } from "../i18n.js";
 import { fmtDay, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { toastError } from "../ui/toast.js";
 import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
-import { creatorLabel, pausedReason } from "../team.js";
+import { creatorLabel, nameSaid, pausedReason } from "../team.js";
 
 const scope = (id, icon, name) => ({
   id,
   icon,
   get label() {
     return t(name);
+  },
+  // in the middle of a line
+  get inside() {
+    return t(`owned.can.${id}`);
   },
 });
 export const SCOPES = [scope("read", "eye", "owned.read"), scope("write", "pencil", "owned.write"), scope("translate", "sparkle", "do.translate")];
@@ -27,7 +31,7 @@ export function choices(name, label, options, on) {
 // What a key may do, as icons that stand in columns below each other.
 export function scopeIcons(scopes) {
   const can = SCOPES.filter((s) => scopes.includes(s.id));
-  return html`<span class="can" role="img" aria-label="${t("owned.can", { scopes: can.map((s) => s.label.toLowerCase()).join(", ") })}">${SCOPES.map((s) => html`<span class="${can.includes(s) ? "" : "is-off"}" data-tip="${s.label}">${icon(s.icon)}</span>`)}</span>`;
+  return html`<span class="can" role="img" aria-label="${t("owned.can", { scopes: listOf(can.map((s) => s.inside), "unit") })}">${SCOPES.map((s) => html`<span class="${can.includes(s) ? "" : "is-off"}" data-tip="${s.label}">${icon(s.icon)}</span>`)}</span>`;
 }
 
 // How old a key, a token or a log-in is and whether anything uses it: "Since 21 December, used 2 hours
@@ -44,7 +48,7 @@ export function ageLine(item, site = "") {
 // the API). "On hold", not "Paused": a webhook that is switched off is the one people call paused.
 export function createdCell(label, item, what, added = "") {
   const by = creatorLabel(item);
-  const line = added && by ? rich("owned.addedBy", { added, name: item.created_by.name.trim() }) : added || by;
+  const line = added && by ? rich("owned.addedBy", { added, name: nameSaid(item.created_by.name) }) : added || by;
   return html`<span class="grow"><b>${label}${item.paused ? html` ${chip(t("owned.onHold"), "warn")}` : ""}</b>${line ? html`<span class="t-label">${line}</span>` : ""}${item.paused ? html`<span class="t-label">${pausedReason(item, what)}</span>` : ""}</span>`;
 }
 

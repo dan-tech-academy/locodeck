@@ -11,7 +11,7 @@ import { providerLinks } from "../providers.ts";
 import { siteOf, webOrigin } from "../site.ts";
 import { requireBrowserCheck, turnstileConfig } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { EMAIL_RE, err, json, reqString, optString, uuid } from "../util.ts";
+import { EMAIL_RE, err, json, jsonObject, reqString, optString, uuid } from "../util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 export const authRoutes = new Hono<Env>();
@@ -103,7 +103,7 @@ export async function meHandler(c: {
 
 export async function updateMeHandler(c: Context<Env>): Promise<Response> {
   const actor = requireSessionUser(c.get("actor"));
-  const { language } = (await c.req.json().catch(() => ({}))) as { language?: unknown };
+  const { language } = await jsonObject(c);
   if (typeof language !== "string" || !isLanguage(language)) {
     throw err(400, "validation", `language must be one of ${Object.keys(LANGUAGES).join(", ")}`, { field: "language" });
   }

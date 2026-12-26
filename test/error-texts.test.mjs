@@ -373,6 +373,16 @@ const IN_VIETNAMESE = {
   "Something that nobody has translated": "Something that nobody has translated",
 };
 
+// First, as a file that came is not asked for again.
+test("a page that cannot load them says them in English, and asks again for the next one", async (it) => {
+  const fresh = await import("../public/js/errors.js?without-its-texts");
+  it.mock.method(globalThis, "fetch", async () => new Response("", { status: 503 }));
+  useTexts("vi", {});
+  assert.equal(await fresh.inOwnWords("Project not found"), "Project not found");
+  await onPage(it, "vi");
+  assert.equal(await fresh.inOwnWords("Project not found"), "Không tìm thấy project");
+});
+
 test("a page in Vietnamese says them in Vietnamese", async (it) => {
   await onPage(it, "vi");
   assert.equal(inWords("Project not found"), "Project not found", "nothing is loaded yet");
@@ -387,13 +397,4 @@ test("a page in English says them as they came", async (it) => {
   await onPage(it, BASE);
   for (const sentence of Object.keys(IN_VIETNAMESE)) assert.equal(await inOwnWords(sentence), sentence);
   assert.equal(fetch.mock.callCount(), 0);
-});
-
-test("a page that cannot load them says them in English, and asks again for the next one", async (it) => {
-  const fresh = await import("../public/js/errors.js?without-its-texts");
-  it.mock.method(globalThis, "fetch", async () => new Response("", { status: 503 }));
-  useTexts("vi", {});
-  assert.equal(await fresh.inOwnWords("Project not found"), "Project not found");
-  await onPage(it, "vi");
-  assert.equal(await fresh.inOwnWords("Project not found"), "Không tìm thấy project");
 });

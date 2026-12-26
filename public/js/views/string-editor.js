@@ -7,6 +7,7 @@ import { t } from "../i18n.js";
 import { isPlanLimit } from "../plans.js";
 import { navigate } from "../router.js";
 import { dropText, keepText, keptText } from "../session.js";
+import { nameSaid } from "../team.js";
 import { el, html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
@@ -36,7 +37,7 @@ function modelName(id = "") {
 // Who made a change. An app names itself when it registers, so its name is unverified and never
 // stands alone.
 function whoMade(h, me) {
-  if (h.actor_type === "user") return h.user ? (h.user.id === me?.id ? t("word.you") : h.user.name) : t("word.someone");
+  if (h.actor_type === "user") return h.user ? (h.user.id === me?.id ? t("word.you") : nameSaid(h.user.name)) : t("word.someone");
   if (h.actor_type === "oauth_app") {
     const name = String(h.actor_name ?? "").trim();
     return name ? t("undo.byNamed", { type: h.actor_type, name }) : t("undo.by", { type: h.actor_type });

@@ -75,7 +75,7 @@
   "oops.change": "Không đổi được",
   "oops.delete": "Không xóa được",
   "oops.load": "Không tải được",
-  "oops.network": "Không kết nối được máy chủ. Hãy kiểm tra mạng rồi thử lại.",
+  "oops.network": "Không kết nối được server. Hãy kiểm tra mạng rồi thử lại.",
   "oops.open": "Không mở được",
   "oops.rename": "Không đổi tên được",
   "oops.request": "Yêu cầu không thành công (HTTP {status})",
