@@ -29,6 +29,7 @@ test("an account has the language it was made in, and changes it", async () => {
   assert.equal(await languageOf((await newAccount("vi", "fr;q=0.9, vi-VN, en;q=0.4")).token), "vi");
   const { token } = await newAccount("fr", "fr-FR, fr;q=0.9");
   assert.equal(await languageOf(token), null, "a language that locodeck does not speak is not taken for English");
+  assert.equal(await languageOf((await newAccount("fr-en", "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7")).token), null, "nor for the one that comes after it");
   const { status, body } = await ask("/v1/me", { token, method: "PATCH", body: { language: "vi" } });
   assert.deepEqual([status, body.user.language], [200, "vi"]);
   for (const body of [...["fr", "", null, 5, "constructor", undefined].map((language) => ({ language })), null, [], "vi"]) {
@@ -109,8 +110,33 @@ test("the foot of the log-in page has the languages, and the choice stays", { sk
   await s.close();
 });
 
+test("the last language that is chosen counts, also while another one is on its way", { skip: SKIP }, async () => {
+  const { owner, slug } = await newWorld(null, { name: "language-twice" });
+  const s = await open(owner, slug, "", { language: "en" });
+  const { page } = s;
+  const held = [];
+  await page.route("**/locales/**/vi.json", (route) => new Promise((go) => held.push(go)).then(() => route.continue()));
+  const choose = async (name) => {
+    await page.getByRole("button", { name: /^Account / }).click();
+    await page.getByRole("menuitem", { name: /^Language/ }).click();
+    await page.getByRole("menuitem", { name }).or(page.getByRole("menuitemradio", { name })).click();
+  };
+  await choose(/Tiếng Việt/);
+  while (!held.length) await page.waitForTimeout(20);
+  await choose(/English/);
+  for (const go of held) go();
+  assert.equal(await until(() => languageOf(owner.token), (language) => language !== null), "en");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(await kept(page), ["en", "en"]);
+  assert.equal(await languageOf(owner.token), "en");
+  assert.equal(await page.locator(".rail").getByText("Settings", { exact: true }).count(), 1);
+  await s.close();
+});
+
 test("somebody whose language is not there is not taken for a reader of English", { skip: SKIP }, async () => {
-  const s = await open({ token: "" }, "", "#/signup", { language: "fr" });
+  // as Chrome and Firefox ask in French, with English behind it
+  const ask = (page) => page.addInitScript(() => Object.defineProperty(navigator, "languages", { get: () => ["fr-FR", "fr", "en-US", "en"] }));
+  const s = await open({ token: "" }, "", "#/signup", { language: "fr", before: ask });
   const { page } = s;
   await page.locator('[name="name"]').fill("Fr");
   await page.locator('[name="email"]').fill(`language-signup-${RUN}@example.com`);

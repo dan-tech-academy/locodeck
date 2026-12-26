@@ -9,7 +9,7 @@
 import { Hono } from "hono";
 import { RECENT_MINUTES, connectedAccounts, createPat, requireSessionUser, signedInRecently } from "./auth.ts";
 import type { ConnectedAccount } from "./auth.ts";
-import { languageOf } from "./i18n.ts";
+import { ownLanguageOf } from "./i18n.ts";
 import { checkSignupBudget, limitAuthAttempt } from "./limits.ts";
 import { codeMailer } from "./login-code.ts";
 import type { NewSession } from "./login-code.ts";
@@ -56,7 +56,7 @@ identityRoutes.post("/providers/:provider", async (c) => {
   const id = requireProvider(c.env, c.req.param("provider"));
   await limitAuthAttempt(c, "login");
   const person = await provenPerson(c, id, await jsonObject(c));
-  const session = (await logIn(c.env.DB, id, person)) ?? (await signUp(c.env, id, person, languageOf(c.req)));
+  const session = (await logIn(c.env.DB, id, person)) ?? (await signUp(c.env, id, person, ownLanguageOf(c.req)));
   return json(session);
 });
 

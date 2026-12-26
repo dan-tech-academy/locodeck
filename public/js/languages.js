@@ -28,8 +28,8 @@ export function pickLanguage(wanted) {
   return null;
 }
 
-/** The same for an Accept-Language header, best first: "vi,en;q=0.8". */
-export function pickFromHeader(header) {
+// The tags of an Accept-Language header, best first: "vi,en;q=0.8".
+function askedFor(header) {
   const rated = String(header || "")
     .split(",")
     .map((part) => {
@@ -37,5 +37,11 @@ export function pickFromHeader(header) {
       const q = settings.find((setting) => setting.startsWith("q="));
       return { tag, q: q ? Number(q.slice(2)) || 0 : 1 };
     });
-  return pickLanguage(rated.filter(({ tag, q }) => tag && tag !== "*" && q > 0).sort((a, b) => b.q - a.q).map(({ tag }) => tag));
+  return rated.filter(({ tag, q }) => tag && tag !== "*" && q > 0).sort((a, b) => b.q - a.q).map(({ tag }) => tag);
 }
+
+/** The first language of an Accept-Language header that locodeck speaks, or null. */
+export const pickFromHeader = (header) => pickLanguage(askedFor(header));
+
+/** The one it asks for before all others, or null where locodeck does not speak that one. */
+export const firstOfHeader = (header) => pickLanguage(askedFor(header).slice(0, 1));

@@ -1,7 +1,7 @@
 // The languages of what the Worker writes for people: its emails and the public pages. The texts are the
 // files the app reads too (public/locales/), in English as a part of the Worker and in the other languages as
 // static files, so that no number of languages makes the Worker larger. What it answers to programs is English.
-import { BASE, isLanguage, pickFromHeader } from "../public/js/languages.js";
+import { BASE, firstOfHeader, isLanguage, pickFromHeader } from "../public/js/languages.js";
 import { speak, useTexts } from "../public/js/i18n.js";
 import common from "../public/locales/common/en.json" with { type: "json" };
 import emails from "../public/locales/emails/en.json" with { type: "json" };
@@ -46,5 +46,13 @@ export async function inLanguage<T>(env: Bindings, namespace: Namespace, languag
   return speak(tag, await textsOf(env, namespace, tag), write);
 }
 
-/** The language of whoever sends a request, or null where it asks for none that locodeck speaks. */
-export const languageOf = (request: { header(name: string): string | undefined }): string | null => pickFromHeader(request.header("accept-language"));
+type Asking = { header(name: string): string | undefined };
+
+/** The language to answer a request in, or null where it asks for none that locodeck speaks. */
+export const languageOf = (request: Asking): string | null => pickFromHeader(request.header("accept-language"));
+
+/**
+ * The language of whoever sends a request, to keep with their account: only the one they ask for first. Somebody
+ * who reads French, and English too, is a reader of French on the day that locodeck speaks it.
+ */
+export const ownLanguageOf = (request: Asking): string | null => firstOfHeader(request.header("accept-language"));

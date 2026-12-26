@@ -4,7 +4,7 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
-import { isUntold, keepLanguage, readTexts, readerLanguage, startLanguage, t, wantedLanguage } from "./i18n.js";
+import { isUntold, keepLanguage, ownLanguage, readTexts, readerLanguage, startLanguage, t } from "./i18n.js";
 import { languageFoot, openLanguages } from "./language-list.js";
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
@@ -120,21 +120,28 @@ async function speak(path, isNewest) {
   const [texts] = await Promise.all([readTexts(wanted, served ? ["common"] : ["common", "app"]), sentences]);
   if (!isNewest()) return;
   startLanguage(wanted, texts);
-  if (wanted !== spoken) {
-    spoken = wanted;
-    shell?.unmount();
-    shell = null;
-  }
   if (!served) await loadSentences();
+  if (!isNewest() || wanted === spoken) return;
+  spoken = wanted;
+  shell?.unmount();
+  shell = null;
 }
 
 // Kept in this browser and with the account, and the page is drawn again in it.
 async function pickLanguage(tag) {
   keepLanguage(tag);
   await render();
-  if (getToken()) await tellLanguage(tag);
+  // another one can have been chosen by now
+  if (getToken() && readerLanguage() === tag) await tellLanguage(tag);
 }
-const tellLanguage = (tag) => setMyLanguage(tag).then(() => keepLanguage(tag, { told: true }), (err) => console.warn(err));
+async function tellLanguage(tag) {
+  try {
+    await setMyLanguage(tag);
+    if (readerLanguage() === tag) keepLanguage(tag, { told: true });
+  } catch (err) {
+    console.warn(err);
+  }
+}
 
 // Once for each account that opens the app here: a language that was chosen before signing in goes to the
 // account, and otherwise the page takes the one the account has.
@@ -144,9 +151,8 @@ async function settleLanguage() {
   if (settledFor === token) return;
   settledFor = token;
   const me = await getMe();
-  const here = wantedLanguage();
-  if (isUntold() || !me.language) return here ? tellLanguage(here) : undefined;
-  if (!isLanguage(me.language) || me.language === here) return;
+  if (isUntold() || !me.language) return ownLanguage() ? tellLanguage(ownLanguage()) : undefined;
+  if (!isLanguage(me.language) || me.language === readerLanguage()) return;
   keepLanguage(me.language, { told: true });
   // what somebody has begun by now is worth more: the next page has the language then
   if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
@@ -253,6 +259,8 @@ async function render() {
   } catch (e) {
     if (controller.signal.aborted || e?.name === "AbortError" || mySeq !== seq) return;
     if (e?.status === 401) return;
+    // a page that the Worker sent can be read without what makes it move
+    if (ctx.served) return void console.warn(e);
     // a paused member is expected, not a failure: the page names the project it explains
     if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle(t("paused.title"), match.params.slug);
     else console.warn(e);

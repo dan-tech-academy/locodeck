@@ -19,7 +19,7 @@ import { connectedAccounts, endAccess } from "./auth.ts";
 import { codeEmail, mailer, sendEmail } from "./email.ts";
 import type { Mailer } from "./email.ts";
 import { limitedAddress } from "./client-address.ts";
-import { inLanguage, languageOf } from "./i18n.ts";
+import { inLanguage, languageOf, ownLanguageOf } from "./i18n.ts";
 import { checkSignupBudget, codeEmailLimit, limitAuthAttempt, tooManyRequests } from "./limits.ts";
 import { accountPlanInserts, billingEnabled } from "./plans.ts";
 import { requireBrowserCheck } from "./turnstile.ts";
@@ -223,7 +223,7 @@ codeRoutes.post("/verify", async (c) => {
     // the account went while its code was on the way
     if (proven.signupName === null) throw codeExpired();
     await checkSignupBudget(db, c.env);
-    return json(await signUp(c.env, proven.hash, proven.email, proven.signupName, languageOf(c.req)));
+    return json(await signUp(c.env, proven.hash, proven.email, proven.signupName, ownLanguageOf(c.req)));
   }
   if (account.email_confirmed_at === null && !answer) {
     throw err(409, "confirm_access", "This account can be opened in other ways too. Say whether they are yours: send other_access as keep or end.", {
