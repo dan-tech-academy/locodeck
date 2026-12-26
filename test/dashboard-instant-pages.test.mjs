@@ -357,6 +357,35 @@ test("a right on the team, a switch of the notifications and a mark at the bell 
   await hers.close();
 });
 
+test("a page that is asked for right after a change waits for it, and one that is gone says so", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const { owner, slug } = world;
+  const s = await open(owner, slug, "", { motion: true, before: slowly });
+  const { page } = s;
+  await now(page, '[data-action="add"]').click();
+  await page.locator("[data-pick-search]").fill("german");
+  const refused = [];
+  page.on("response", (res) => res.status() >= 400 && refused.push(`${res.status()} ${res.url()}`));
+  await takes(page, '.pick[data-tag="de"]', { there: '.tube[data-tag="de"]' });
+  await goTo(page, `#/p/${slug}/translations?langs=de`);
+  await now(page, "h1").filter({ hasText: "Strings" }).waitFor();
+  assert.deepEqual(refused, [], "nothing was asked about a language that the server did not have yet");
+  assert.ok((await world.project.ok("GET", "")).languages.some((l) => l.tag === "de"));
+
+  await goTo(page, `#/p/${slug}/settings`);
+  await goTo(page, `#/p/${slug}`);
+  await goTo(page, "#/projects");
+  await does(owner, "DELETE", `/v1/projects/${slug}`);
+  for (const path of ["", "/settings"]) {
+    await goTo(page, `#/p/${slug}${path}`);
+    await now(page, ".state__title").waitFor();
+    assert.equal(await now(page, ".tube, [data-name] input").count(), 0, `${path}: nothing of it is left`);
+  }
+  await goTo(page, "#/projects");
+  await holds(() => now(page, ".proj").count(), (n) => n === 0);
+  await s.close();
+});
+
 // Writes down what motion.js plays from here on: on what, for which reason, and where it begins.
 const watchMotion = (page) =>
   page.evaluate(() => {

@@ -79,8 +79,8 @@ const inviteCard = (i, owned, n) => html`<li class="seat seat--waiting in ${pers
 
 const freeSeat = (i, n) => html`<li class="seat seat--free in" style="--n: ${n}" data-id="free ${i}"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">${t("do.invite")}</b></button></li>`;
 // a place that first needs something else: a project to invite into, or a plan with seats
-const shutSeat = (href, glyph, title, text) =>
-  html`<li class="seat seat--free" data-id="shut"><a class="seat__open" href="${href}"><span class="shape s-cookie12">${icon(glyph)}</span><b class="t-title">${title}</b>${text ? html`<span>${text}</span>` : ""}</a></li>`;
+const shutSeat = (n, href, glyph, title, text) =>
+  html`<li class="seat seat--free in" style="--n: ${n}" data-id="shut"><a class="seat__open" href="${href}"><span class="shape s-cookie12">${icon(glyph)}</span><b class="t-title">${title}</b>${text ? html`<span>${text}</span>` : ""}</a></li>`;
 
 const inviteForm = () => {
   const id = nextId("invite");
@@ -143,18 +143,18 @@ export async function render(ctx) {
 
   // How many people can still be invited, and what stands in the way when nobody can.
   const freeSeats = () => {
-    if (!owned.length) return shutSeat("#/projects/new", "deck", t("teamPage.newProject"), t("teamPage.toInviteInto"));
-    const { allowed, used } = team.seats;
     const taken = 1 + team.members.length + team.invites.length;
+    if (!owned.length) return shutSeat(taken, "#/projects/new", "deck", t("teamPage.newProject"), t("teamPage.toInviteInto"));
+    const { allowed, used } = team.seats;
     if (isUnlimited(allowed)) return freeSeat(0, taken);
     if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, (_, i) => freeSeat(i, taken + i))}`;
     if (SEAT_PLANS.includes(account?.plan?.id)) {
       // the bar sells them, but only while the subscription is live and goes on
       if (account.seats?.for_sale) return "";
-      return shutSeat(BILLING_HREF, "seat", t("teamPage.addASeat"), account.subscription?.cancel_at_period_end ? t("billing.keepFirst", { plan: planName(account.plan.id) }) : t("teamPage.onceActive"));
+      return shutSeat(taken, BILLING_HREF, "seat", t("teamPage.addASeat"), account.subscription?.cancel_at_period_end ? t("billing.keepFirst", { plan: planName(account.plan.id) }) : t("teamPage.onceActive"));
     }
     const price = priceLabel(catalog?.plans?.find((p) => p.id === "plus")?.seat_price);
-    return shutSeat(`${BILLING_HREF}?plan=plus`, "seat", t("teamPage.addASeat"), price ? t("teamPage.withPlan", { price, plan: planName("plus") }) : t("billing.withPlan", { plan: planName("plus") }));
+    return shutSeat(taken, `${BILLING_HREF}?plan=plus`, "seat", t("teamPage.addASeat"), price ? t("teamPage.withPlan", { price, plan: planName("plus") }) : t("billing.withPlan", { plan: planName("plus") }));
   };
 
   const paint = () => {
