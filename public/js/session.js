@@ -281,6 +281,9 @@ export const keepText = (place, kept) => unsaved.set(JSON.stringify(place), kept
 export const keptText = (place) => unsaved.get(JSON.stringify(place)) ?? null;
 export const dropText = (place) => unsaved.delete(JSON.stringify(place));
 
+/** Whether something that was typed is only here, and gone with the tab. */
+export const holdsWork = () => unsaved.size > 0 || Boolean(unkept);
+
 // What this browser knows of someone's projects, which the next person to sign in here has no use for.
 export function forgetPlaces() {
   unkept = null;

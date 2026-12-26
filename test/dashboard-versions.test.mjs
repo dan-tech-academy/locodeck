@@ -1,0 +1,114 @@
+// A tab that is open while a new version is deployed (public/js/version.js): it notices by the answers of the
+// API, and loads itself anew at the next change of page, unless that would lose something. The deploy is played
+// by answering for the server: with another version, and with a page that does not work with the modules from
+// before. The pages are driven in Chromium through Playwright (test/browser-dashboard.mjs) and are skipped
+// without it.
+import "./speak.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
+import { VERSION } from "../public/js/version.js";
+
+const BASE = process.env.LOCODECK_TEST_BASE;
+const TEXTS = { "home.buy": { en: "Buy ticket", vi: "Mua vé" }, "home.seat": { en: "Seat" } };
+const YOUNG = "02:01";
+
+test("every answer of the API names the version, also a refusal", { skip: !BASE && "needs the test server (run through npm test)" }, async () => {
+  for (const [path, status] of [["/v1/health", 200], ["/v1/openapi.json", 200], ["/v1/me", 401], ["/v1/nothing", 404]]) {
+    const res = await fetch(`${BASE}${path}`);
+    await res.arrayBuffer();
+    assert.deepEqual([res.status, res.headers.get("locodeck-version")], [status, VERSION], path);
+  }
+});
+
+// From now on another version is live, whose Team page needs what the module it shares with others got with it.
+async function deploy({ page }) {
+  await page.route("**/v1/**", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "locodeck-version": "99.0.0" } });
+  });
+  const changed = (file, change) =>
+    page.route(`**/js/${file}`, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: change(await response.text()) });
+    });
+  await changed("version.js", (code) => code.replace(`"${VERSION}"`, '"99.0.0"'));
+  await changed("team.js", (code) => `${code}\nexport const cameLater = true;\n`);
+  await changed("views/team.js", (code) => `import { cameLater } from "../team.js";\n${code}\nif (!cameLater) throw new Error("mixed");\n`);
+}
+
+// Whether the tab is still the one that was marked.
+const mark = ({ page }) => page.evaluate(() => (window.isMarked = true));
+const isMarked = ({ page }) => page.evaluate(() => window.isMarked === true);
+const go = ({ page }, hash) => page.evaluate((to) => (location.hash = to), hash);
+const team = ({ page }) => page.locator(".view h1", { hasText: "Team" });
+const strings = (s) => s.row("home.buy").first();
+
+async function opened(options = {}) {
+  const world = await newWorld(TEXTS);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { before: (page) => page.clock.install(), ...options });
+  await mark(s);
+  return { world, s };
+}
+
+test("a tab from before a deploy is loaded anew when somebody goes to another page", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { s } = await opened();
+  // as long as nothing is new, going on loads nothing anew
+  await s.page.clock.fastForward(YOUNG);
+  await go(s, "#/projects");
+  await s.page.locator('.view a[href^="#/p/"]').first().waitFor();
+  assert.equal(await isMarked(s), true);
+
+  await deploy(s);
+  await s.page.clock.fastForward("00:31");
+  await go(s, "#/team");
+  await team(s).waitFor();
+  assert.equal(await isMarked(s), false);
+
+  // the way back is still there, and now everything is of one version
+  await mark(s);
+  await s.page.clock.fastForward(YOUNG);
+  await s.page.goBack();
+  await s.page.locator('.view a[href^="#/p/"]').first().waitFor();
+  assert.equal(await isMarked(s), true);
+  await s.close();
+});
+
+test("a text that is typed is stored first, and the tab is loaded anew later", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { world, s } = await opened();
+  await deploy(s);
+  await s.page.clock.fastForward(YOUNG);
+  const cell = await s.write("home.seat", "vi");
+  await cell.locator("textarea").fill("Ghế");
+  await go(s, "#/projects");
+  await s.page.locator('.view a[href^="#/p/"]').first().waitFor();
+  assert.equal(await isMarked(s), true);
+  assert.equal((await until(() => world.texts("vi"), (texts) => texts["home.seat"]))["home.seat"], "Ghế");
+  // nor does it take a message from the screen, which can have the way back of an action
+  await s.page.clock.fastForward("00:05");
+  await s.page.evaluate(async () => (await import("/js/ui/toast.js")).toast("Deleted", { duration: 60_000 }));
+  await go(s, `#/p/${world.slug}/translations`);
+  await strings(s).waitFor();
+  assert.equal(await isMarked(s), true);
+  await s.page.locator("[data-toast-close]").click();
+  await s.page.clock.fastForward("00:05");
+  await s.page.locator(".toast").waitFor({ state: "detached" });
+  await go(s, "#/team");
+  await team(s).waitFor();
+  assert.equal(await isMarked(s), false);
+  await s.close();
+});
+
+test("a page that does not fit an open tab says so, and Try again brings it", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { s } = await opened({ mayFail: true });
+  await deploy(s);
+  // the tab is so young that it does not load itself anew
+  await go(s, "#/team");
+  const retry = s.page.locator('[data-action="retry"]');
+  await retry.waitFor();
+  assert.equal(await isMarked(s), true);
+  await retry.click();
+  await team(s).waitFor();
+  assert.equal(await isMarked(s), false);
+  await s.close();
+});

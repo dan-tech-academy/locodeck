@@ -45,6 +45,12 @@ import { VERSION, err, errorResponse, json } from "./util.ts";
 
 export const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
+// An open tab of the dashboard sees by it that another version is live by now (public/js/version.js).
+app.use("/v1/*", async (c, next) => {
+  await next();
+  c.header("locodeck-version", VERSION);
+});
+
 // SDK on customer sites calls the API cross-origin with bearer tokens (no cookies)
 app.use(
   "/v1/*",

@@ -2,20 +2,21 @@
 // Each navigation renders into a fresh root element with its own AbortSignal, so listeners and
 // requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
-import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
+import { ApiError, getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
 import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, speaks, startLanguage, t, takeLanguage } from "./i18n.js";
 import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
-import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
+import { clearSession, getAuthConfig, getMe, getProject, holdsWork, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
+import { isOutdated, isThere, renew } from "./version.js";
 
 const clean = withoutPolarToken(location.href);
 if (clean) history.replaceState(history.state, "", clean);
@@ -169,6 +170,17 @@ async function settleLanguage() {
   if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
 }
 
+// Loads the app anew, unless that loses something: a text that only this tab has, or a message on the screen,
+// which can have the way back of an action.
+const startOver = () => !holdsWork() && !document.querySelector(".toast:not(.is-leaving)") && renew();
+
+// Try again. The browser keeps a module that does not fit the others, so drawing its page once more fails like
+// the first time.
+async function again() {
+  if (current.isBroken && !holdsWork() && (await isThere())) location.reload();
+  else render();
+}
+
 async function render() {
   const mySeq = ++seq;
   closeMenu();
@@ -190,6 +202,7 @@ async function render() {
   }
   // on its way with the texts; what goes wrong with it is said below
   route?.view().catch(() => {});
+  const outdated = isOutdated();
   try {
     await speak(path, route, () => mySeq === seq);
   } catch (e) {
@@ -198,11 +211,14 @@ async function render() {
     if (mySeq === seq && !(firstRender && path === page)) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
     return;
   }
+  const isPassed = await outdated;
   if (mySeq !== seq) return;
 
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
   current?.controller.abort();
+  // the next page would come from another version than what is here
+  if (isPassed && !saves && startOver()) return;
   const controller = new AbortController();
   const layout = route?.layout || "shell";
   let container;
@@ -246,7 +262,7 @@ async function render() {
   root.addEventListener(
     "click",
     (e) => {
-      if (e.target.closest?.('[data-action="retry"]')) render();
+      if (e.target.closest?.('[data-action="retry"]')) again();
     },
     { signal: controller.signal },
   );
@@ -272,6 +288,11 @@ async function render() {
     if (e?.status === 401) return;
     // a page that the Worker sent can be read without what makes it move
     if (ctx.served) return void console.warn(e);
+    if (!(e instanceof ApiError)) {
+      current.isBroken = true;
+      const isPassed = (await isThere()) && (await isOutdated());
+      if (mySeq !== seq || (isPassed && startOver())) return;
+    }
     // a paused member is expected, not a failure: the page names the project it explains
     if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle(t("paused.title"), match.params.slug);
     else console.warn(e);

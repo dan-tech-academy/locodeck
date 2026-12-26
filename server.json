@@ -3,7 +3,7 @@
   "name": "io.github.dan-tech-academy/locodeck",
   "title": "locodeck",
   "description": "Translate your app's strings: list, write, review and check them in every language of a project.",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "websiteUrl": "https://locodeck.app/docs/mcp",
   "repository": {
     "url": "https://github.com/dan-tech-academy/locodeck",
