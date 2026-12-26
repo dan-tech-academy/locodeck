@@ -2,7 +2,8 @@
 // translation, and loading the project a page is about.
 import { api, projectPath, enc } from "../api.js";
 import { dateLocale, language, t } from "../i18n.js";
-import { getProject, ensureListed, invalidateProject } from "../session.js";
+import { ensureListed, invalidateProject } from "../session.js";
+import { read } from "../store.js";
 import { fold, html, setHtml, slugify } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape } from "../ui/look.js";
@@ -489,15 +490,21 @@ export function notFoundProject() {
 }
 
 // The project in the page's address and whatever else it needs (paths below the project), asked for
-// side by side. Null once the page is left, or after showing that there is no such project.
+// side by side. What is kept is good enough to draw a page with: app.js asks again behind it for what the view
+// says that it `needs`. `fresh` asks the server. Null once the page is left, or after showing that there is no
+// such project.
 export async function openProject(ctx, ...paths) {
+  return readProject(ctx, paths, false);
+}
+export async function openFresh(ctx, ...paths) {
+  return readProject(ctx, paths, true);
+}
+async function readProject(ctx, paths, fresh) {
   const { slug } = ctx.params;
   try {
-    const [project, rest] = await Promise.all([
-      getProject(slug, { force: true }),
-      ensureListed(slug).then(() => Promise.all(paths.map((p) => api(projectPath(slug, p), { signal: ctx.signal })))),
-    ]);
-    return ctx.signal.aborted ? null : [project, ...rest];
+    await ensureListed(slug);
+    const all = await Promise.all(["", ...paths].map((p) => read(projectPath(slug, p), { signal: ctx.signal, fresh })));
+    return ctx.signal.aborted ? null : all;
   } catch (e) {
     if (e?.status !== 404) throw e;
     if (!ctx.signal.aborted) {

@@ -5,7 +5,7 @@ import { api, enc, projectPath } from "../api.js";
 import { said } from "../errors.js";
 import { listOf, rich, t } from "../i18n.js";
 import { may } from "../rights.js";
-import { baseLanguage } from "../session.js";
+import { baseLanguage, projectNeeds } from "../session.js";
 import { origin } from "../snippets.js";
 import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -490,6 +490,9 @@ const bar = (slug, end = "") => html`<header class="bar">
 const FIRST_LOOK = 1500;
 const LOOKS_GROW = 1.6;
 const LAST_LOOK = 60_000;
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = ({ params }) => projectNeeds(params.slug, "/deliveries", "/sites");
 
 export async function render(ctx) {
   const { slug } = ctx.params;

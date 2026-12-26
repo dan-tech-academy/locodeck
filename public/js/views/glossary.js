@@ -5,6 +5,7 @@ import { api, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { may, mayWrite, writable } from "../rights.js";
 import { termKey } from "../terms.js";
+import { projectNeeds } from "../session.js";
 import { debounce, el, fmtNumber, fold, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
@@ -87,6 +88,9 @@ export function newWordButton({ count, limit, open }) {
 }
 
 // ---------- the page ----------
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = ({ params }) => projectNeeds(params.slug, "/glossary");
 
 export async function render(ctx) {
   const { slug } = ctx.params;

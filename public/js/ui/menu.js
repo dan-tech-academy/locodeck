@@ -3,6 +3,7 @@
 import { t } from "../i18n.js";
 import { html, el, fold, nextId } from "./dom.js";
 import { icon } from "./icons.js";
+import { leave } from "./motion.js";
 import { sure } from "./widgets.js";
 
 let active = null;
@@ -76,7 +77,7 @@ export function openMenu(trigger, { items, align = "start", search = false, sear
     close({ restoreFocus = true } = {}) {
       if (!menu.isConnected) return;
       ac.abort();
-      menu.remove();
+      leave(menu, "shrink", { origin: menu.style.transformOrigin, over: true });
       trigger.setAttribute("aria-expanded", "false");
       trigger.removeAttribute("aria-controls");
       if (active === state) active = null;

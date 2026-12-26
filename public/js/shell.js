@@ -151,6 +151,12 @@ export function createShell({ onLogout, onLanguage }) {
       if (slug) setLastProject(slug);
       paint();
     },
+    // the page that was chosen is on its way
+    going(on) {
+      root.querySelector(".rail__link[aria-current]")?.classList.toggle("is-going", on);
+      if (on) content.setAttribute("aria-busy", "true");
+      else content.removeAttribute("aria-busy");
+    },
     get mounted() {
       return root.isConnected;
     },

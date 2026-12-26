@@ -4,6 +4,12 @@
 const routes = [];
 let listener = null;
 let home = "/";
+let held = false;
+
+// While the next page is on its way the one before is still there, and the address is not its own any more.
+export function holdAddress(on) {
+  held = on;
+}
 
 export function defineRoute(pattern, view, opts = {}) {
   const keys = [];
@@ -54,6 +60,7 @@ export function navigate(to, { replace = false } = {}) {
 
 // Rewrite the query string of the current route without re-rendering.
 export function setQuery(values) {
+  if (held) return;
   const { path, query } = parseHash();
   for (const [k, v] of Object.entries(values)) {
     if (v === null || v === undefined || v === "" || v === false) query.delete(k);
@@ -67,6 +74,7 @@ export function setQuery(values) {
 // itself in place. The query stays unless another one is given. With `push` the address before stays
 // in the history, and going back to it renders it.
 export function setPath(path, { query = parseHash().query, push = false } = {}) {
+  if (held) return;
   const qs = new URLSearchParams(query).toString();
   const hash = `#${path}${qs ? `?${qs}` : ""}`;
   if (push) history.pushState(null, "", hash);

@@ -3,7 +3,7 @@
 import { api, enc, projectPath } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { setQuery } from "../router.js";
-import { baseLanguage, getMe, invalidateProject, setShownLanguages, shownLanguages } from "../session.js";
+import { baseLanguage, getMe, invalidateProject, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
@@ -81,11 +81,16 @@ function marked(text, q) {
 // The shapes of a list that is on its way.
 const COMING = html`<div class="strings" style="--tracks: minmax(0, 1fr) minmax(0, 1fr)" aria-hidden="true" data-coming>${Array.from({ length: 7 }, () => html`<div class="srow"><div class="src bone"></div><div class="slot"><div class="cell bone"></div></div></div>`)}</div>`;
 
+const statsOf = (ns) => `/stats${ns ? `?namespace=${enc(ns)}` : ""}`;
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = ({ params, query }) => projectNeeds(params.slug, statsOf(query.get("namespace")));
+
 export async function render(ctx) {
   const { slug } = ctx.params;
   // the one namespace that is shown; empty for all of them
   let ns = ctx.query.get("namespace") || "";
-  const statsPath = () => `/stats${ns ? `?namespace=${enc(ns)}` : ""}`;
+  const statsPath = () => statsOf(ns);
   ctx.setTitle(t("word.strings"));
   setHtml(
     ctx.root,

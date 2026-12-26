@@ -4,7 +4,7 @@
 // change, read what they may not, and leave the project instead of deleting it.
 import { api, isRefused, projectPath, enc } from "../api.js";
 import { language, listOf, rich, t } from "../i18n.js";
-import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects } from "../session.js";
+import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects, projectNeeds } from "../session.js";
 import { navigate } from "../router.js";
 import { el, fmtDay, hostOf, html, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -365,6 +365,9 @@ const memoryTile = (project, isOwner) =>
       ["memory_fill", t("settings.memory.fills")],
       ["shares_memory", t("settings.memory.gives")],
     ].map(([field, label]) => html`<div class="set__flip"><b>${label}</b>${switchButton({ checked: project[field], label, cls: "switch--lang", attrs: `data-field="${field}"` })}</div>`)}</div></section>`;
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = ({ params }) => projectNeeds(params.slug);
 
 export async function render(ctx) {
   const { slug } = ctx.params;

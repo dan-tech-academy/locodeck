@@ -4,7 +4,7 @@ import { api, enc, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { may } from "../rights.js";
-import { invalidateProject } from "../session.js";
+import { invalidateProject, projectNeeds } from "../session.js";
 import { debounce, el, fmtDay, fmtNumber, html, parseDate, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
@@ -41,19 +41,25 @@ function rowMarkup(item, { edits }) {
   </li>`;
 }
 
+const trashOf = (q, limit, from = "") => `/trash?limit=${limit}${q ? `&search=${enc(q)}` : ""}${from ? `&cursor=${enc(from)}` : ""}`;
+const searched = (query) => (query.get("q") || "").trim();
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = ({ params, query }) => projectNeeds(params.slug, trashOf(searched(query), PAGE));
+
 export async function render(ctx) {
   const { slug } = ctx.params;
-  let q = (ctx.query.get("q") || "").trim();
+  let q = searched(ctx.query);
   ctx.setTitle(t("trash.title"));
   setHtml(ctx.root, html`${pageBar({ title: t("trash.title") })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="gone bone"></li>`)}</ul></div>`);
   // what reads the list with the search of now
   const listPaths = () => {
-    const held = q ? `&search=${enc(q)}` : "";
-    return (limit, from = "") => projectPath(slug, `/trash?limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
+    const held = q;
+    return (limit, from) => projectPath(slug, trashOf(held, limit, from));
   };
   // the one that the list on the page was read with: the rest of it is read the same way, whatever is typed
   let path = listPaths();
-  const loaded = await openProject(ctx, path(PAGE).slice(projectPath(slug).length));
+  const loaded = await openProject(ctx, trashOf(q, PAGE));
   if (!loaded) return;
   const [project, first] = loaded;
   const edits = may(project.access, "edit");

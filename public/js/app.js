@@ -1,7 +1,7 @@
 // Dashboard entry: routes, layouts (beside the rail, or a page of its own) and the view lifecycle.
 // Each navigation renders into a fresh root element with its own AbortSignal, so listeners and
 // requests of the previous view can never touch the new one.
-import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
+import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, holdAddress, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
 import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, speaks, startLanguage, t, takeLanguage } from "./i18n.js";
@@ -9,13 +9,16 @@ import { installPageLanguages, languageFoot, openLanguages } from "./language-li
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
-import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
+import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
+import { ask, isKept, isSince } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
+import { play, unfold } from "./ui/motion.js";
 import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
+import { allSent, writing } from "./writes.js";
 
 const clean = withoutPolarToken(location.href);
 if (clean) history.replaceState(history.state, "", clean);
@@ -169,8 +172,115 @@ async function settleLanguage() {
   if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
 }
 
+// ---------- what a page is drawn from ----------
+
+// A link that the pointer rests on, or that is touched, is probably followed: its page is made ready. That is
+// asked for sparingly, since the API gives each account a number of requests for every ten seconds.
+const REST = 70;
+const AHEAD = 20;
+const AHEAD_FOR = 10_000;
+let lately = [];
+// the page that was made ready last, and since when
+let ready = { hash: "", at: 0 };
+
+// The paths that a view reads before it can draw itself, as its `needs` says: a list of them, or a promise of
+// one where some of them are only known once others are read.
+const needsOf = async (mod, match, query) => (await mod?.needs?.({ params: match.params, query })) ?? [];
+
+// Whatever goes wrong here goes wrong again in the page, which has words for it.
+async function gather(mod, match, query) {
+  try {
+    const { slug } = match.params;
+    // a project that is not listed is not asked for
+    if (slug && mod?.needs) await ensureListed(slug);
+    const paths = await needsOf(mod, match, query);
+    await Promise.allSettled(paths.map((path) => isKept(path) || ask(path)));
+  } catch {
+    // see above
+  }
+}
+
+// One turn of the browser: by then a page whose data is here has drawn itself, and nothing was painted yet.
+const turn = () => new Promise((go) => setTimeout(go));
+
+// ---------- from one page to the next ----------
+
+// The page that is left goes where it stands, over the next one, which is there and works from the first moment.
+function sendOff(root, at) {
+  root.inert = true;
+  root.setAttribute("aria-hidden", "true");
+  for (const x of root.querySelectorAll("[id]")) x.removeAttribute("id");
+  Object.assign(root.style, { position: "fixed", zIndex: 1, left: `${at.left}px`, top: `${at.top}px`, width: `${at.width}px`, margin: "0", pointerEvents: "none" });
+  play(root, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => root.remove());
+}
+
+// Where the things stand that the next page may show as well: a project's card and the head of its page.
+const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, x.getBoundingClientRect()]));
+
+let entrance = Promise.resolve();
+function comeIn(root, places) {
+  entrance = play(root, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" });
+  for (const x of root.querySelectorAll("[data-same]")) {
+    const from = places.get(x.dataset.same);
+    if (from && from.bottom > 0 && from.top < innerHeight) unfold(x, from);
+  }
+}
+
+// Something was pressed and its page is on its way: what was pressed shows it.
+let pressed = null;
+addEventListener("click", (e) => (pressed = e.target.closest?.('a[href^="#/"]') ?? null), { capture: true });
+function showGoing() {
+  const link = pressed?.isConnected && pressed.hash === location.hash ? pressed : null;
+  const timer = setTimeout(() => {
+    shell?.going(true);
+    link?.classList.add("is-going");
+  }, 120);
+  return () => {
+    clearTimeout(timer);
+    shell?.going(false);
+    link?.classList.remove("is-going");
+  };
+}
+
+// The context a view draws itself with. It ends when the page is left or drawn anew.
+function openContext(root, { path, match, query, served = false }) {
+  const controller = new AbortController();
+  const ctx = {
+    root,
+    params: match?.params || {},
+    query,
+    route: match?.route,
+    signal: controller.signal,
+    served,
+    setTitle: setTitle(path),
+    navigate,
+    // a page that was left has nothing to draw again
+    rerender: () => (controller.signal.aborted ? undefined : render()),
+    // a page that shows a project's strings, or figures of them, puts here how it reads them anew in place
+    refresh: null,
+    // A page that can take in what its `needs` read now without being drawn anew puts here how. Without it the
+    // page is drawn again in one go, where it stands.
+    renew: null,
+  };
+  // retry buttons rendered by errorState()
+  root.addEventListener("click", (e) => e.target.closest?.('[data-action="retry"]') && render(), { signal: controller.signal });
+  return { controller, ctx };
+}
+
+// The code of the pages that the rail leads to is read when the browser has nothing else to do, so the first
+// press on each waits for its data only.
+const whenIdle = globalThis.requestIdleCallback ?? ((fn) => setTimeout(fn, 1000));
+let isStocked = false;
+function stock() {
+  if (navigator.connection?.saveData) return;
+  for (const name of ["projects", "overview", "translations", "io", "settings", "team", "developers"]) view(name)().catch(() => {});
+}
+
 async function render() {
   const mySeq = ++seq;
+  // what was read for this visit does not have to be read again behind it
+  const since = ready.hash === location.hash && Date.now() - ready.at < AHEAD_FOR ? ready.at : Date.now();
+  ready = { hash: "", at: 0 };
   closeMenu();
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
 
@@ -188,8 +298,22 @@ async function render() {
     navigate(elsewhere, { replace: true });
     return;
   }
+  const layout = route?.layout || "shell";
+  const slug = match?.params.slug || "";
   // on its way with the texts; what goes wrong with it is said below
-  route?.view().catch(() => {});
+  const coming = route?.view();
+  coming?.catch(() => {});
+  // Until the next page can be drawn the one before stays, and the rail says already where it goes.
+  if (!firstRender && layout === "shell" && current) {
+    if (shell?.mounted) shell.update({ section: route?.section || "", slug });
+    const here = showGoing();
+    holdAddress(true);
+    const mod = await coming?.catch(() => null);
+    if (mySeq === seq) await gather(mod, match, query);
+    here();
+    if (mySeq !== seq) return;
+    holdAddress(false);
+  }
   try {
     await speak(path, route, () => mySeq === seq);
   } catch (e) {
@@ -199,16 +323,19 @@ async function render() {
     return;
   }
   if (mySeq !== seq) return;
+  holdAddress(false);
 
+  // where the page that is left stands, before anything changes
+  const old = current?.ctx.root.isConnected ? current.ctx.root : null;
+  const at = old?.getBoundingClientRect();
+  const places = placesIn(old);
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
   current?.controller.abort();
-  const controller = new AbortController();
-  const layout = route?.layout || "shell";
   let container;
   if (layout === "shell") {
     openShell().mount(app);
-    shell.update({ section: route?.section || "", slug: match?.params.slug || "" });
+    shell.update({ section: route?.section || "", slug });
     container = shell.content;
   } else {
     shell?.unmount();
@@ -221,35 +348,19 @@ async function render() {
     root.className = layout === "shell" ? "view" : "view view--bare";
     // a page of the app that people see before they are in it has a foot, like the public ones; not the
     // window that edits a text on somebody's site
-    const foot = layout === "bare" && route.public && !route.site && path !== "/edit";
-    container.replaceChildren(root, ...(foot ? [el(languageFoot())] : []));
+    const foot = layout === "bare" && route.public && !route.site && path !== "/edit" ? el(languageFoot()) : null;
+    // The page that is left stays in its place in the document, since what moves there begins its motion again
+    // when it is put elsewhere. The new one stands before it, for whoever looks for something on the page.
+    const leaves = layout === "shell" && old?.parentElement === container;
+    for (const x of [...container.childNodes]) if (!leaves || x !== old) x.remove();
+    container.prepend(root, ...(foot ? [foot] : []));
+    if (leaves) sendOff(old, at);
   }
   if (!firstRender) window.scrollTo(0, 0);
 
-  const ctx = {
-    root,
-    params: match?.params || {},
-    query,
-    route,
-    signal: controller.signal,
-    served: Boolean(drawn),
-    setTitle: setTitle(path),
-    navigate,
-    // a page that was left has nothing to draw again
-    rerender: () => (controller.signal.aborted ? undefined : render()),
-    // a page that shows a project's strings, or figures of them, puts here how it reads them anew in place
-    refresh: null,
-  };
-  current = { controller, ctx, saves };
-
-  // retry buttons rendered by errorState()
-  root.addEventListener(
-    "click",
-    (e) => {
-      if (e.target.closest?.('[data-action="retry"]')) render();
-    },
-    { signal: controller.signal },
-  );
+  const shown = { saves, path, match, query, since, mod: null, ...openContext(root, { path, match, query, served: Boolean(drawn) }) };
+  current = shown;
+  const { ctx } = shown;
 
   try {
     if (!route) {
@@ -260,26 +371,140 @@ async function render() {
       );
       return;
     }
-    const mod = await route.view();
+    const mod = await coming;
     if (mySeq !== seq) return;
-    await mod.render(ctx);
-    if (layout === "shell") settleLanguage().catch((err) => console.warn(err));
+    shown.mod = mod;
+    const drawing = mod.render(ctx);
+    if (!drawn) {
+      await Promise.race([drawing, turn()]);
+      if (mySeq === seq) comeIn(root, places);
+    }
+    await drawing;
+    if (mySeq !== seq) return;
+    if (layout === "shell") {
+      settleLanguage().catch((err) => console.warn(err));
+      keepUp(shown).catch((err) => console.warn(err));
+      if (!isStocked) whenIdle(stock);
+      isStocked = true;
+    }
     if (!firstRender && layout === "shell" && !root.contains(document.activeElement) && !document.querySelector("dialog[open]")) {
       shell.content.focus({ preventScroll: true });
     }
   } catch (e) {
-    if (controller.signal.aborted || e?.name === "AbortError" || mySeq !== seq) return;
-    if (e?.status === 401) return;
-    // a page that the Worker sent can be read without what makes it move
-    if (ctx.served) return void console.warn(e);
-    // a paused member is expected, not a failure: the page names the project it explains
-    if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle(t("paused.title"), match.params.slug);
-    else console.warn(e);
-    setHtml(root, errorState(e, { page: true }));
+    if (mySeq === seq) failed(e, shown);
   } finally {
     firstRender = false;
   }
 }
+
+function failed(e, { controller, ctx, match }) {
+  if (controller.signal.aborted || e?.name === "AbortError") return;
+  if (e?.status === 401) return;
+  // a page that the Worker sent can be read without what makes it move
+  if (ctx.served) return void console.warn(e);
+  // a paused member is expected, not a failure: the page names the project it explains
+  if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle(t("paused.title"), match.params.slug);
+  else console.warn(e);
+  setHtml(ctx.root, errorState(e, { page: true }));
+}
+
+// ---------- a page that is out of date ----------
+
+// A page that was drawn from what is kept asks again behind it, and takes in what turns out to be different.
+async function keepUp(shown) {
+  const { controller, ctx, mod, match, query, since } = shown;
+  const old = (await needsOf(mod, match, query)).filter((path) => !isSince(path, since));
+  if (!old.length) return;
+  // what was changed a moment ago belongs into the answer
+  if (writing()) await allSent();
+  // an answer that it is gone, or not allowed any more, is news as well
+  const news = await Promise.all(old.map((path) => ask(path).catch((err) => err?.status >= 400 && err.status < 500 && err.status !== 429)));
+  if (controller.signal.aborted || !news.some(Boolean)) return;
+  await entrance;
+  // nothing is taken from under a hand: not while somebody types or chooses, or something is on its way
+  while (!controller.signal.aborted && !isCalm(ctx)) await new Promise((go) => setTimeout(go, 250));
+  if (controller.signal.aborted) return;
+  if (ctx.renew) await ctx.renew();
+  else await redraw(shown);
+}
+
+function isCalm({ root, renew }) {
+  if (writing() || document.querySelector("dialog[open], .menu")) return false;
+  return Boolean(renew) || !(holdsText() || root.querySelector('[data-busy="1"], input:focus, textarea:focus'));
+}
+
+// The way down to an element, to find the same one in a page that was drawn anew.
+function wayTo(x, root) {
+  const way = [];
+  for (; x !== root; x = x.parentElement) way.unshift([...x.parentElement.children].indexOf(x));
+  return way;
+}
+
+async function redraw(shown) {
+  const old = shown.ctx.root;
+  const focused = old !== document.activeElement && old.contains(document.activeElement) ? document.activeElement : null;
+  const way = focused ? wayTo(focused, old) : [];
+  const y = window.scrollY;
+  const root = old.cloneNode(false);
+  shown.controller.abort();
+  old.replaceWith(root);
+  const next = { ...shown, saves: false, ...openContext(root, shown) };
+  current = next;
+  try {
+    const drawing = next.mod.render(next.ctx);
+    await Promise.race([drawing, turn()]);
+    if (next.controller.signal.aborted) return;
+    // it is the same page, so nothing comes in again
+    for (const a of root.getAnimations({ subtree: true })) if (a.effect.getComputedTiming().endTime !== Infinity) a.finish();
+    window.scrollTo(0, y);
+    const same = focused && way.reduce((x, i) => x?.children[i], root);
+    if (same?.localName === focused?.localName) same?.focus({ preventScroll: true });
+    await drawing;
+  } catch (e) {
+    failed(e, next);
+  }
+}
+
+// ---------- ahead of a press ----------
+
+async function makeReady(link) {
+  if (!getToken() || !speaks()) return;
+  const { path, query } = parseHash(link.hash);
+  const match = matchRoute(path);
+  if (!match || (match.route.layout || "shell") !== "shell") return;
+  const at = Date.now();
+  const { hash } = link;
+  const mod = await match.route.view();
+  if (!mod.needs) return;
+  if (match.params.slug) await ensureListed(match.params.slug);
+  lately = lately.filter((time) => at - time < AHEAD_FOR);
+  // going to and fro over the same links asks for each once
+  const old = (await needsOf(mod, match, query)).filter((path) => !isSince(path, at - AHEAD_FOR));
+  if (!old.length || lately.length + old.length > AHEAD) return;
+  lately.push(...old.map(() => at));
+  ready = { hash, at };
+  await Promise.all(old.map(ask));
+}
+
+let resting = null;
+let under = null;
+function ahead(link, after) {
+  if (link === under) return;
+  clearTimeout(resting);
+  under = link;
+  // what goes wrong with it is said when the page opens
+  if (link) resting = setTimeout(() => makeReady(link).catch(() => {}), after);
+}
+const linkAt = (e) => e.target.closest?.('a[href^="#/"]') ?? null;
+document.addEventListener("pointerover", (e) => e.pointerType !== "touch" && ahead(linkAt(e), REST));
+document.addEventListener("pointerdown", (e) => {
+  under = null;
+  ahead(linkAt(e), 0);
+});
+document.addEventListener("focusin", (e) => e.target.matches?.(":focus-visible") && ahead(linkAt(e), 2 * REST));
+
+// What was changed and is not stored yet would be lost with the tab.
+addEventListener("beforeunload", (e) => writing() && e.preventDefault());
 
 let expiredNotice = false;
 onUnauthorized(() => {
@@ -325,8 +550,7 @@ function drawWithoutText() {
 }
 
 onRefused((err, slug) => {
-  invalidateProjects();
-  invalidateProject(slug);
+  dropProject(slug);
   // the page that was left says itself what became of its text
   if (current.saves || (current.ctx.params.slug ?? slug) !== slug) {
     current.saves = false;

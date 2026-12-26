@@ -5,7 +5,8 @@
 // link holds the invite's secret, which accepting needs.
 import { api, enc } from "../api.js";
 import { rich, t } from "../i18n.js";
-import { getBilling, getMe, lastProject, listProjects } from "../session.js";
+import { getAuthConfig, getBilling, getMe, lastProject } from "../session.js";
+import { read } from "../store.js";
 import { el, fmtDay, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personClass, personShape } from "../ui/look.js";
@@ -87,19 +88,22 @@ const inviteForm = () => {
   </form>`;
 };
 
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = async () => ["/v1/team", "/v1/projects", "/v1/billing", ...((await getAuthConfig()).billing ? ["/v1/billing/plans"] : [])];
+
 export async function render(ctx) {
   const { signal } = ctx;
   ctx.setTitle(t("shell.team"));
   setHtml(ctx.root, html`${pageBar({ title: t("shell.team") })}<ul class="seats" aria-busy="true"><li class="seat bone"></li><li class="seat bone"></li></ul>`);
 
   let [team, projects, me, account] = await Promise.all([
-    api("/v1/team", { signal }),
-    listProjects({ force: true }),
+    read("/v1/team", { signal }),
+    read("/v1/projects", { signal }).then((list) => list.data),
     getMe(),
     // prices are extra here: without them the page still shows who sits where
-    getBilling({ force: true }).catch(() => null),
+    read("/v1/billing", { signal }).catch(() => null),
   ]);
-  const catalog = account?.enabled ? await api("/v1/billing/plans", { signal }).catch(() => null) : null;
+  const catalog = account?.enabled ? await read("/v1/billing/plans", { signal }).catch(() => null) : null;
   if (signal.aborted) return;
   const owned = ownedProjects(projects);
 
@@ -152,7 +156,7 @@ export async function render(ctx) {
   };
   const cardOf = (id) => ctx.root.querySelector(`li[data-id="${CSS.escape(String(id))}"]`);
   const load = async () => {
-    const next = await api("/v1/team", { signal });
+    const next = await read("/v1/team", { signal, fresh: true });
     if (signal.aborted) return;
     team = next;
     paint();

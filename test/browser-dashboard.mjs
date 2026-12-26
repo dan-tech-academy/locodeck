@@ -48,10 +48,11 @@ export async function newWorld(texts, { name = "trip", languages = ["vi", "ja"] 
 /**
  * A page of the dashboard, at `path` of the project or, when that begins with "#", at that address. `language`
  * is what the browser asks for. `mayFail` is for a test that breaks something the page then complains about;
- * a text that is not there or lacks a value (public/js/i18n.js) is wrong in any of them.
+ * a text that is not there or lacks a value (public/js/i18n.js) is wrong in any of them. Nothing moves, unless
+ * the test is about `motion`.
  */
-export async function open(user, slug, path, { width = 1280, height = 900, touch = false, language = "en-US", mayFail = false, before = () => {} } = {}) {
-  const context = await browser.newContext({ locale: language, viewport: { width, height }, reducedMotion: "reduce", serviceWorkers: "block", hasTouch: touch, isMobile: touch, acceptDownloads: true });
+export async function open(user, slug, path, { width = 1280, height = 900, touch = false, language = "en-US", mayFail = false, motion = false, before = () => {} } = {}) {
+  const context = await browser.newContext({ locale: language, viewport: { width, height }, reducedMotion: motion ? "no-preference" : "reduce", serviceWorkers: "block", hasTouch: touch, isMobile: touch, acceptDownloads: true });
   await context.addInitScript((token) => token && localStorage.setItem("locodeck_token", token), user.token);
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);

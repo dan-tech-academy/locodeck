@@ -1,0 +1,203 @@
+// Motion in one place; its lengths and curves are tokens (css/tokens.css). It only ever follows what has
+// happened: the document is at once as it will be, and what moves is drawn over it, so nothing waits for it,
+// and a press or a key always reaches what is there now. That is why the browser's view transitions are not
+// used here: while one runs, no press reaches the page. Whoever asks for reduced motion gets none.
+const reduced = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+export const isStill = () => !reduced || reduced.matches || document.hidden;
+
+const known = new Map();
+// The tokens can be calculated ones, so an element says what they come to.
+function timing(time, ease) {
+  const name = `${time} ${ease}`;
+  if (!known.has(name)) {
+    const probe = document.createElement("i");
+    probe.style.cssText = `position:fixed;visibility:hidden;transition:opacity var(--t-${time}) var(--${ease})`;
+    document.body.append(probe);
+    const { transitionDuration, transitionTimingFunction } = getComputedStyle(probe);
+    known.set(name, { duration: parseFloat(transitionDuration) * 1000 || 0, easing: transitionTimingFunction });
+    probe.remove();
+  }
+  return known.get(name);
+}
+
+const quietly = () => {};
+/**
+ * Plays `frames` on `el` for the time of a token (out, in, move or page). With an `id` it takes the place of the
+ * one before of that name. Resolves when it is over, or something took its place.
+ */
+export function play(el, frames, { time = "in", ease = "spring", delay = 0, id = "", stay = false, part } = {}) {
+  if (!el || isStill()) return Promise.resolve();
+  if (id) stop(el, id);
+  const animation = el.animate(frames, { ...timing(time, ease), delay, fill: stay ? "both" : delay ? "backwards" : "none", id, pseudoElement: part });
+  return animation.finished.then(quietly, quietly);
+}
+const stop = (el, id) => {
+  for (const a of el.getAnimations()) if (a.id === id) a.cancel();
+};
+
+// ---------- coming ----------
+
+const HERE = { opacity: 1, transform: "none" };
+const FROM = {
+  rise: { opacity: 0, transform: "translateY(26px) scale(0.95)" },
+  drop: { opacity: 0, transform: "translateY(-26px) scale(0.95)" },
+  pop: { opacity: 0, transform: "scale(0.7)" },
+};
+/** Something new comes in: rise, drop or pop. */
+export const enter = (el, how = "rise", { delay = 0 } = {}) => play(el, [FROM[how], HERE], { ease: how === "pop" ? "spring-fast" : "spring", delay });
+/** Several, one shortly after the other. */
+export const enterAll = (els, how = "rise") => [...els].forEach((el, n) => enter(el, how, { delay: Math.min(n, 8) * 30 }));
+/** It was pressed, and is done. */
+export const pop = (el) => play(el, [{ scale: 1 }, { scale: 1.22 }, { scale: 1 }], { ease: "fade", id: "pop" });
+/** It did not work. */
+export const shake = (el) => play(el, [{ translate: "0" }, { translate: "-9px" }, { translate: "7px" }, { translate: "-4px" }, { translate: "0" }], { ease: "fade", id: "shake" });
+
+/**
+ * `el` opens out of the place `from` (a rectangle) where the same thing was smaller a moment ago, such as a
+ * project's card and the head of its page.
+ */
+export function unfold(el, from) {
+  if (!el || isStill()) return Promise.resolve();
+  const to = el.getBoundingClientRect();
+  const round = getComputedStyle(el).borderRadius;
+  const cut = (right, bottom) => `inset(0px ${Math.max(0, right)}px ${Math.max(0, bottom)}px 0px round ${round})`;
+  return play(
+    el,
+    [
+      { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, clipPath: cut(to.width - from.width, to.height - from.height) },
+      { transform: "none", clipPath: cut(0, 0) },
+    ],
+    { time: "page", id: "unfold" },
+  );
+}
+
+// ---------- going ----------
+
+const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
+const layers = new Map();
+function layerIn(host, over) {
+  const name = over ? "ghosts ghosts--over" : "ghosts";
+  const kept = layers.get(name);
+  if (kept?.parentElement === host) return kept;
+  const layer = document.createElement("div");
+  layer.className = name;
+  layer.inert = true;
+  layer.setAttribute("aria-hidden", "true");
+  layers.set(name, layer);
+  host.append(layer);
+  return layer;
+}
+
+// A picture of `el` where it stood, over the page. The elements around it come along as names only, for the
+// styles that hang on them. Nobody can press it, reach it or have it read out.
+function ghost(el, { at = el.getBoundingClientRect(), up = el.parentElement, display = getComputedStyle(el).display, over = false } = {}) {
+  if (!isSeen(at)) return null;
+  const copy = el.cloneNode(true);
+  const inner = [...el.querySelectorAll("*")];
+  [...copy.querySelectorAll("*")].forEach((x, i) => {
+    x.removeAttribute("id");
+    x.removeAttribute("name");
+    if ("value" in inner[i] && x.localName !== "li" && x.localName !== "button" && inner[i].type !== "file") x.value = inner[i].value;
+    if ("checked" in inner[i]) x.checked = inner[i].checked;
+  });
+  copy.removeAttribute("id");
+  copy.removeAttribute("open");
+  Object.assign(copy.style, {
+    position: "fixed",
+    inset: "auto",
+    left: `${at.left}px`,
+    top: `${at.top}px`,
+    width: `${at.width}px`,
+    height: `${at.height}px`,
+    maxWidth: "none",
+    maxHeight: "none",
+    margin: "0",
+    display,
+    animation: "none",
+  });
+  let whole = copy;
+  for (let x = up; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
+    const name = x.cloneNode(false);
+    name.removeAttribute("id");
+    name.style.setProperty("display", "contents", "important");
+    name.append(whole);
+    whole = name;
+  }
+  layerIn(up?.closest("dialog[open]") ?? document.body, over).append(whole);
+  // what was scrolled stays where it was
+  [...copy.querySelectorAll("*")].forEach((x, i) => {
+    if (inner[i].scrollTop) x.scrollTop = inner[i].scrollTop;
+  });
+  if (el.scrollTop) copy.scrollTop = el.scrollTop;
+  return { copy, gone: () => whole.remove() };
+}
+
+const TO = {
+  sink: { opacity: 0, transform: "translateY(18px) scale(0.96)" },
+  shrink: { opacity: 0, transform: "scale(0.8)" },
+  aside: { opacity: 0, transform: "translateX(48px) scale(0.92)" },
+  fade: { opacity: 0, transform: "none" },
+};
+const go = (picture, how, origin = "") => {
+  if (!picture) return Promise.resolve();
+  if (origin) picture.copy.style.transformOrigin = origin;
+  return play(picture.copy, [HERE, TO[how]], { time: "out", ease: "fade", stay: true }).then(picture.gone);
+};
+/**
+ * Shows how `el` goes: sink, shrink, aside or fade. Whoever calls this takes it away right after, as if nothing
+ * was shown. `over` everything, for what is not a part of the page, and towards `origin`. `scrim` takes away
+ * the shade that lay behind it as well.
+ */
+export function partWith(el, how = "shrink", { origin = "", over = false, scrim = false } = {}) {
+  if (!el?.isConnected || isStill()) return Promise.resolve();
+  const picture = ghost(el, { over });
+  if (scrim && picture) {
+    const shade = document.createElement("div");
+    shade.className = "ghosts__scrim";
+    layers.get("ghosts ghosts--over").prepend(shade);
+    play(shade, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => shade.remove());
+  }
+  return go(picture, how, origin);
+}
+/** Takes `el` out of the document at once and shows it going. */
+export function leave(el, how, options) {
+  const over = partWith(el, how, options);
+  el?.remove();
+  return over;
+}
+
+// ---------- moving ----------
+
+const nearby = (at) => at.bottom > -300 && at.top < innerHeight + 300;
+/**
+ * Runs `change`, which adds, takes away or sorts what `all()` lists, and lets each go from where it was to where
+ * it is. What is new comes in as `fresh` says and what is gone leaves as `gone` says; "" for neither. An element
+ * that was drawn anew is the same one when `key` says so.
+ */
+export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) => el.dataset.id || el } = {}) {
+  if (isStill()) return change();
+  const was = new Map();
+  for (const el of all()) {
+    const at = el.getBoundingClientRect();
+    if (nearby(at)) was.set(key(el), { el, at, up: el.parentElement, display: gone ? getComputedStyle(el).display : "" });
+  }
+  const answer = change();
+  const now = [...all()];
+  for (const el of now) stop(el, "flip");
+  const steps = now.map((el) => ({ el, at: el.getBoundingClientRect(), old: was.get(key(el)) }));
+  let n = 0;
+  for (const { el, at, old } of steps) {
+    was.delete(key(el));
+    if (!nearby(at)) continue;
+    if (!old) {
+      if (fresh) enter(el, fresh, { delay: Math.min(n++, 8) * 25 });
+      continue;
+    }
+    const [x, y] = [old.at.left - at.left, old.at.top - at.top];
+    if (Math.abs(x) + Math.abs(y) >= 1) play(el, [{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], { time: "move", id: "flip" });
+  }
+  if (gone) for (const { el, at, up, display } of was.values()) if (!el.isConnected && up?.isConnected) go(ghost(el, { at, up, display }), gone);
+  return answer;
+}
+/** What moves because of `change`, without anything coming or going by itself. */
+export const settle = (all, change) => flip(all, change, { fresh: "", gone: "" });

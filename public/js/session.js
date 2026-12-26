@@ -2,6 +2,8 @@
 // billing state, and the instance settings the dashboard reads once per page load.
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
 import { isUntold, keepLanguage, readerLanguage, t } from "./i18n.js";
+import { forget, isSince, isWrong, outdate, read } from "./store.js";
+import { allSent } from "./writes.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
@@ -10,12 +12,11 @@ const COMMENTS_KEY = "locodeck_comments";
 // more comments than this nobody has begun and means to send
 const MOST_COMMENTS = 50;
 const PROJECT_TTL = 30_000;
+const LIST = "/v1/projects";
+const BILLING = "/v1/billing";
 
 let mePromise = null;
-let projectsPromise = null;
-let billingPromise = null;
 let configPromise = null;
-const projectCache = new Map();
 const listeners = new Set();
 let takenBackHandler = () => {};
 
@@ -108,16 +109,7 @@ export function getAuthConfig() {
 // The signed-in account's plan, usage and credits. Kept for the session, so the pricing page can
 // mark the current plan without another request; views that show the figures pass force to read
 // them fresh.
-export function getBilling({ force = false, signal } = {}) {
-  if (!billingPromise || force) {
-    const request = api("/v1/billing", { signal }).catch((e) => {
-      if (billingPromise === request) billingPromise = null;
-      throw e;
-    });
-    billingPromise = request;
-  }
-  return billingPromise;
-}
+export const getBilling = ({ force = false, signal } = {}) => read(BILLING, { fresh: force || isWrong(BILLING), signal });
 
 // What the account was when the browser left for Polar's payment page. The payment can reach the API
 // before the browser is back; next to this it still shows as one. Reading it takes it away.
@@ -135,49 +127,42 @@ export function takePaying() {
   }
 }
 
-export function listProjects({ force = false } = {}) {
-  if (!projectsPromise || force) {
-    projectsPromise = api("/v1/projects")
-      .then((r) => r.data)
-      .catch((e) => {
-        projectsPromise = null;
-        throw e;
-      });
-  }
-  return projectsPromise;
-}
+export const listProjects = async ({ force = false } = {}) => (await read(LIST, { fresh: force || isWrong(LIST) })).data;
 
 // Unknown slugs fail from the project list, so a stale link costs no 404 request.
 export async function ensureListed(slug) {
-  let list = await listProjects();
-  if (!list.some((p) => p.slug === slug)) list = await listProjects({ force: true });
-  if (!list.some((p) => p.slug === slug)) throw new ApiError(t("project.notThere", { slug }), { status: 404, code: "not_found" });
+  const isIn = (list) => list.some((p) => p.slug === slug);
+  if (isIn((await read(LIST)).data) || isIn(await listProjects({ force: true }))) return;
+  throw new ApiError(t("project.notThere", { slug }), { status: 404, code: "not_found" });
 }
 
-export function getProject(slug, { force = false } = {}) {
-  const hit = projectCache.get(slug);
-  if (hit && !force && Date.now() - hit.at < PROJECT_TTL) return hit.promise;
-  const promise = ensureListed(slug)
-    .then(() => api(projectPath(slug)))
-    .catch((e) => {
-      projectCache.delete(slug);
-      throw e;
-    });
-  projectCache.set(slug, { promise, at: Date.now() });
-  return promise;
+export async function getProject(slug, { force = false } = {}) {
+  await ensureListed(slug);
+  const path = projectPath(slug);
+  return read(path, { fresh: force || !isSince(path, Date.now() - PROJECT_TTL) });
 }
+
+/** What a page of a project reads: the project and the paths below it. For the `needs` of a view (app.js). */
+export const projectNeeds = (slug, ...paths) => [LIST, projectPath(slug), ...paths.map((path) => projectPath(slug, path))];
 
 export function baseLanguage(project) {
   return project.languages.find((l) => l.is_base === 1 || l.is_base === true) || project.languages[0] || null;
 }
 
 export function invalidateProject(slug) {
-  projectCache.delete(slug);
+  outdate(projectPath(slug));
   emit();
 }
 
 export function invalidateProjects() {
-  projectsPromise = null;
+  outdate(LIST, { only: true });
+  emit();
+}
+
+/** Nothing that was known of a project counts any more: what somebody may do in it is another thing now. */
+export function dropProject(slug) {
+  forget(LIST, { only: true });
+  forget(projectPath(slug));
   emit();
 }
 
@@ -195,8 +180,8 @@ export function takenBack(slug) {
 // After a project is deleted: drop it from both caches and notify once, so listeners see it as
 // unknown from the project list instead of asking the server for it.
 export function forgetProject(slug) {
-  projectCache.delete(slug);
-  projectsPromise = null;
+  forget(projectPath(slug));
+  outdate(LIST, { only: true });
   if (lastProject() === slug) setLastProject("");
   emit();
 }
@@ -302,14 +287,14 @@ export function startSession(token) {
 
 export function clearSession() {
   mePromise = null;
-  projectsPromise = null;
-  billingPromise = null;
-  projectCache.clear();
+  forget();
   sessionStorage.removeItem(PAYING_KEY);
   emit();
 }
 
 export async function logout() {
+  // what was changed a moment ago is stored before the token ends
+  await allSent();
   try {
     await api("/v1/auth/logout", { method: "POST" });
   } catch {

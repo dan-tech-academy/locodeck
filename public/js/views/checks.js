@@ -7,7 +7,7 @@ import { t } from "../i18n.js";
 import { creditsLeft } from "../plans.js";
 import { setQuery } from "../router.js";
 import { may, mayWrite } from "../rights.js";
-import { baseLanguage, getAuthConfig, getBilling } from "../session.js";
+import { baseLanguage, getAuthConfig, getBilling, projectNeeds } from "../session.js";
 import { isMemberProject } from "../team.js";
 import { el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -101,6 +101,9 @@ export function together(reports) {
   for (const kind of all.values()) kind.languages.sort((a, b) => b.texts - a.texts);
   return [...all.values()].sort((a, b) => (a.severity === b.severity ? b.texts - a.texts || (a.code < b.code ? -1 : 1) : a.severity === "error" ? -1 : 1));
 }
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = ({ params }) => projectNeeds(params.slug, "/stats");
 
 export async function render(ctx) {
   const { slug } = ctx.params;
