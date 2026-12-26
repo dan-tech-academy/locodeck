@@ -58,9 +58,10 @@ export async function setMyLanguage(language) {
  * other, so the last that is chosen is the last that is stored.
  */
 export function tellLanguage(tag) {
+  const token = getToken();
   telling = telling.then(async () => {
-    // another one can have been chosen by now
-    if (readerLanguage() !== tag) return;
+    // another one can have been chosen by now, or somebody else be signed in
+    if (readerLanguage() !== tag || getToken() !== token) return;
     await setMyLanguage(tag);
     if (readerLanguage() === tag) keepLanguage(tag, { told: true });
   }).catch((err) => console.warn(err));
