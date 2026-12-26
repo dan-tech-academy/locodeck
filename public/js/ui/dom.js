@@ -19,6 +19,68 @@ export function el(markup) {
   return fragment(markup).firstElementChild;
 }
 
+// ---------- drawing again what is there ----------
+
+// What somebody is in the middle of stays as it is: an open form, a question, a button that waits.
+const HELD = "[data-held], .is-armed, [data-busy]";
+
+/**
+ * Brings what is in `box` to `markup` without drawing it anew: what is the same stays, with its focus, its water
+ * and its motion, and only what differs is changed. Elements with a data-id are known by it. What is new does not
+ * come in by itself (`.in`), since whoever calls this knows how (flip in motion.js).
+ */
+export function renewHtml(box, markup) {
+  renewIn(box, fragment(markup));
+  return box;
+}
+
+const idOf = (node) => node.dataset?.id;
+// two that are drawn as different elements are not the same thing
+const same = (x, y) => x?.nodeName === y.nodeName && idOf(x) === idOf(y);
+
+function renewIn(old, now) {
+  const known = new Map();
+  for (const x of now.children) {
+    const it = idOf(x) && [...old.children].find((y) => same(y, x));
+    if (it) known.set(idOf(x), it);
+  }
+  for (const x of [...old.children]) if (idOf(x) && known.get(idOf(x)) !== x) x.remove();
+  let at = old.firstChild;
+  for (const x of [...now.childNodes]) {
+    let it = known.get(idOf(x));
+    if (!idOf(x)) for (it = at; it && !same(it, x); ) it = it.nextSibling;
+    if (!it) {
+      if (x.nodeType === 1) for (const y of [x, ...x.querySelectorAll(".in")]) y.classList.remove("in");
+      old.insertBefore(x, at);
+      continue;
+    }
+    // what stood between them is gone
+    while (!idOf(it) && at !== it && !idOf(at)) at = dropped(at);
+    if (at === it) at = at.nextSibling;
+    else old.insertBefore(it, at);
+    renewNode(it, x);
+  }
+  while (at) at = dropped(at);
+}
+
+const dropped = (node) => {
+  const next = node.nextSibling;
+  node.remove();
+  return next;
+};
+
+function renewNode(old, now) {
+  if (old.nodeType !== 1) {
+    if (old.data !== now.data) old.data = now.data;
+    return;
+  }
+  if (old.matches(HELD)) return;
+  now.classList.toggle("in", old.classList.contains("in"));
+  for (const { name, value } of now.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  for (const { name } of [...old.attributes]) if (!now.hasAttribute(name)) old.removeAttribute(name);
+  renewIn(old, now);
+}
+
 export const $ = (root, sel) => root.querySelector(sel);
 
 // Delegated event: handler(event, matchedElement). Bound with the view's abort signal.

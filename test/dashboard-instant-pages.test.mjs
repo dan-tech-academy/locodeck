@@ -1,0 +1,358 @@
+// The pages around the strings (projects, a project, its settings, the team, notifications, the ways in and
+// invites): each is there at once, what is changed in it shows before the server knows, and what could not be
+// stored comes back. The API is slowed down, since over a fast one nobody would see the difference.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { call } from "./strings-api.mjs";
+import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
+
+const TRIP = { "a.buy": { en: "Buy a ticket", vi: "Mua vé", ja: "切符を買う" }, "b.pay": { en: "Pay", vi: "Trả tiền" }, "c.late": { en: "Late" } };
+const LAG = 300;
+const slowly = (page) => page.route(/\/v1\//, (route) => setTimeout(() => route.continue().catch(() => {}), LAG));
+const does = async (user, method, path, body) => {
+  const { status, body: said } = await call(user.token, method, path, body);
+  assert.ok(status < 300, `${method} ${path}: ${status} ${JSON.stringify(said)}`);
+  return said;
+};
+const holds = async (read, is) => {
+  const last = await until(read, is);
+  assert.ok(is(last), `still ${JSON.stringify(last)}`);
+};
+const now = (page, sel) => page.locator(`#app .view:not([inert]) ${sel}`);
+
+// Goes to another address and writes down each frame: whether the new page is there, and whether anything on it is
+// only a shape of what comes.
+const goTo = (page, href) =>
+  page.evaluate(
+    (href) =>
+      new Promise((done) => {
+        const old = document.querySelector("#app .view");
+        const start = performance.now();
+        const frames = [];
+        location.hash = href;
+        const look = () => {
+          const view = document.querySelector("#app .view:not([inert])");
+          const at = Math.round(performance.now() - start);
+          const isNew = Boolean(view) && view !== old;
+          frames.push({ at, isNew, isEmpty: !view || !view.textContent.trim() || Boolean(view.querySelector(".bone, .bones")) });
+          const first = frames.find((f) => f.isNew)?.at;
+          if ((first !== undefined && at > first + 500) || at > 6000) return done({ first, empty: frames.filter((f) => f.isEmpty).map((f) => f.at) });
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      }),
+    href,
+  );
+
+test("each page keeps the one before until it is whole, and opens again at once", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.join("Linh", "translate", ["vi"]);
+  await does(world.owner, "POST", `/v1/projects/${world.slug}/api-keys`, { name: "build", scopes: "read" });
+  const s = await open(world.owner, world.slug, "#/billing", { motion: true, before: slowly });
+  const { page } = s;
+  await page.locator("h1").first().waitFor();
+  await page.waitForFunction(() => !document.querySelector(".view .bone, .view .bones"));
+  const pages = ["#/projects", `#/p/${world.slug}`, `#/p/${world.slug}/settings`, "#/team", "#/notifications", "#/sign-in", "#/invites", "#/projects/new"];
+  for (const href of pages) {
+    const { first, empty } = await goTo(page, href);
+    assert.ok(first !== undefined, `${href} came`);
+    assert.deepEqual(empty, [], `${href}: nobody sees a page without anything on it`);
+  }
+  await page.waitForTimeout(1500);
+  for (const href of pages) {
+    const { first, empty } = await goTo(page, href);
+    assert.ok(first < 100, `${href} was open before: ${first} ms`);
+    assert.deepEqual(empty, [], href);
+    // so that the pages stay below what the API gives an account in ten seconds
+    await page.waitForTimeout(1200);
+  }
+  await s.close();
+});
+
+test("what changed elsewhere comes in where it stands, and what somebody types stays", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const { owner, slug } = world;
+  const s = await open(owner, slug, "#/projects", { motion: true, before: slowly });
+  const { page } = s;
+  const settings = `#/p/${slug}/settings`;
+  await now(page, ".proj__link").waitFor();
+  await goTo(page, settings);
+  await goTo(page, `#/p/${slug}`);
+  await holds(() => s.page.locator("[data-checks] .tile--good").count(), Boolean);
+  await goTo(page, "#/projects");
+  // the same card is there after it, with other figures
+  const mark = (sel) => now(page, sel).first().evaluate((node) => (node.dataset.marked = "yes"));
+
+  await does(owner, "PUT", `/v1/projects/${slug}/translations`, { namespace: "default", key: "c.late", language: "vi", text: "muộn" });
+  await does(owner, "POST", `/v1/projects/${slug}/languages`, { tag: "de", name: "Deutsch" });
+  await goTo(page, `#/p/${slug}`);
+  await mark('.tube[data-tag="vi"]');
+  await holds(() => now(page, '.tube[data-tag="vi"] [data-pct]').innerText(), (text) => text === "100");
+  assert.equal(await now(page, '.tube[data-tag="vi"]').getAttribute("data-marked"), "yes", "the tube fills, and is not drawn again");
+  assert.equal(await now(page, '.tube[data-tag="de"]').count(), 1);
+  await holds(() => page.locator("[data-checks] .tile--warn, [data-checks] a").first().innerText(), (text) => /to fix/.test(text));
+
+  await goTo(page, "#/projects");
+  await mark(".proj");
+  await does(owner, "POST", "/v1/projects", { name: "Second", slug: `second-${slug}`, base_language: "en" });
+  await goTo(page, "#/team");
+  await goTo(page, "#/projects");
+  await holds(() => now(page, ".proj").count(), (n) => n === 2);
+
+  // in the settings somebody types while the project gets another text from elsewhere
+  await does(owner, "PATCH", `/v1/projects/${slug}`, { auto_mt: true });
+  await page.evaluate((href) => (location.hash = href), settings);
+  const about = now(page, "[data-about] textarea");
+  await about.click();
+  await page.keyboard.type("Tickets for ferries");
+  await holds(() => now(page, "[data-auto] .switch").getAttribute("aria-checked"), (on) => on === "true");
+  assert.equal(await now(page, "[data-auto] .switch").getAttribute("aria-checked"), "true");
+  assert.equal(await about.inputValue(), "Tickets for ferries");
+  assert.equal(await about.evaluate((x) => x === document.activeElement), true);
+  await s.close();
+});
+
+// Presses `press` and answers with the milliseconds until the first frame in which `there` is on the page, or `gone`
+// is not any more. What leaves is a picture outside of the page (`.ghosts`), which nobody can press.
+const takes = (page, press, { there = "", gone = "" }) =>
+  page.evaluate(
+    ({ press, there, gone }) =>
+      new Promise((done) => {
+        const find = (sel) => [...document.querySelectorAll(sel)].find((x) => !x.closest(".ghosts, [inert]"));
+        const start = performance.now();
+        find(press).click();
+        const look = () => {
+          const at = Math.round(performance.now() - start);
+          if ((there ? find(there) : !find(gone)) || at > 4000) return done(at);
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      }),
+    { press, there, gone },
+  );
+const nameOf = async (world, user) => (await world.project.ok("GET", "/members")).data.find((p) => p.user_id === user.id).name;
+const atOnce = (ms) => assert.ok(ms < 100, `shown after ${ms} ms`);
+
+// The API, slowed down, whose writes can be made to fail: with 500, or without any answer.
+const moody = () => {
+  const mood = { fails: "" };
+  mood.before = (page) =>
+    page.route(/\/v1\//, async (route) => {
+      await new Promise((ok) => setTimeout(ok, LAG));
+      if (route.request().method() === "GET" || !mood.fails) return route.continue().catch(() => {});
+      if (mood.fails === "gone") return route.abort().catch(() => {});
+      return route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } }).catch(() => {});
+    });
+  return mood;
+};
+const FAILS = ["500", "gone"];
+
+test("languages come, go and change their names at once, and are as they were when that fails", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const mood = moody();
+  const s = await open(world.owner, world.slug, "", { motion: true, mayFail: true, before: mood.before });
+  const { page } = s;
+  const tags = () => now(page, ".tube[data-tag]").evaluateAll((all) => all.map((x) => x.dataset.tag));
+  const stored = async () => (await world.project.ok("GET", "")).languages.map((l) => `${l.tag}${l.is_base ? "*" : ""}`);
+  await now(page, '.tube[data-tag="vi"]').waitFor();
+
+  await page.locator('[data-action="add"]').click();
+  await page.locator("[data-pick-search]").fill("german");
+  atOnce(await takes(page, '.pick[data-tag="de"]', { there: '.tube[data-tag="de"]' }));
+  assert.deepEqual(await tags(), ["de", "ja", "vi"]);
+  assert.equal(await page.evaluate(() => document.activeElement.closest(".tube")?.dataset.tag), "de", "the keyboard is at the new one");
+  assert.deepEqual(await until(stored, (all) => all.includes("de")), ["en*", "de", "ja", "vi"]);
+
+  // a language that was just added is filled once the server knows it
+  const menu = async (tag, item) => {
+    await now(page, `.tube[data-tag="${tag}"] [data-action="lang"]`).click();
+    await page.getByRole("menuitem", { name: item }).click();
+  };
+  const sure = async (gone) => {
+    await page.waitForTimeout(400);
+    return takes(page, ".menu .is-armed", gone);
+  };
+  await menu("de", "Remove");
+  atOnce(await sure({ gone: '.tube[data-tag="de"]' }));
+  assert.deepEqual(await until(stored, (all) => !all.includes("de")), ["en*", "ja", "vi"]);
+
+  await menu("ja", "Rename");
+  const field = now(page, ".tube__name");
+  await field.fill("Nihongo");
+  await field.press("Enter");
+  assert.equal(await now(page, '.tube[data-tag="ja"] [data-name]').innerText(), "Nihongo", "without waiting for the server");
+  await holds(async () => (await world.project.ok("GET", "")).languages.find((l) => l.tag === "ja").name, (name) => name === "Nihongo");
+
+  for (const fails of FAILS) {
+    mood.fails = fails;
+    await now(page, '[data-action="add"]').click();
+    await page.locator("[data-pick-search]").fill("french");
+    atOnce(await takes(page, '.pick[data-tag="fr"]', { there: '.tube[data-tag="fr"]' }));
+    await now(page, ".tube--pick .oops:not([hidden])").waitFor();
+    assert.deepEqual(await tags(), ["ja", "vi"], `${fails}: it is not there after all`);
+    await now(page, '[data-action="add-close"]').click();
+
+    await menu("vi", "Remove");
+    atOnce(await sure({ gone: '.tube[data-tag="vi"]' }));
+    await now(page, '.tube[data-tag="vi"]').waitFor();
+    assert.equal(await now(page, '.tube[data-tag="vi"] [data-pct]').innerText(), "67", "with all it had");
+    await s.message("Didn’t change");
+
+    await menu("ja", "Rename");
+    await field.fill("Japanese words");
+    await field.press("Enter");
+    await s.message("Didn’t rename");
+    assert.equal(await field.inputValue(), "Japanese words", `${fails}: what was typed is in the field again`);
+    await field.press("Escape");
+    assert.equal(await now(page, '.tube[data-tag="ja"] [data-name]').innerText(), "Nihongo");
+    await page.locator("[data-toast-close]").evaluateAll((all) => all.forEach((x) => x.click()));
+  }
+  assert.deepEqual(await stored(), ["en*", "ja", "vi"]);
+
+  // another base takes the place of the one before
+  mood.fails = "";
+  await menu("vi", "Make base");
+  atOnce(await sure({ there: '.tube[data-tag="en"]' }));
+  assert.deepEqual(await tags(), ["en", "ja"]);
+  assert.deepEqual(await until(stored, (all) => all[0] === "vi*"), ["vi*", "en", "ja"]);
+  await s.close();
+});
+
+test("the settings show a choice at once, and a text that was not stored stays in its field", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const { owner, slug } = world;
+  await does(owner, "POST", `/v1/projects/${slug}/api-keys`, { name: "build", scopes: "read" });
+  await does(owner, "POST", `/v1/projects/${slug}/webhooks`, { url: "https://example.com/hook", events: ["key.created"] });
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  const who = await nameOf(world, linh);
+  const mood = moody();
+  const s = await open(owner, slug, "/settings", { motion: true, mayFail: true, before: mood.before });
+  const { page } = s;
+  await now(page, '[data-owned="keys"] li').waitFor();
+  await now(page, `[data-person="${linh.id}"]`).waitFor();
+  const project = () => world.project.ok("GET", "");
+
+  atOnce(await takes(page, "[data-auto] .switch", { there: '[data-auto] .switch[aria-checked="true"]' }));
+  await holds(project, (it) => it.auto_mt);
+  // pressed three times in a row, the last press counts
+  for (let i = 0; i < 3; i++) await now(page, "[data-auto] .switch").click();
+  assert.equal(await now(page, "[data-auto] .switch").getAttribute("aria-checked"), "false");
+  assert.equal((await until(project, (it) => !it.auto_mt)).auto_mt, false);
+
+  // a new name is in the rail too, before the server knows it
+  const name = now(page, "[data-name] input");
+  await name.fill("Ferries");
+  atOnce(await takes(page, "[data-name] button", { there: '.rail [aria-label*="Ferries"]' }));
+  assert.equal(await now(page, "[data-name] button").isVisible(), false);
+  await holds(project, (it) => it.name === "Ferries");
+  await goTo(page, "#/projects");
+  assert.equal(await now(page, ".proj__link").innerText(), "Ferries");
+  await goTo(page, `#/p/${slug}/settings`);
+
+  for (const fails of FAILS) {
+    mood.fails = fails;
+    await now(page, "[data-auto] .switch").click();
+    assert.equal(await now(page, "[data-auto] .switch").getAttribute("aria-checked"), "true");
+    await s.message("Didn’t change");
+    assert.equal(await now(page, "[data-auto] .switch").getAttribute("aria-checked"), "false", fails);
+
+    await name.fill("Nothing");
+    await now(page, "[data-name] button").click();
+    await s.message("Didn’t rename");
+    assert.equal(await name.inputValue(), "Nothing");
+    assert.equal(await now(page, "[data-name] button").isVisible(), true, "to save it again");
+    assert.equal(await page.locator('.rail [aria-label*="Nothing"]').count(), 0);
+    await name.press("Escape");
+    assert.equal(await name.inputValue(), "Ferries");
+
+    const gone = '[data-owned="keys"] li';
+    await now(page, "[data-drop]").click();
+    await page.waitForTimeout(400);
+    atOnce(await takes(page, "[data-drop]", { gone }));
+    await s.message("Still there: build");
+    assert.equal(await now(page, gone).count(), 1, "the key is still there");
+
+    await now(page, `[data-person="${linh.id}"]`).click();
+    await page.getByRole("dialog").getByText("Can view").click();
+    atOnce(await takes(page, "dialog [data-dlg-submit]", { there: `[data-person="${linh.id}"][aria-label="${who}: Can view"]` }));
+    await s.message("Didn’t change");
+    await holds(() => now(page, `[data-person="${linh.id}"]`).getAttribute("aria-label"), (says) => says === `${who}: Can translate Vietnamese`);
+    assert.equal(await now(page, `[data-person="${linh.id}"]`).getAttribute("aria-label"), `${who}: Can translate Vietnamese`);
+    await page.locator("[data-toast-close]").evaluateAll((all) => all.forEach((x) => x.click()));
+  }
+
+  // what was typed when the page was left, and could not be stored, is in its field on the next visit
+  await now(page, "[data-about] textarea").fill("Tickets for ferries");
+  await goTo(page, "#/projects");
+  await s.message("Didn’t save");
+  await goTo(page, `#/p/${slug}/settings`);
+  assert.equal(await now(page, "[data-about] textarea").inputValue(), "Tickets for ferries");
+  mood.fails = "";
+  await now(page, "[data-about] button").click();
+  await holds(project, (it) => it.about === "Tickets for ferries");
+
+  await now(page, "[data-drop]").click();
+  await page.waitForTimeout(400);
+  await now(page, "[data-drop]").click();
+  await now(page, '[data-owned="keys"] .list__none').waitFor();
+  await holds(async () => (await world.project.ok("GET", "/api-keys")).data.length, (n) => n === 0);
+  await s.close();
+});
+
+test("a right on the team, a switch of the notifications and a mark at the bell show at once", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  const mood = moody();
+  const s = await open(world.owner, world.slug, "#/team", { motion: true, mayFail: true, before: mood.before });
+  const { page } = s;
+  const right = `li[data-id="${linh.id}"] [data-job]`;
+  await now(page, right).waitFor();
+  const says = () => now(page, right).getAttribute("aria-label");
+  const review = async () => {
+    await now(page, right).click();
+    await page.getByRole("dialog").getByText("Can review").click();
+    return takes(page, "dialog [data-dlg-submit]", { there: `${right}[aria-label$="Can review Vietnamese"]` });
+  };
+  mood.fails = "500";
+  atOnce(await review());
+  await s.message("Didn’t change");
+  await holds(says, (text) => /Can translate/.test(text));
+  assert.match(await says(), /Can translate Vietnamese/);
+  mood.fails = "";
+  // an invite that is being written stays while the team around it changes
+  await now(page, "[data-open]").first().click();
+  await page.locator('[data-invite] [name="email"]').fill("somebody@example.com");
+  atOnce(await review());
+  await holds(async () => (await call(world.owner.token, "GET", "/v1/team")).body.members[0].projects[0].permission, (it) => it === "review");
+  await page.waitForTimeout(3 * LAG);
+  assert.equal(await page.locator('[data-invite] [name="email"]').inputValue(), "somebody@example.com");
+  await page.locator("[data-invite] [data-shut]").click();
+  await s.close();
+
+  await world.project.ok("POST", "/comments", { namespace: "default", key: "a.buy", language: "vi", text: `@${await nameOf(world, linh)} look`, mentions: [linh.id] });
+  const hers = await open(linh, world.slug, "#/notifications", { motion: true, mayFail: true, before: mood.before });
+  const named = '[data-email="mention"]';
+  await now(hers.page, named).waitFor();
+  // texts to translate, texts to approve, and that she was named
+  await hers.page.locator(".rail__bell b").filter({ hasText: "3" }).waitFor();
+  atOnce(await takes(hers.page, named, { there: `${named}[aria-checked="false"]` }));
+  await holds(async () => (await call(linh.token, "GET", "/v1/notifications/settings")).body.email.mention, (on) => !on);
+  mood.fails = "gone";
+  await now(hers.page, named).click();
+  await hers.message("Didn’t change");
+  assert.equal(await now(hers.page, named).getAttribute("aria-checked"), "false");
+
+  // the list came with the number, so it is there with the press
+  atOnce(await takes(hers.page, ".rail__bell", { there: ".surface .news" }));
+  assert.equal(await hers.page.locator(".surface .bones").count(), 0);
+  atOnce(await takes(hers.page, ".surface [data-all]", { there: ".rail__bell b[hidden]" }));
+  assert.equal(await hers.page.locator(".surface .is-new").count(), 0);
+  await hers.message("Didn’t mark as read");
+  // texts to translate, texts to approve, and that she was named
+  await hers.page.locator(".rail__bell b").filter({ hasText: "3" }).waitFor();
+  assert.equal(await hers.page.locator(".surface .is-new").count(), 3, "nothing was marked");
+  mood.fails = "";
+  atOnce(await takes(hers.page, ".surface [data-all]", { there: ".rail__bell b[hidden]" }));
+  await holds(async () => (await call(linh.token, "GET", "/v1/notifications")).body.unread, (n) => n === 0);
+  await hers.close();
+});
