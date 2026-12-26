@@ -9,6 +9,7 @@ import { langShape } from "../ui/look.js";
 import { coverageParts, emptyState } from "../ui/widgets.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
 import { termsIn } from "../terms.js";
+import { holding } from "../version.js";
 import { outcome } from "./undo.js";
 
 // ---------- names ----------
@@ -287,7 +288,8 @@ export async function patiently(ask, { going, onWait = () => {} }) {
       const wait = ["rate_limited", "overloaded"].includes(err?.code) ? Number(err.details?.retry_after) : NaN;
       if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
       onWait(true);
-      await pause(wait * 1000, going);
+      // a tab that is loaded anew meanwhile (app.js) would leave half of an action behind
+      await holding(() => pause(wait * 1000, going));
       onWait(false);
     }
   }

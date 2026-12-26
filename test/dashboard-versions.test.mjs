@@ -7,7 +7,10 @@ import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
-import { VERSION } from "../public/js/version.js";
+import { VERSION, holding, isOutdated, isStored, isThere, renew, request } from "../public/js/version.js";
+
+globalThis.document ??= {};
+const { patiently } = await import("../public/js/views/shared.js");
 
 const BASE = process.env.LOCODECK_TEST_BASE;
 const TEXTS = { "home.buy": { en: "Buy ticket", vi: "Mua vé" }, "home.seat": { en: "Seat" } };
@@ -19,6 +22,71 @@ test("every answer of the API names the version, also a refusal", { skip: !BASE 
     await res.arrayBuffer();
     assert.deepEqual([res.status, res.headers.get("locodeck-version")], [status, VERSION], path);
   }
+});
+
+test("a tab is loaded anew neither when it is young nor while something is stored", async (t) => {
+  let now = Date.now() + 100_000;
+  let age = 200_000;
+  let loads = 0;
+  let answer = async () => new Response("{}", { headers: { "locodeck-version": "99.0.0" } });
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => age);
+  t.mock.method(globalThis, "fetch", (...sent) => answer(...sent));
+  const before = globalThis.location;
+  globalThis.location = { reload: () => loads++ };
+  t.after(() => (globalThis.location = before));
+  const loadsNow = () => {
+    const had = loads;
+    assert.equal(renew(), loads > had);
+    return loads > had;
+  };
+
+  assert.equal(await isOutdated(), true, "asked, since nothing was heard for long");
+  assert.equal(loadsNow(), true);
+  age = 60_000;
+  assert.equal(loadsNow(), false, "a young tab");
+  age = 200_000;
+
+  // a write that is on its way, and the moment after it
+  let arrive;
+  answer = () => new Promise((go) => (arrive = () => go(new Response("{}"))));
+  const written = request("/v1/x", { method: "PUT" });
+  now += 5000;
+  assert.deepEqual([await isStored(0), loadsNow()], [false, false]);
+  arrive();
+  await written;
+  assert.equal(loadsNow(), false);
+  now += 1001;
+  assert.deepEqual([await isStored(0), loadsNow()], [true, true]);
+  // reading holds nothing
+  const read = request("/v1/x");
+  assert.equal(loadsNow(), true);
+  arrive();
+  await read;
+
+  // two writes that belong together, with a wait between them that the server asked for
+  let asked = 0;
+  const both = patiently(async () => {
+    if (asked++) return "done";
+    throw Object.assign(new Error("wait"), { code: "rate_limited", details: { retry_after: 10 } });
+  }, { going: () => true });
+  await new Promise((go) => setImmediate(go));
+  now += 9000;
+  assert.equal(loadsNow(), false);
+  now += 2000;
+  assert.equal(await both, "done");
+  now += 1001;
+  assert.equal(loadsNow(), true);
+  await assert.rejects(holding(() => Promise.reject(new Error("failed"))));
+  now += 1001;
+  assert.equal(loadsNow(), true, "also when it failed");
+
+  // what was heard long ago is asked again, and without a connection the tab stays
+  now += 60_000;
+  answer = () => Promise.reject(new TypeError("no connection"));
+  assert.deepEqual([await isThere(), await isOutdated()], [false, false]);
+  answer = async () => new Response("{}", { headers: { "locodeck-version": VERSION } });
+  assert.deepEqual([await isOutdated(), await isThere()], [false, true]);
 });
 
 // From now on another version is live, whose Team page needs what the module it shares with others got with it.
@@ -96,6 +164,28 @@ test("a text that is typed is stored first, and the tab is loaded anew later", {
   await go(s, "#/team");
   await team(s).waitFor();
   assert.equal(await isMarked(s), false);
+  await s.close();
+});
+
+test("a text that could not be stored is there again after the tab was loaded anew", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { world, s } = await opened();
+  await deploy(s);
+  await s.page.clock.fastForward(YOUNG);
+  const cell = await s.write("home.seat", "vi");
+  await s.page.route("**/translations", (route) => (route.request().method() === "PUT" ? route.fulfill({ status: 500, json: { error: { code: "internal", message: "Internal error" } } }) : route.fallback()));
+  await cell.locator("textarea").fill("Ghế");
+  await go(s, "#/projects");
+  await s.page.locator("[data-toast-close]").click();
+  await s.page.clock.fastForward("00:05");
+  await s.page.locator(".toast").waitFor({ state: "detached" });
+  assert.equal(await isMarked(s), true);
+  await go(s, `#/p/${world.slug}/translations?langs=vi`);
+  await strings(s).waitFor();
+  assert.equal(await isMarked(s), false);
+  assert.equal(await (await s.write("home.seat", "vi")).locator("textarea").inputValue(), "Ghế");
+  await s.page.unroute("**/translations");
+  await s.page.keyboard.press("Control+Enter");
+  assert.equal((await until(() => world.texts("vi"), (texts) => texts["home.seat"]))["home.seat"], "Ghế");
   await s.close();
 });
 

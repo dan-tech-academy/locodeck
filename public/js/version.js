@@ -11,6 +11,8 @@ export const VERSION = "0.15.2";
 const RECENT = 30_000;
 // how long a page waits to hear of it: without a connection it goes on with what is here
 const PATIENCE = 1000;
+// and how long a press does that brings the live version or nothing
+export const PRESSED = 10_000;
 // what follows from the answer to a write can be the next write, or a message about it
 const AFTER_WRITE = 1000;
 // For a minute or two after a deploy the older version still comes now and then. A tab that got it is not loaded
@@ -22,33 +24,43 @@ let heardAt = Date.now();
 let writes = 0;
 let wroteAt = -Infinity;
 
-/** `fetch` for the API, which notes what version answers and which writes are on their way. */
-export async function request(path, init = {}) {
-  const isWrite = (init.method || "GET") !== "GET";
-  if (isWrite) writes++;
+const isStoring = () => writes > 0 || Date.now() - wroteAt < AFTER_WRITE;
+
+/** Waits for what is being stored, and says whether that is done within this time. */
+export async function isStored(patience) {
+  for (const until = Date.now() + patience; isStoring() && Date.now() < until; ) await new Promise((go) => setTimeout(go, 100));
+  return !isStoring();
+}
+
+/** Runs `work` as a part of what is being stored: the wait between two writes that belong together. */
+export async function holding(work) {
+  writes++;
   try {
-    const res = await fetch(path, init);
-    const version = res.headers.get("locodeck-version");
-    if (version) [live, heardAt] = [version, Date.now()];
-    return res;
+    return await work();
   } finally {
-    if (isWrite) [writes, wroteAt] = [writes - 1, Date.now()];
+    [writes, wroteAt] = [writes - 1, Date.now()];
   }
 }
 
-/** Whether the server answers, which says its version too. */
-export const isThere = () =>
-  Promise.race([request("/v1/health").then(() => true, () => false), new Promise((go) => setTimeout(go, PATIENCE, false))]);
+/** `fetch` for the API, which notes what version answers and which writes are on their way. */
+export async function request(path, init = {}) {
+  const send = () => fetch(path, init);
+  const res = await ((init.method || "GET") === "GET" ? send() : holding(send));
+  const version = res.headers.get("locodeck-version");
+  if (version) [live, heardAt] = [version, Date.now()];
+  return res;
+}
+
+/** Whether the server answers within this time, which says its version too. */
+export const isThere = (patience = PATIENCE) =>
+  Promise.race([request("/v1/health").then(() => true, () => false), new Promise((go) => setTimeout(go, patience, false))]);
 
 /** Whether another version than this tab's is live. The server is asked when it has not said so lately. */
-export async function isOutdated() {
-  if (live === VERSION && Date.now() - heardAt > RECENT) await isThere();
-  return live !== VERSION;
-}
+export const isOutdated = async () => (Date.now() - heardAt <= RECENT || (await isThere())) && live !== VERSION;
 
 /** Loads the tab anew, and says whether it does: not a young one, nor while something is being stored. */
 export function renew() {
-  if (performance.now() < YOUNG || writes || Date.now() - wroteAt < AFTER_WRITE) return false;
+  if (performance.now() < YOUNG || isStoring()) return false;
   location.reload();
   return true;
 }

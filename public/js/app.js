@@ -10,13 +10,13 @@ import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
 import { clearSession, getAuthConfig, getMe, getProject, holdsWork, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
-import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
+import { installGlobalUi, errorState, emptyState, isSeatSuspended, setBusy } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
-import { isOutdated, isThere, renew } from "./version.js";
+import { PRESSED, isOutdated, isStored, isThere, renew } from "./version.js";
 
 const clean = withoutPolarToken(location.href);
 if (clean) history.replaceState(history.state, "", clean);
@@ -176,9 +176,15 @@ const startOver = () => !holdsWork() && !document.querySelector(".toast:not(.is-
 
 // Try again. The browser keeps a module that does not fit the others, so drawing its page once more fails like
 // the first time.
-async function again() {
-  if (current.isBroken && !holdsWork() && (await isThere())) location.reload();
-  else render();
+async function again(btn) {
+  const mine = seq;
+  if (current.isBroken && !holdsWork()) {
+    setBusy(btn, true);
+    const canLoad = (await isThere(PRESSED)) && (await isStored(PRESSED));
+    if (mine !== seq) return;
+    if (canLoad) return void location.reload();
+  }
+  await render();
 }
 
 async function render() {
@@ -262,7 +268,8 @@ async function render() {
   root.addEventListener(
     "click",
     (e) => {
-      if (e.target.closest?.('[data-action="retry"]')) again();
+      const btn = e.target.closest?.('[data-action="retry"]');
+      if (btn) again(btn);
     },
     { signal: controller.signal },
   );

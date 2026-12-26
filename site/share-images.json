@@ -1346,7 +1346,7 @@
   "/vi/docs/self-hosting": {
    "palette": "sky",
    "label": "Docs, Tự host",
-   "heading": "locodeck của riêng bạn, trên Cloudflare của bạn.",
+   "heading": "locodeck của riêng bạn, trên tài khoản Cloudflare của bạn.",
    "shapes": [
     {
      "shape": "arch",

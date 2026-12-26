@@ -7,6 +7,7 @@ const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
 const PAYING_KEY = "locodeck_paying";
 const COMMENTS_KEY = "locodeck_comments";
+const UNSAVED_KEY = "locodeck_unsaved";
 // more comments than this nobody has begun and means to send
 const MOST_COMMENTS = 50;
 const PROJECT_TTL = 30_000;
@@ -275,19 +276,46 @@ export function begunComments(userId) {
 // Texts that were typed and could not be stored before their page was left. `place` is who typed one, the
 // project, the string and the language, so nobody else who signs in here comes upon it. Each is kept as
 // { text, over }, with the stored text it was typed over: by the next visit that can be another one.
-const unsaved = new Map();
+// They stay in the tab, also when it is loaded anew.
+let unsaved = null;
+let isUnsavedKept = true;
+function unsavedTexts() {
+  if (unsaved) return unsaved;
+  try {
+    unsaved = new Map(JSON.parse(sessionStorage.getItem(UNSAVED_KEY)));
+  } catch {
+    unsaved = new Map();
+  }
+  return unsaved;
+}
+function keepUnsaved() {
+  try {
+    if (unsaved.size) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify([...unsaved]));
+    else sessionStorage.removeItem(UNSAVED_KEY);
+    isUnsavedKept = true;
+  } catch {
+    // without room in the browser they last as long as the page
+    isUnsavedKept = false;
+  }
+}
 
-export const keepText = (place, kept) => unsaved.set(JSON.stringify(place), kept);
-export const keptText = (place) => unsaved.get(JSON.stringify(place)) ?? null;
-export const dropText = (place) => unsaved.delete(JSON.stringify(place));
+export function keepText(place, kept) {
+  unsavedTexts().set(JSON.stringify(place), kept);
+  keepUnsaved();
+}
+export const keptText = (place) => unsavedTexts().get(JSON.stringify(place)) ?? null;
+export function dropText(place) {
+  if (unsavedTexts().delete(JSON.stringify(place))) keepUnsaved();
+}
 
-/** Whether something that was typed is only here, and gone with the tab. */
-export const holdsWork = () => unsaved.size > 0 || Boolean(unkept);
+/** Whether something that was typed is nowhere but in this page, and gone when it is loaded anew. */
+export const holdsWork = () => Boolean(unkept) || !isUnsavedKept;
 
 // What this browser knows of someone's projects, which the next person to sign in here has no use for.
 export function forgetPlaces() {
   unkept = null;
-  unsaved.clear();
+  unsaved = new Map();
+  keepUnsaved();
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);
   localStorage.removeItem(COMMENTS_KEY);
