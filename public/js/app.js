@@ -10,7 +10,7 @@ import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
 import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
-import { ask, isKept, isSince } from "./store.js";
+import { ask, isGone, isKept, isSince } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { fold, isSeen, play, unfold } from "./ui/motion.js";
@@ -433,7 +433,7 @@ async function keepUp(shown) {
   // what was changed a moment ago belongs into the answer
   if (writing()) await allSent();
   // an answer that it is gone, or not allowed any more, is news as well
-  const news = await Promise.all(old.map((path) => ask(path).catch((err) => err?.status >= 400 && err.status < 500 && err.status !== 429)));
+  const news = await Promise.all(old.map((path) => ask(path).catch(isGone)));
   if (controller.signal.aborted || !news.some(Boolean)) return;
   await entrance;
   // nothing is taken from under a hand: not while somebody types or chooses, or something is on its way
@@ -447,7 +447,7 @@ async function keepUp(shown) {
     if (ctx.renew && (await ctx.renew()) !== false) return;
   } catch (e) {
     // it is gone, or not for this account any more
-    if (e?.status >= 400 && e.status < 500) return failed(e, shown);
+    if (isGone(e)) return failed(e, shown);
     throw e;
   }
   if (await calm(() => isFree() && !holdsText() && !ctx.root.querySelector('[data-busy="1"], input:focus, textarea:focus'))) await redraw(shown);

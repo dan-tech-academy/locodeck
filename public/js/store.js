@@ -27,6 +27,9 @@ const entry = (path) => {
 
 const lay = (e) => (e.text = e.over.reduce((text, { put }) => put(text), e.said));
 
+/** Whether an error says that something is gone or not allowed any more, and not only that this is no good moment. */
+export const isGone = (err) => err?.status >= 400 && err.status < 500 && err.status !== 429;
+
 const look = (path) => {
   if (getToken() !== owner) {
     forget();
@@ -61,7 +64,7 @@ export function ask(path) {
       return before !== e.text;
     } catch (err) {
       // what is gone or not allowed any more is not shown again
-      if (born === age && err?.status >= 400 && err.status < 500 && err.status !== 429) Object.assign(e, { text: undefined, said: undefined, over: [] });
+      if (born === age && isGone(err)) Object.assign(e, { text: undefined, said: undefined, over: [] });
       e.error = { err, at: Date.now() };
       throw err;
     } finally {
