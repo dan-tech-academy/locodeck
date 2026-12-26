@@ -20,7 +20,7 @@ Measured with 200 ms added to every call of the API and a project of 150 strings
 | 6 | No task longer than 50 ms while Strings opens | 67 ms | none |
 | 7 | The public pages follow each other without a white flash, and can be read without JavaScript | | none empty of 615 frames, the same words on 9 pages |
 | 8 | Whoever asks for reduced motion sees none | | nothing moves |
-| 9 | All tests pass, old and new, and a pull request with videos of before and after waits for the owner | 1,594 pass | |
+| 9 | All tests pass, old and new, and a pull request with videos of before and after waits for the owner | 1,594 pass | 1,741 pass |
 
 Out of scope: layout, colours and copy as they are; working offline; several people on one text at the same time; merging, deploying and raising the version.
 
