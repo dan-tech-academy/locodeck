@@ -58,7 +58,7 @@ const visit = (hash) =>
           last = now;
           const view = document.querySelector(".page > .view");
           const isNew = view && view !== old;
-          const isWhole = isNew && view.textContent.trim() && !view.querySelector(".bone, .bones, [data-coming]");
+          const isWhole = isNew && view.textContent.trim() && view.checkVisibility({ opacityProperty: true }) && !view.querySelector(".bone, .bones, [data-coming]");
           if ((isNew || !view) && !isWhole) {
             empty += 1;
             ready = null;

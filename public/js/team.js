@@ -32,6 +32,20 @@ export function twinId(project, projects) {
 const GONE = { "Deleted account": "word.deletedAccount", "Former member": "word.formerMember", someone: "word.someone" };
 export const nameSaid = (name) => (Object.hasOwn(GONE, name) ? t(GONE[name]) : String(name ?? "").trim());
 
+// The text of a comment in parts: each name in it as `named(name, id)` draws it, whose @ is in front, and what
+// stands between them as `plain(text)` does.
+export function namesIn({ text, mentions = [] }, named, plain = (words) => words) {
+  const parts = [];
+  let from = 0;
+  for (const { user_id: id, start, end } of mentions) {
+    const name = text.slice(start + 1, end);
+    // only who is gone has words for a name: a member can be called the same
+    parts.push(plain(text.slice(from, start)), named(id ? name : nameSaid(name), id));
+    from = end;
+  }
+  return [...parts, plain(text.slice(from))];
+}
+
 // A person as a list shows them: their name, or their email when they have no name.
 export function personLabel(person) {
   return String(person?.name ?? "").trim() || String(person?.email ?? "").trim() || t("word.someone");

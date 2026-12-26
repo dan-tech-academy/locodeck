@@ -35,10 +35,11 @@ function link(item, section) {
   return html`<a class="rail__link${item.late ? " rail__link--late" : ""}" data-id="${item.id}" href="${item.href}" aria-label="${item.label}" ${item.id === section ? html`aria-current="page"` : ""}><span class="rail__pip">${icon(item.icon)}</span><b>${item.label}</b></a>`;
 }
 
-// Where the mark of the chosen item stands, also while it is on its way there. On a phone it is as wide as the item.
+// Where the mark of the chosen item stands, also while it is on its way there. On a phone it is as wide as the item,
+// and some items are not there.
 function markIn(nav, isPhone) {
   const link = nav.querySelector(".rail__link[aria-current]");
-  if (!link) return null;
+  if (!link?.getClientRects().length) return null;
   const pip = link.querySelector(".rail__pip");
   const { left, top, width } = (isPhone ? link : pip).getBoundingClientRect();
   const { a, e, f } = new DOMMatrix(getComputedStyle(pip, "::before").transform);

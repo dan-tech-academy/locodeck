@@ -45,5 +45,7 @@ export async function resolveComment(api: Api, path: string, thread: string, res
 }
 
 export async function listNotifications(api: Api, a: Args): Promise<Record<string, unknown>> {
-  return api("GET", "/v1/notifications", { query: { unread: a.unread === false ? undefined : "1", limit: a.limit, cursor: a.cursor } });
+  const res = await api("GET", "/v1/notifications", { query: { unread: a.unread === false ? undefined : "1", limit: a.limit, cursor: a.cursor } });
+  // where the names stand in a text is for whoever draws it
+  return { ...res, data: res.data.map(({ mentions, ...line }: Args) => line) };
 }

@@ -11,6 +11,7 @@ import { coverageParts, emptyState } from "../ui/widgets.js";
 import { toastError } from "../ui/toast.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
 import { termsIn } from "../terms.js";
+import { holding } from "../version.js";
 import { outcome } from "./undo.js";
 
 // ---------- names ----------
@@ -289,7 +290,8 @@ export async function patiently(ask, { going, onWait = () => {} }) {
       const wait = ["rate_limited", "overloaded"].includes(err?.code) ? Number(err.details?.retry_after) : NaN;
       if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
       onWait(true);
-      await pause(wait * 1000, going);
+      // a tab that is loaded anew meanwhile (app.js) would leave half of an action behind
+      await holding(() => pause(wait * 1000, going));
       onWait(false);
     }
   }
@@ -459,8 +461,8 @@ export function fillAllState(langs, mode = "") {
 export function fillAllMarkup(next) {
   const text = html`<span data-text>${next.text}</span>`;
   if (next.mode === "fill") return html`<button type="button" class="btn btn--primary btn--lg" data-action="fill-all">${icon("sparkle")}${text}</button>`;
-  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
-  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop" data-mine><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true" data-mine><span class="spinner" aria-hidden="true"></span>${text}</button>`;
   return next.mode === "done" ? html`<p class="chip chip--big chip--good">${icon("check")}${text}</p>` : text;
 }
 

@@ -23,7 +23,7 @@ const follow = (page, href) =>
         const look = () => {
           const now = document.querySelector(".page > .view");
           const at = Math.round(performance.now() - start);
-          frames.push({ at, isNew: now !== old, isEmpty: !now || !now.textContent.trim() || Boolean(now.querySelector(".bone, .bones")), current: document.querySelector(".rail [aria-current]")?.getAttribute("href") });
+          frames.push({ at, isNew: now !== old, isEmpty: !now || !now.textContent.trim() || !now.checkVisibility({ opacityProperty: true }) || Boolean(now.querySelector(".bone, .bones")), current: document.querySelector(".rail [aria-current]")?.getAttribute("href") });
           if ((now !== old && at > 1200) || at > 4000) return done(frames);
           requestAnimationFrame(look);
         };
@@ -119,8 +119,63 @@ test("whoever asks for less motion gets none, and the same answers at once", { s
   await page.locator(".rail__me").click();
   await page.keyboard.press("Escape");
   assert.equal(await page.locator(".ghosts, .view[inert]").count(), 0);
-  const moving = await page.evaluate(() => document.getAnimations().filter((a) => !(a instanceof CSSAnimation || a instanceof CSSTransition)).length);
+  // a dialog and the shade behind it too
+  await page.locator('.tube[data-tag="vi"] [data-action="lang"]').click();
+  await page.getByRole("menuitem", { name: "Open" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.evaluate(async () => (await import("/js/ui/dialog.js")).openDialog({ title: "Ask", body: "" }));
+  const moving = await page.evaluate(() =>
+    document.getAnimations().map((a) => a.effect.getComputedTiming()).filter(({ duration }) => duration > 1).length,
+  );
   assert.equal(moving, 0);
+  await s.close();
+});
+
+test("on a phone the mark of the rail moves only between items that are there", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "", { motion: true, width: 390, height: 844, touch: true });
+  const { page } = s;
+  await page.locator('.tube[data-tag="vi"]').waitFor();
+  await page.evaluate(() => {
+    const { animate } = Element.prototype;
+    window.marks = [];
+    Element.prototype.animate = function (frames, how) {
+      if (how.pseudoElement) window.marks.push(frames[0].transform);
+      return animate.call(this, frames, how);
+    };
+  });
+  const moves = async (hash) => {
+    await page.evaluate((hash) => (location.hash = hash), hash);
+    await page.locator(`.rail [aria-current][href="${hash}"]`).waitFor({ state: "attached" });
+    await page.waitForTimeout(500);
+    return page.evaluate(() => window.marks.splice(0));
+  };
+  const home = `#/p/${world.slug}`;
+  const glides = /^translate\(-?[\d.]+px, 0px\) scaleX\([\d.]+\)$/;
+  assert.match((await moves(`${home}/translations`)).join(), glides);
+  // connecting has no place in the bar of a phone, so the mark goes with it and comes where it is needed next
+  assert.deepEqual(await moves("#/developers"), []);
+  assert.deepEqual(await moves(`${home}/translations`), ["translateX(15%) scale(0.7)"]);
+  assert.match((await moves(home)).join(), glides);
+  await s.close();
+});
+
+test("what goes leaves nothing behind, in a dialog and outside of it in turn", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "", { motion: true });
+  const { page } = s;
+  await page.locator('.tube[data-tag="vi"]').waitFor();
+  const layers = await page.evaluate(async () => {
+    const { partWith } = await import("/js/ui/motion.js");
+    const dialog = document.body.appendChild(Object.assign(document.createElement("dialog"), { innerHTML: "<p>In it</p>" }));
+    dialog.showModal();
+    for (let i = 0; i < 4; i++) {
+      partWith(dialog.firstElementChild, "sink", { over: true });
+      partWith(document.querySelector(".bar"), "sink", { over: true });
+    }
+    return [dialog, document.body].map((host) => host.querySelectorAll(":scope > .ghosts--over").length);
+  });
+  assert.deepEqual(layers, [1, 1]);
   await s.close();
 });
 

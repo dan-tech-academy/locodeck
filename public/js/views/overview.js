@@ -5,7 +5,7 @@
 import { api, projectPath, enc } from "../api.js";
 import { said } from "../errors.js";
 import { listOf, rich, t } from "../i18n.js";
-import { baseLanguage, getAuthConfig, projectNeeds } from "../session.js";
+import { baseLanguage, getAuthConfig, projectNeeds, takenBack } from "../session.js";
 import { isKept, patch, read } from "../store.js";
 import { allSent, send, writing } from "../writes.js";
 import { el, fmtNumber, html, nextId, renewHtml, setHtml } from "../ui/dom.js";
@@ -23,6 +23,7 @@ import { fillAllMarkup, fillAllState, langName, languageFiller, languageName, la
 import { bring, wireBring } from "./bring.js";
 import { openFindings, severityIcon } from "./findings.js";
 import { firstLine, firstLines, wireFirstLine } from "./first-line.js";
+import { sayLost } from "./owned.js";
 
 const OFFERS = 4;
 // languages that the tile of the checks looks at; the page of the checks looks through all of it
@@ -397,7 +398,8 @@ export async function render(ctx) {
     try {
       await edit(change, `/${enc(tag)}`, { method: "PATCH", body: { name } });
     } catch (err) {
-      if (signal.aborted || !find(tag)) return notStored(err, t("oops.rename"), signal);
+      if (ctx.isLeft) return sayLost(err, t("oops.rename"), { again: () => storeName(tag, name, again).then(() => takenBack(slug)), typed: name });
+      if (!find(tag)) return notStored(err, t("oops.rename"), signal);
       again(name, err);
     }
   };

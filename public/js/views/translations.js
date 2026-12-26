@@ -5,7 +5,7 @@ import { rich, t } from "../i18n.js";
 import { navigate, setQuery } from "../router.js";
 import { baseLanguage, dropText, getMe, invalidateProject, keepText, keptText, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
 import { follow, isKept, isWrong, patch, read, standIn } from "../store.js";
-import { letGo, sendAgain, showTexts, storeText, textAt, textsOf } from "../texts.js";
+import { asKept, letGo, sendAgain, showTexts, storeText, textAt, textsOf } from "../texts.js";
 import { allSent, send, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -204,13 +204,17 @@ const tellOf = (cell, title, options) => {
   told.dismiss();
   told = { cell, dismiss: toast(title, { type: "error", error: cell.err, ...options }) };
 };
+const placeHref = ({ slug, tag, name }) => {
+  const { namespace, key } = name?.() ?? {};
+  return stringsHref(slug, { langs: tag, q: key, open: namespace });
+};
 function leftBehind(cell) {
-  const { slug, tag, wanted, stored, err } = cell;
+  const { wanted, err } = cell;
   const isLost = err?.status === 403 || err?.status === 404;
   cell.isGivenUp = isLost;
   const action = isLost
     ? { label: t("editor.copyText"), onClick: async () => ((await copyText(wanted.text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) }
-    : { label: t("do.open"), onClick: () => navigate(stringsHref(slug, { langs: tag, q: cell.key, open: cell.namespace })) };
+    : { label: t("do.open"), onClick: () => navigate(placeHref(cell)) };
   tellOf(cell, notDone(cell), { detail: err?.message, duration: 15_000, action: isPlanLimit(err) ? null : action });
 }
 const notDone = ({ wanted, stored }) => t(wanted.text === stored.text ? "bulk.failed.approve" : "oops.save");
@@ -368,7 +372,7 @@ export async function render(ctx) {
       <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="${t("word.tags")}" data-tip="${t("word.tags")}">${icon("tag")}<span>${t("word.tags")}</span></button>
       <div class="group" role="group" aria-label="${t("strings.show")}">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}" ${f.id === "talk" ? html`data-tip="${t(f.name)}"` : ""}>${icon(f.icon)}<span>${t(f.name)}</span><span class="count num"></span></button>`)}</div>
       ${edits ? html`<button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>${t("strings.new")}</span></button>` : ""}
-      <div class="tools__held" data-held hidden></div>
+      <div class="tools__held" data-held-to hidden></div>
     </div>
     <div data-new></div>
     <div class="strings" role="grid" aria-label="${t("word.strings")}" aria-multiselectable="true"></div>
@@ -417,7 +421,7 @@ export async function render(ctx) {
   };
   // the namespace, the tags and the check that the list is held to
   const paintHeld = () => {
-    const slot = $("[data-held]");
+    const slot = $("[data-held-to]");
     const now = JSON.stringify([ns, tagged, only]);
     if (slot.dataset.now === now) return;
     slot.dataset.now = now;
@@ -1207,9 +1211,19 @@ export async function render(ctx) {
     if (tag === base.tag && text) for (const l of stats.languages) l.stuck = false;
     return storeText(
       { user: me?.id, slug, key_id: row.key_id, tag },
-      { name: () => row, stored: { text: held.text || "", state: held.state, mt: held.mt, updated_at: held.updated_at }, wanted: { text, approved }, left: (cell) => leftBehind(Object.assign(cell, { key: row.key, namespace: row.namespace })) },
+      { name: () => row, stored: storedAs(held), wanted: { text, approved }, left: leftBehind },
     );
   };
+  const storedAs = ({ text, state, mt, updated_at }) => ({ text: text || "", state, mt, updated_at });
+  // Sends one that was refused once more. It can be from a visit before, so the page says what the string is now.
+  const tryAgain = (cell) => {
+    if (told.cell === cell) told.dismiss();
+    const row = rowNamed(cell.key_id);
+    if (row) Object.assign(cell, { name: () => row, stored: storedAs(dataOf(row, cell.tag)) });
+    return sendAgain(Object.assign(cell, { left: leftBehind }));
+  };
+  // what was refused since the page is open
+  const refusedHere = new WeakSet();
   // The same for whoever goes on with it once it is stored, and says itself what went wrong.
   const storeFirst = async (row, tag, text, held) => {
     if (!(await store(row, tag, { text, held }))) {
@@ -1260,6 +1274,7 @@ export async function render(ctx) {
       },
       failed(cell) {
         const { key_id, tag, stored, err } = cell;
+        refusedHere.add(cell);
         const row = rowNamed(key_id);
         if (!row) return leftBehind(cell);
         const was = put(row, tag, stored);
@@ -1283,7 +1298,7 @@ export async function render(ctx) {
         if (isStillThere && cell.isAgain) box.querySelector('[data-nav="again"]').focus({ preventScroll: true });
         else if (isStillThere) return openCell(row, tag).then(says);
         if (isInSight(box)) return;
-        tellOf(cell, notDone(cell), { detail: `${row.key}: ${err.message}`, action: { label: t("do.open"), onClick: () => (ctx.signal.aborted ? leftBehind(cell) : openCell(row, tag, { top: innerHeight / 3 })) } });
+        tellOf(cell, notDone(cell), { detail: `${row.key}: ${err.message}`, action: { label: t("do.open"), onClick: () => (ctx.isLeft ? navigate(placeHref(cell)) : openCell(row, tag, { top: innerHeight / 3 })) } });
       },
     },
     { signal: ctx.signal },
@@ -1294,8 +1309,11 @@ export async function render(ctx) {
     () => {
       for (const cell of textsOf(me?.id, slug)) {
         if (!cell.err) continue;
+        const row = rowNamed(cell.key_id);
+        // somebody stored another text there by now, or nobody saw it on this page
+        if (row ? isOutdone(cell, row) : !refusedHere.has(cell)) continue;
         if (cell.err.status === 403 || cell.err.status === 404) leftBehind(cell);
-        else sendAgain(cell);
+        else tryAgain(cell);
       }
     },
     { once: true },
@@ -1509,6 +1527,8 @@ export async function render(ctx) {
   const openCell = async (row, tag, { top = boxOf(row, tag)?.getBoundingClientRect().top, part = "text", thread = "" } = {}) => {
     if (open?.row === row && open.tag === tag) return;
     const mine = ++presses;
+    // a text that cannot be stored is kept for whoever typed it
+    me ??= await getMe().catch(() => null);
     if (!(await settle()) || ctx.signal.aborted || mine !== presses) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
@@ -1602,7 +1622,7 @@ export async function render(ctx) {
 
   // ---------- a new string, and another key for one ----------
 
-  const formMarkup = (row) => html`<form class="newrow in" novalidate aria-label="${row.key_id ? t("strings.edit", { key: row.key }) : t("strings.new")}">
+  const formMarkup = (row) => html`<form class="newrow in" ${row.key_id || !noStrings() ? html`data-mine` : ""} novalidate aria-label="${row.key_id ? t("strings.edit", { key: row.key }) : t("strings.new")}">
     <label class="field field--block"><span class="field__label">${t("strings.key")}</span><input class="mono" name="key" value="${row.key}" placeholder="home.buy" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
     ${writesBase ? html`<label class="field field--block"><span class="field__label">${langName(base)}</span><textarea name="text" rows="1" lang="${base.tag}" dir="auto" placeholder="${t("strings.textExample")}" maxlength="100000"></textarea></label>` : ""}
     <button type="submit" class="btn btn--primary btn--lg">${t(row.key_id ? "do.save" : "do.add")}</button>
@@ -1637,7 +1657,8 @@ export async function render(ctx) {
     const { key, namespace, description, max_length } = form.elements;
     // whoever may not write the source language adds strings without a text
     const text = form.elements.text || { value: "" };
-    const field = tagField({ tags: row.tags, known: tags.get, quiet: true });
+    // the one that is there while there are no strings is somebody's once something is in it
+    const field = tagField({ tags: row.tags, known: tags.get, quiet: true, onChange: () => (form.dataset.mine = "") });
     form.querySelector("[data-tags]").replaceWith(field.el);
     const oops = form.querySelector(":scope > .oops");
     text.defaultValue = row.base_text || "";
@@ -1646,6 +1667,7 @@ export async function render(ctx) {
     // A field changes some of what it is given, line breaks above all. So an edit is what differs from
     // what the fields held at first, not from what is stored.
     const was = read();
+    form.values = read;
     form.typed = () => {
       const now = read();
       return !sameTags(now.tags, was.tags) || ["key", "text", "namespace", "description", "max_length"].some((name) => !Object.is(now[name], was[name]));
@@ -1686,12 +1708,17 @@ export async function render(ctx) {
       }
       // one that comes back comes from there
       form.classList.remove("in");
+      dropForm(form);
       onSave(values, was);
     });
+    const close = () => {
+      dropForm(form);
+      onClose();
+    };
     form.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        close();
       } else if (e.key === "Enter" && !e.shiftKey && !composing(e) && (e.target === text || e.target === description)) {
         // Enter ends a text here as in any other field; a line break takes Shift
         e.preventDefault();
@@ -1703,19 +1730,50 @@ export async function render(ctx) {
         key.placeholder = text.value.trim() ? keyFor(text.value) : "home.buy";
       });
     }
-    form.querySelector("[data-cancel]")?.addEventListener("click", onClose);
+    form.querySelector("[data-cancel]")?.addEventListener("click", close);
     return form;
   };
-  // A form is refused when its page is left: what was typed in it is in the form again on the next visit, and the
-  // message leads there. Whoever may not store it any more takes its text along instead. `row` is the string, null
-  // for a new one.
-  const formPlace = (row) => [me?.id, slug, "form", row?.key_id ?? "new"];
+  // What was typed in a form that is refused is kept until it is stored or the form is closed, as { values, err }: the
+  // page opens with the form again. `row` is the string, null for a new one. Several of those can wait.
+  const formPlace = (row) => [me?.id, slug, projectPath(slug, "/keys"), row?.key_id ?? "new"];
+  const formsLeft = (row) => keptText(formPlace(row)) ?? [];
+  const keepForm = (row, values, err) => {
+    const left = { values, err: asKept(err) };
+    keepText(formPlace(row), [...formsLeft(row), left]);
+    return { row, left };
+  };
+  const refuse = (form, { row, left }, isHere) => {
+    form.kept = { row, left };
+    form.refused(left.err, isHere);
+  };
+  const dropForm = (form) => {
+    if (!form.kept) return;
+    const { row, left } = form.kept;
+    form.kept = null;
+    const others = formsLeft(row).filter((other) => other !== left);
+    if (others.length) keepText(formPlace(row), others);
+    else dropText(formPlace(row));
+  };
+  // one that is still open comes back as it is now
+  ctx.signal.addEventListener(
+    "abort",
+    () => {
+      for (const { kept, values } of [...forms.values(), ...$("[data-new]").children]) {
+        if (!kept) continue;
+        kept.left.values = values();
+        keepText(formPlace(kept.row), formsLeft(kept.row));
+      }
+    },
+    { once: true },
+  );
+  // Its page is left when it is refused: the message leads back to it. Whoever may not store it any more takes its text
+  // along instead.
   const formLost = (err, row, values) => {
     const isLost = err.status === 403 || err.status === 404;
     const text = row ? values.description : values.text;
     const copy = { label: t("editor.copyText"), onClick: async () => ((await copyText(text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) };
     const back = { label: t("do.open"), onClick: () => navigate(stringsHref(slug, row ? { q: row.key, open: row.namespace } : { new: "1" })) };
-    if (!isLost) keepText(formPlace(row), [...(keptText(formPlace(row)) ?? []), { values, err }]);
+    if (!isLost) keepForm(row, values, err);
     toast(t("oops.save"), {
       type: "error",
       detail: `${values.key || keyFor(values.text)}: ${err.message}`,
@@ -1723,11 +1781,6 @@ export async function render(ctx) {
       duration: 15_000,
       action: isPlanLimit(err) ? null : !isLost ? back : text ? copy : null,
     });
-  };
-  const formsLeft = (row) => {
-    const left = keptText(formPlace(row)) ?? [];
-    dropText(formPlace(row));
-    return left;
   };
 
   const openNew = ({ focus = true, left = [] } = {}) => {
@@ -1737,7 +1790,10 @@ export async function render(ctx) {
     const close = () => {
       if (noStrings()) return;
       moved(() => {
-        for (const form of slot.children) partWith(form, "fade");
+        for (const form of slot.children) {
+          dropForm(form);
+          partWith(form, "fade");
+        }
         slot.replaceChildren();
       });
       flip.setAttribute("aria-expanded", "false");
@@ -1771,7 +1827,7 @@ export async function render(ctx) {
               }),
             );
             flip.setAttribute("aria-expanded", "true");
-            form.refused(err, isHere && slot.children.length === 1);
+            refuse(form, keepForm(null, values, err), isHere && slot.children.length === 1);
             shake(form);
           });
         },
@@ -1780,9 +1836,9 @@ export async function render(ctx) {
     };
     const some = left.length ? left.map(({ values }) => formFor({ namespace: values.namespace, tags: values.tags })) : [formFor({ namespace: ns, tags: filterTags() })];
     moved(() => slot.replaceChildren(...some));
-    left.forEach(({ values, err }, n) => {
-      some[n].fill(values);
-      some[n].refused(err, false);
+    left.forEach((one, n) => {
+      some[n].fill(one.values);
+      refuse(some[n], { row: null, left: one }, false);
     });
     flip.setAttribute("aria-expanded", "true");
     if (focus) some[0].elements.key.focus({ preventScroll: true });
@@ -1896,7 +1952,7 @@ export async function render(ctx) {
             if (ctx.isLeft || !rows.includes(row) || forms.has(row)) return formLost(err, row, now);
             const isHere = !open && (document.activeElement === document.body || lines.get(row.key_id).contains(document.activeElement));
             inPlace(() => openForm(row, form));
-            form.refused(err, isHere);
+            refuse(form, keepForm(row, now, err), isHere);
             shake(form);
             if (!isInSight(form)) toastError(err, t("oops.save"));
           });
@@ -1911,7 +1967,7 @@ export async function render(ctx) {
     openForm(row, form);
     if (left) {
       form.fill(left.values);
-      form.refused(left.err, false);
+      refuse(form, { row, left }, false);
       return;
     }
     form.elements.key.focus({ preventScroll: true });
@@ -2323,7 +2379,7 @@ export async function render(ctx) {
           break;
         case "save-again": {
           const { tag } = btn.closest("[data-tag]").dataset;
-          sendAgain(unsaved(row, tag));
+          tryAgain(unsaved(row, tag));
           focusOn(row, tag === base.tag ? "text" : tag);
           break;
         }
@@ -2419,16 +2475,11 @@ export async function render(ctx) {
   ctx.signal.addEventListener("abort", () => resized.disconnect(), { once: true });
 
   ctx.refresh = () => afterMany("undo");
-  const isHeld = () => Boolean(open || forms.size || $("[data-new]").childElementCount || choice.size || bulk.running || filler.queue.length);
   // app.js has asked again for what the page was drawn from.
   ctx.renew = async () => {
     const [again, figures] = await Promise.all(["", statsPath()].map((path) => read(projectPath(slug, path), { signal: ctx.signal })));
-    // Rights and languages are all over the page, so it is drawn again. That would stop what runs on it and take
-    // away what somebody is in the middle of.
-    if (!isSameProject(project, again)) {
-      while (!ctx.signal.aborted && isHeld()) await new Promise((go) => setTimeout(go, 250));
-      return false;
-    }
+    // rights and languages are all over the page
+    if (!isSameProject(project, again)) return false;
     Object.assign(project, { auto_mt: again.auto_mt, memory_fill: again.memory_fill });
     takeStats(figures);
     await loading;

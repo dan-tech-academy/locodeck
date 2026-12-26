@@ -92,16 +92,14 @@ export function foldInto(el, change, to) {
 // ---------- going ----------
 
 export const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
-const layers = new Map();
 function layerIn(host, over) {
   const name = over ? "ghosts ghosts--over" : "ghosts";
-  const kept = layers.get(name);
-  if (kept?.parentElement === host) return kept;
+  const kept = [...host.children].find((x) => x.className === name);
+  if (kept) return kept;
   const layer = document.createElement("div");
   layer.className = name;
   layer.inert = true;
   layer.setAttribute("aria-hidden", "true");
-  layers.set(name, layer);
   host.append(layer);
   return layer;
 }
@@ -148,13 +146,14 @@ function ghost(el, { at = el.getBoundingClientRect(), up = around(el), display =
     name.append(whole);
     whole = name;
   }
-  layerIn(up.find((x) => x.matches("dialog[open]")) ?? document.body, over).append(whole);
+  const layer = layerIn(up.find((x) => x.matches("dialog[open]")) ?? document.body, over);
+  layer.append(whole);
   // what was scrolled stays where it was
   [...copy.querySelectorAll("*")].forEach((x, i) => {
     if (inner[i].scrollTop) x.scrollTop = inner[i].scrollTop;
   });
   if (el.scrollTop) copy.scrollTop = el.scrollTop;
-  return { copy, gone: () => whole.remove() };
+  return { copy, layer, gone: () => whole.remove() };
 }
 
 const TO = {
@@ -179,7 +178,7 @@ export function partWith(el, how = "shrink", { origin = "", over = false, scrim 
   if (scrim && picture) {
     const shade = document.createElement("div");
     shade.className = "ghosts__scrim";
-    layers.get("ghosts ghosts--over").prepend(shade);
+    picture.layer.prepend(shade);
     play(shade, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => shade.remove());
   }
   return go(picture, how, origin);

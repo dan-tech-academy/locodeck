@@ -122,7 +122,7 @@ const shell = (delivery, manages) => el(html`<section class="delivery" data-id="
         : ""
     }</div>
     <div data-part="address"></div>
-    <div data-form hidden></div>
+    <div data-form data-mine hidden></div>
     <div class="delivery__now"><div class="row"><div role="status" data-part="state"></div><div data-part="act"></div></div><div data-part="size"></div></div>
     <div data-part="oops"></div>
   </div>
@@ -350,7 +350,7 @@ const firstTile = (manages) => html`<section class="tile tile--lang l-mint begin
     <span class="play__way" aria-hidden="true"><i class="wiggle"></i>${icon("arrow-right")}</span>
     <div class="play__app"><div class="play__trip" aria-hidden="true"><span class="shape shape--strong s-cookie9">${icon("seat")}</span><i></i><i></i></div><output class="play__button" aria-label="${t("delivery.inTheApp")}">${t("delivery.sample")}</output></div>
   </div>
-  <div data-form hidden></div>
+  <div data-form data-mine hidden></div>
   <div class="begin__do" data-begin>${
     manages
       ? html`<p class="public">${icon("eye")}<span>${t("delivery.public")}</span></p>${errorBox({ box: true })}<div class="row row--tight"><button type="button" class="btn btn--lang btn--lg" data-do="make">${t("delivery.make")}</button><button type="button" class="btn btn--text btn--lg" data-do="choose">${t("delivery.choose")}</button></div>`
@@ -397,7 +397,7 @@ function play(box, signal) {
 const sitesTile = (manages) => html`<section class="tile list sites" aria-labelledby="sites">
   <div class="list__top"><h2 class="t-head" id="sites">${t("delivery.sites")}</h2>${manages ? html`<button type="button" class="btn btn--lg" data-site-new aria-expanded="false" aria-describedby="sites">${icon("plus")}<span>${t("do.add")}</span></button>` : ""}</div>
   <p class="t-sub">${rich("delivery.sitesText", { code: (words) => html`<code class="inline">${words}</code>` })}</p>
-  <div data-make hidden></div>
+  <div data-make data-mine hidden></div>
   <div data-list></div>
 </section>`;
 
@@ -539,7 +539,7 @@ export async function render(ctx) {
   setHtml(
     ctx.root,
     html`${bar(slug, manages ? html`<button type="button" class="btn btn--primary btn--lg" data-new aria-expanded="false" hidden>${icon("plus")}<span>${t("do.new")}</span></button>` : "")}
-      <div class="deliveries"><section class="tile" aria-label="${t("delivery.newAddress")}" data-another hidden></section><div data-first></div><div class="deliveries" data-all></div>${sitesTile(manages)}</div>`,
+      <div class="deliveries"><section class="tile" aria-label="${t("delivery.newAddress")}" data-another data-mine hidden></section><div data-first></div><div class="deliveries" data-all></div>${sitesTile(manages)}</div>`,
   );
   const $ = (sel) => ctx.root.querySelector(sel);
   const opener = $("[data-new]");

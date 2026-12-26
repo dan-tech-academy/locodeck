@@ -6,6 +6,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { pricesThere, startPolar, stopPolar } from "./polar-stand-in.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE;
 
@@ -21,6 +22,11 @@ async function launch() {
 const browser = await launch();
 const SKIP = !browser ? "needs Playwright and its Chromium (npm install --no-save playwright && npx playwright install chromium)" : !BASE && "needs the test server (run through npm test)";
 after(() => browser?.close());
+if (!SKIP) {
+  await startPolar();
+  after(stopPolar);
+  await pricesThere();
+}
 
 // A browser of its own at `path`. `errors` is what went wrong in its scripts, `asked` what it asked the server for.
 async function open(t, path, { motion = true, script, ...options } = {}) {
@@ -358,7 +364,33 @@ test("from logging in to the projects and back there is no empty frame, over a s
   await page.click('.rail a[href="#/team"]');
   await page.locator('.app:not([inert]) .rail a[href="#/team"][aria-current]').waitFor();
   assert.equal(await page.locator(".app").getAttribute("style"), null);
+  assert.equal(await page.locator(".app").evaluate((x) => getComputedStyle(x).opacity), "1");
   assert.deepEqual(errors, []);
+});
+
+test("whoever logs in has the app in the language of their account at once", { skip: SKIP }, async (t) => {
+  const { user, token } = await signUp("linh");
+  const res = await fetch(`${BASE}/v1/me`, { method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ language: "vi" }) });
+  assert.equal(res.status, 200);
+  const { page, errors } = await gate(t, "#/login");
+  await page.fill('[name="email"]', user.email);
+  await page.fill('[name="password"]', PASSWORD);
+  await page.click('[type="submit"]');
+  await page.locator(".page .view h1").waitFor();
+  await page.waitForFunction(() => document.documentElement.lang === "vi", null, { timeout: 3000 });
+  assert.deepEqual(errors, []);
+});
+
+test("back on a page that was scrolled it stands where it was", { skip: SKIP }, async (t) => {
+  const { page } = await open(t, "/docs/cli");
+  await page.evaluate(() => scrollTo(0, 1500));
+  await page.waitForTimeout(300);
+  for (let i = 0; i < 2; i++) {
+    await page.goto(`${BASE}/pricing`, { waitUntil: "networkidle" });
+    await page.goBack({ waitUntil: "networkidle" });
+    await page.waitForTimeout(700);
+    assert.equal(await page.evaluate(() => scrollY), 1500);
+  }
 });
 
 test("a page that asks a question keeps its frame and its picture while the question changes", { skip: SKIP }, async (t) => {

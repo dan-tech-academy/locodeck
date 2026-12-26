@@ -113,7 +113,7 @@ export function paintTopBox(btn, choice, count) {
 // opens above it, and while one runs the water rises in it. It stands in the page right after the list, so
 // Tab leads from one to the other.
 export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver }) {
-  const bar = el(html`<section class="dock l-peri" aria-label="${label}" hidden>
+  const bar = el(html`<section class="dock l-peri" aria-label="${label}" data-mine hidden>
     <div class="dock__ask" data-ask hidden></div>
     <div class="dock__row">
       <p class="dock__n" data-chosen></p>

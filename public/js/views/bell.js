@@ -15,7 +15,7 @@ import { langClass, personShape } from "../ui/look.js";
 import { flip, pop } from "../ui/motion.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, errorBox, setBusy } from "../ui/widgets.js";
-import { projectNames } from "../team.js";
+import { namesIn, projectNames } from "../team.js";
 import { langName, stringsHref } from "./shared.js";
 import { openSurface } from "./surface.js";
 import { byWhom } from "./undo.js";
@@ -50,7 +50,7 @@ const inside = (line) => {
     return html`<span class="shape s-cookie9 ${review ? "l-mint" : "l-amber"}" aria-hidden="true">${icon(review ? "check-double" : "strings")}</span><span class="news__say"><b>${t(review ? "bell.toApprove" : "bell.toTranslate", { n: line.count })}</b><span class="news__in">${line.languages.map((l) => mark(l.language, `${l.language} ${fmtNumber(l.count)}`))}</span><span class="t-label">${line.project.name}</span></span>`;
   }
   return html`${line.by.type === "user" ? personShape({ name: line.by.name || "?" }) : html`<span class="shape s-cookie6" aria-hidden="true">${icon(line.by.type === "api_key" ? "key" : "plug")}</span>`}
-    <span class="news__say">${did(DID[line.kind] || DID.comment, line.by)}${line.text ? html`<span class="news__text" dir="auto">${line.text}</span>` : ""}<span class="t-label"><span class="news__key">${line.key}</span>${line.language ? mark(line.language) : ""}<span>${line.project.name}, ${timeAgo(line.created_at)}</span></span></span>`;
+    <span class="news__say">${did(DID[line.kind] || DID.comment, line.by)}${line.text ? html`<span class="news__text" dir="auto">${namesIn(line, (name) => `@${name}`)}</span>` : ""}<span class="t-label"><span class="news__key">${line.key}</span>${line.language ? mark(line.language) : ""}<span>${line.project.name}, ${timeAgo(line.created_at)}</span></span></span>`;
 };
 
 const lineMarkup = (line) => html`<li class="news${line.read_at ? "" : " is-new"}" data-id="${line.id}">

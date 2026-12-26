@@ -119,7 +119,7 @@ export function wordChips(words, tag) {
 // calls as the editor.
 function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, signal, talk, onDone }) {
   let over = false;
-  const box = el(html`<div class="cell cell--open cell--read ${langClass(tag)}" role="group" tabindex="-1" aria-label="${said}, ${row.key}">
+  const box = el(html`<div class="cell cell--open cell--read ${langClass(tag)}" data-mine role="group" tabindex="-1" aria-label="${said}, ${row.key}">
     <div class="cell__head">
       <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate">${data.updated_at ? timeAgo(data.updated_at) : ""}</span>
       <span class="grow"></span>
@@ -188,7 +188,7 @@ export function stringEditor(options) {
   let over = false;
   const holes = isBase ? [] : placeholdersOf(row.base_text);
   const canFill = Boolean(fill) && Boolean(row.base_text);
-  const box = el(html`<form class="cell cell--open ${langClass(tag)}" novalidate tabindex="-1" aria-label="${said}, ${row.key}">
+  const box = el(html`<form class="cell cell--open ${langClass(tag)}" data-mine novalidate tabindex="-1" aria-label="${said}, ${row.key}">
     <div class="cell__head">
       <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate" data-when></span>
       <span class="grow"></span>

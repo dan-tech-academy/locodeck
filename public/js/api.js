@@ -2,6 +2,7 @@
 // localStorage. Errors carry { status, code, details } from the API error envelope.
 import { ownLanguage, t } from "./i18n.js";
 import { inOwnWords } from "./errors.js";
+import { request } from "./version.js";
 
 const TOKEN_KEY = "locodeck_token";
 let unauthorizedHandler = null;
@@ -74,7 +75,7 @@ async function toError(res, token) {
 
 async function send(path, init) {
   try {
-    return await fetch(path, init);
+    return await request(path, init);
   } catch (e) {
     if (e?.name === "AbortError") throw e;
     throw new ApiError(t("oops.network"), { code: "network" });

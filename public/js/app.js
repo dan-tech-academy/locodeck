@@ -3,7 +3,7 @@
 // requests of the previous view can never touch the new one.
 import { readPagesAhead, whenLikely } from "./ahead.js";
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, holdAddress, safeNext } from "./router.js";
-import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
+import { ApiError, getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
 import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, speaks, startLanguage, t, takeLanguage } from "./i18n.js";
 import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
@@ -11,16 +11,17 @@ import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
 import { installQuestions } from "./site-motion.js";
-import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
-import { ask, isGone, isKept, isSince } from "./store.js";
-import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
+import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProject, holdsWork, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
+import { ask, drawFrom, isGone, isKept, isNews, isSince } from "./store.js";
+import { installGlobalUi, errorState, emptyState, isSeatSuspended, setBusy } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { arrive, fold, isSeen, partWith, play, unfold } from "./ui/motion.js";
 import { toast } from "./ui/toast.js";
-import { el, html, on, setHtml } from "./ui/dom.js";
+import { HELD, el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
 import { isAnyLeft, isAnyOpen } from "./texts.js";
+import { PRESSED, hasPassed, isOutdated, isStoring, isThere, renew } from "./version.js";
 import { allSent, writing } from "./writes.js";
 
 const clean = withoutPolarToken(location.href);
@@ -32,7 +33,15 @@ const app = document.getElementById("app");
 const page = servedData()?.page || "";
 const pageTitle = document.title;
 
-const view = (name) => () => import(`./views/${name}.js`);
+// The code of a page that nobody opened yet comes from the version that is live then, so that is asked with it.
+const view = (name) => {
+  let late = null;
+  const load = () => {
+    late ??= isOutdated();
+    return import(`./views/${name}.js`);
+  };
+  return Object.assign(load, { isLate: () => late });
+};
 
 // Public pages. `site` ones are there only where the instance names who runs it, `billing` also
 // where it sells plans; anywhere else they lead to log in. Where they are there, each is a document of
@@ -175,6 +184,32 @@ async function settleLanguage() {
   if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
 }
 
+// ---------- another version ----------
+
+// Loads the app anew, unless that loses something: a change that is still to be sent, a text that only this tab
+// has, or a message on the screen, which can have the way back of an action.
+const startOver = () => (isLoadingAnew = !writing() && !holdsWork() && !hasMessage() && renew());
+let isLoadingAnew = false;
+const hasMessage = () => Boolean(document.querySelector(".toast:not(.is-leaving)"));
+
+// Try again. The browser keeps a module that does not fit the others, so drawing its page once more fails like
+// the first time.
+async function again(btn) {
+  const mine = seq;
+  if (current.isBroken && !holdsWork()) {
+    setBusy(btn, true);
+    // what is being stored goes on, and a message has its time
+    while (mine === seq && (writing() || isStoring() || hasMessage())) await new Promise((go) => setTimeout(go, 100));
+    const canLoad = await isThere(PRESSED);
+    if (mine !== seq) return;
+    if (canLoad && !writing() && !holdsWork()) {
+      isLoadingAnew = true;
+      return void location.reload();
+    }
+  }
+  await render();
+}
+
 // ---------- what a page is drawn from ----------
 
 // A link that is probably followed has its page made ready. That is asked for sparingly, since the API gives each
@@ -189,18 +224,21 @@ let ready = { hash: "", at: 0 };
 // one where some of them are only known once others are read.
 const needsOf = async (mod, match, query) => (await mod?.needs?.({ params: match.params, query })) ?? [];
 
-// Whatever goes wrong here goes wrong again in the page, which has words for it.
+// Resolves to these paths once they are here. Whatever goes wrong goes wrong again in the page, which has words for
+// it, and this has no answer then.
 async function gather(mod, match, query) {
   try {
     const { slug } = match.params;
     // a project that is not listed is not asked for
     if (slug && mod?.needs) await ensureListed(slug);
-    const paths = (await needsOf(mod, match, query)).filter((path) => !isKept(path));
+    const from = await needsOf(mod, match, query);
+    const paths = from.filter((path) => !isKept(path));
     // what was changed a moment ago is asked for once the server has it
     if (paths.length && writing()) await allSent();
     await Promise.allSettled(paths.map(ask));
+    return from;
   } catch {
-    // see above
+    return null;
   }
 }
 
@@ -248,8 +286,9 @@ function letGo() {
   play(root, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => {
     // somebody was quicker and it is on the page again
     if (!root.inert) return;
-    root.remove();
+    // an element that is not on the page any more says nothing of its motion, which would hold it out of sight
     if (root === shell?.root) unpin(root);
+    root.remove();
   });
 }
 
@@ -331,7 +370,14 @@ function openContext(root, { path, match, query, since, served = false }) {
     renew: null,
   };
   // retry buttons rendered by errorState()
-  root.addEventListener("click", (e) => e.target.closest?.('[data-action="retry"]') && render(), { signal: controller.signal });
+  root.addEventListener(
+    "click",
+    (e) => {
+      const btn = e.target.closest?.('[data-action="retry"]');
+      if (btn) again(btn);
+    },
+    { signal: controller.signal },
+  );
   return { controller, ctx };
 }
 
@@ -344,13 +390,18 @@ function stock() {
   for (const name of ["projects", "overview", "translations", "io", "settings", "team", "developers"]) view(name)().catch(() => {});
 }
 
+// What is open over a page goes with it.
+function closeAll() {
+  closeMenu();
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+}
+
 async function render() {
   const mySeq = ++seq;
   // what was read for this visit does not have to be read again behind it
   const since = ready.hash === location.hash && Date.now() - ready.at < AHEAD_FOR ? ready.at : Date.now();
   ready = { hash: "", at: 0 };
-  closeMenu();
-  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  closeAll();
 
   const { path, query } = parseHash();
   const match = matchRoute(path);
@@ -372,13 +423,14 @@ async function render() {
   const coming = route?.view();
   coming?.catch(() => {});
   // Until the next page can be drawn the one before stays, and the rail says already where it goes.
+  let from = null;
   if (!firstRender && current) {
     if (layout === "shell" && shell?.mounted) shell.update({ section: route?.section || "", slug });
     const here = showGoing(layout === "shell");
     leaving = current.controller;
     holdAddress(true);
     const mod = await coming?.catch(() => null);
-    if (mySeq === seq) await gather(mod, match, query);
+    if (mySeq === seq) from = await gather(mod, match, query);
     here();
     if (mySeq !== seq) return;
     holdAddress(false);
@@ -393,6 +445,8 @@ async function render() {
     letGo();
     return;
   }
+  // What is here is shown without waiting to hear which version is live: the answers to what is asked behind it say so.
+  const isPassed = (await route?.view.isLate()) || hasPassed();
   if (mySeq !== seq) return;
   holdAddress(false);
 
@@ -404,9 +458,13 @@ async function render() {
   const leaves = layout !== "shell" && shell?.mounted ? shell.root : (onTop ?? old);
   const at = leaves?.getBoundingClientRect();
   const places = placesIn(old);
+  // the page could be used until now
+  closeAll();
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
   current?.controller.abort();
+  // the next page would come from another version than what is here
+  if (isPassed && !saves && startOver()) return;
   let container;
   if (layout === "shell") {
     openShell().mount(app, leaves);
@@ -433,7 +491,7 @@ async function render() {
   }
   if (!firstRender) window.scrollTo(0, 0);
 
-  const shown = { saves, path, match, query, since, mod: null, ...openContext(root, { path, match, query, since, served: Boolean(drawn) }) };
+  const shown = { saves, path, match, query, since, from, mod: null, ...openContext(root, { path, match, query, since, served: Boolean(drawn) }) };
   current = shown;
   const { ctx } = shown;
 
@@ -449,6 +507,7 @@ async function render() {
     const mod = await coming;
     if (mySeq !== seq) return;
     shown.mod = mod;
+    drawFrom(from ?? []);
     const drawing = mod.render(ctx);
     if (!drawn) {
       await Promise.race([drawing, turn()]);
@@ -471,7 +530,13 @@ async function render() {
       shell.content.focus({ preventScroll: true });
     }
   } catch (e) {
-    if (mySeq === seq) failed(e, shown);
+    if (mySeq !== seq) return;
+    if (!(e instanceof ApiError) && !ctx.signal.aborted && e?.name !== "AbortError" && !ctx.served) {
+      shown.isBroken = true;
+      const isPassed = (await isThere()) && (await isOutdated());
+      if (mySeq !== seq || (isPassed && startOver())) return;
+    }
+    failed(e, shown);
   } finally {
     firstRender = false;
     if (mySeq === seq) letGo();
@@ -493,31 +558,43 @@ function failed(e, { controller, ctx, match }) {
 
 // A page that was drawn from what is kept asks again behind it, and takes in what turns out to be different.
 async function keepUp(shown) {
-  const { controller, ctx, mod, match, query, since } = shown;
-  const old = (await needsOf(mod, match, query)).filter((path) => !isSince(path, since));
-  if (!old.length) return;
-  // what was changed a moment ago belongs into the answer
-  if (writing()) await allSent();
-  // an answer that it is gone, or not allowed any more, is news as well
-  const news = await Promise.all(old.map((path) => ask(path).catch(isGone)));
-  if (controller.signal.aborted || !news.some(Boolean)) return;
+  const { ctx, mod, match, query, since } = shown;
+  const from = shown.from ?? (await needsOf(mod, match, query));
+  if (ctx.isLeft) return;
+  if (!shown.from) drawFrom(from);
+  shown.from = from;
+  const old = from.filter((path) => !isSince(path, since));
+  if (old.length) {
+    // what was changed a moment ago belongs into the answer
+    if (writing()) await allSent();
+    // an answer that it is gone, or not allowed any more, is news as well
+    await Promise.all(old.map((path) => ask(path).catch(() => {})));
+  }
   await entrance;
-  // nothing is taken from under a hand: not while somebody types or chooses, or something is on its way
+  // Nothing is taken from under a hand: not while somebody types or chooses, or something is on its way. That can
+  // still be refused, and the page may show it already.
   const calm = async (isCalm) => {
-    while (!controller.signal.aborted && !isCalm()) await new Promise((go) => setTimeout(go, 250));
-    return !controller.signal.aborted;
+    while (!ctx.isLeft && !isCalm()) await new Promise((go) => setTimeout(go, 250));
+    return !ctx.isLeft;
   };
   const isFree = () => !writing() && !document.querySelector("dialog[open], .menu");
-  if (!(await calm(isFree))) return;
+  if (!(await calm(isFree)) || !isNews()) return;
   try {
-    if (ctx.renew && (await ctx.renew()) !== false) return;
+    if (ctx.renew && (await ctx.renew()) !== false) {
+      if (!ctx.isLeft) drawFrom(from);
+      return;
+    }
   } catch (e) {
     // it is gone, or not for this account any more
     if (isGone(e)) return failed(e, shown);
     throw e;
   }
-  if (await calm(() => isFree() && !holdsText() && !ctx.root.querySelector('[data-busy="1"], input:focus, textarea:focus'))) await redraw(shown);
+  if (await calm(() => isFree() && !holdsText() && !ctx.root.querySelector(IN_HAND))) await redraw(shown);
 }
+
+// What would be gone when a page is drawn again: a form that somebody fills in, also by choosing only, and a secret
+// that is on show once ([data-mine]).
+const IN_HAND = `:is(${HELD}), [data-mine]:not([hidden]), input:focus, textarea:focus`;
 
 // The way down to an element, to find the same one in a page that was drawn anew.
 function wayTo(x, root) {
@@ -527,6 +604,12 @@ function wayTo(x, root) {
 }
 
 async function redraw(shown) {
+  const { mod, match } = shown;
+  // what was chosen since the page opened stands in the address
+  const here = parseHash();
+  const query = here.path === shown.path ? here.query : shown.query;
+  const from = await needsOf(mod, match, query).catch(() => []);
+  if (shown.ctx.isLeft) return;
   const old = shown.ctx.root;
   const focused = old !== document.activeElement && old.contains(document.activeElement) ? document.activeElement : null;
   const way = focused ? wayTo(focused, old) : [];
@@ -535,8 +618,9 @@ async function redraw(shown) {
   shown.controller.abort();
   old.replaceWith(root);
   // the page that was left before this one may still be saving its text
-  const next = { ...shown, ...openContext(root, shown) };
+  const next = { ...shown, query, from, ...openContext(root, { ...shown, query }) };
   current = next;
+  drawFrom(from);
   try {
     const drawing = next.mod.render(next.ctx);
     await Promise.race([drawing, turn()]);
@@ -579,8 +663,9 @@ whenLikely('a[href*="#/"]', (link) => makeReady(link).catch(() => {}));
 readPagesAhead();
 installQuestions();
 
-// What was changed and is not stored yet would be lost with the tab, and a text that could not be stored as well.
-addEventListener("beforeunload", (e) => (writing() || isAnyLeft()) && e.preventDefault());
+// What was changed and is not stored yet would be lost with the tab, and a text that could not be stored as well. That
+// one is still there when the app loads itself anew.
+addEventListener("beforeunload", (e) => (writing() || (isAnyLeft() && !isLoadingAnew)) && e.preventDefault());
 
 let expiredNotice = false;
 onUnauthorized(() => {
@@ -607,7 +692,7 @@ const typedIn = new WeakSet();
 document.addEventListener("input", (e) => typedIn.add(e.target), { capture: true });
 const holdsText = () =>
   isAnyOpen() ||
-  [...document.querySelectorAll('textarea, input:not([type="search"], [type="file"])')].some((field) => typedIn.has(field) && field.value !== field.defaultValue);
+  [...document.querySelectorAll('textarea, input:not([type="search"], [type="file"])')].some((field) => typedIn.has(field) && field.value !== field.defaultValue && !field.closest("[inert]"));
 
 async function drawAgain() {
   const [at, y] = [currentHash(), window.scrollY];
@@ -645,7 +730,10 @@ onRefused((err, slug) => {
 });
 
 // In place, so what is typed or runs there goes on. A page of no project may show something of every one.
-onTakenBack((slug) => (current && (current.ctx.params.slug ?? slug) === slug ? current.ctx.refresh?.() : undefined));
+onTakenBack((slug) => {
+  if (!current?.mod || (current.ctx.params.slug ?? slug) !== slug) return;
+  return current.ctx.refresh ? current.ctx.refresh() : keepUp(current).catch((err) => console.warn(err));
+});
 
 on(app, "click", "[data-languages]", (_, btn) => openLanguages(btn, { onPick: pickLanguage }));
 installPageLanguages();

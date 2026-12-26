@@ -871,7 +871,6 @@ test("what was drawn before the server refused it goes from the page that was op
   await go("/translations?langs=vi");
   await s.row("c.late").waitFor();
   assert.deepEqual(await keysOf(s), ["a.purchase", "c.late"], "it opens as it was left");
-  await world.write({ "c.late": { vi: "Trễ" } });
   assert.deepEqual(await until(() => keysOf(s), (keys) => keys.length === 3), ["a.buy", "b.pay", "c.late"]);
 
   await go("/trash");
@@ -882,8 +881,7 @@ test("what was drawn before the server refused it goes from the page that was op
   await go("/trash");
   await page.waitForFunction(() => !document.querySelector(".view .srow"));
   assert.equal(await page.locator(".gone[data-id]").count(), 0, "nor does it stand in the trash that is opened again");
-  await world.project.ok("DELETE", "/keys/c.late?namespace=default");
-  await until(() => s.texts(".gone .gone__key, .gone[data-id]").then((all) => all.join(" ")), (all) => /c\.late/.test(all) && /d\.seat/.test(all));
+  await page.locator(".gone[data-id]", { hasText: "d.seat" }).waitFor();
   await s.close();
 });
 
@@ -990,5 +988,112 @@ test("what is refused while the next page is still on its way is kept, and the m
   await page.locator(OPEN).waitFor();
   await page.locator(`${OPEN} .threads__flip`).click();
   assert.equal(await page.locator(`${OPEN} .threads > .say textarea`).inputValue(), "Which seat?");
+  await s.close();
+});
+
+// Loads the tab anew, as somebody does who says yes to leaving it.
+const anew = async (s) => {
+  const yes = (dialog) => dialog.accept();
+  s.page.on("dialog", yes);
+  await s.page.reload();
+  s.page.off("dialog", yes);
+  await s.row("a.buy").waitFor();
+};
+const lostIn = (s) => really(s, ".slot:has(.unsaved), .src:has(.unsaved)");
+const inTab = (page) => page.evaluate(() => JSON.parse(sessionStorage.getItem("locodeck_unsaved")) ?? []);
+
+test("what could not be stored is there again after the tab was loaded anew, until it is stored or let go of", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  const texts = await refusing(page);
+  const others = await failing(page, (method, path) => method !== "GET" && /\/keys/.test(path));
+  const broken = { status: 500, message: "Something went wrong" };
+  [texts.answer, others.answer] = [broken, broken];
+  await s.write("c.late", "vi");
+  await typed(s).fill("Trễ");
+  await page.keyboard.press("Control+Enter");
+  await until(() => lostIn(s), (all) => all.length === 1);
+  await page.keyboard.press("Escape");
+  await fromMenu(s, "d.seat", "Edit");
+  const note = page.locator('.srow__form [name="description"]');
+  await note.fill("In the bus");
+  await page.locator('.srow__form button[type="submit"]').click();
+  await page.locator(".srow__form .oops:not([hidden])", { hasText: "Something went wrong" }).waitFor();
+
+  await anew(s);
+  await until(() => lostIn(s), (all) => all.length === 1);
+  assert.match((await lostIn(s))[0], /Didn’t save.*Trễ.*Something went wrong.*Try again/);
+  await page.locator(".srow__form .oops:not([hidden])", { hasText: "Something went wrong" }).waitFor();
+  assert.equal(await note.inputValue(), "In the bus");
+  assert.equal(await asksToStay(page), true, "a tab that is closed would still lose it");
+
+  [texts.answer, others.answer] = [null, null];
+  await page.locator('[data-action="save-again"]').click();
+  await until(() => world.texts("vi"), (now) => now["c.late"] === "Trễ");
+  await page.locator('.srow__form button[type="submit"]').click();
+  await until(() => inTab(page), (all) => !all.length);
+  const { data } = await world.project.ok("GET", "/translations/matrix?languages=vi&limit=200");
+  assert.equal(data.find((row) => row.key === "d.seat").description, "In the bus");
+
+  // one that somebody gives up does not come back
+  texts.answer = broken;
+  await s.write("d.seat", "vi");
+  await typed(s).fill("Ghế");
+  await page.keyboard.press("Control+Enter");
+  // nothing comes after it, so its cell opens again
+  assert.equal((await until(() => inTab(page), (all) => all.length)).length, 1);
+  await page.locator(OPEN).waitFor();
+  await page.keyboard.press("Escape");
+  await until(() => lostIn(s), (all) => !all.length);
+  await anew(s);
+  assert.deepEqual([await lostIn(s), await inTab(page)], [[], []]);
+  await s.close();
+});
+
+test("a text that waits for the network goes out once it is there, also from a tab that was loaded anew", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  const texts = await refusing(page);
+  texts.answer = "gone";
+  await s.write("c.late", "vi");
+  await typed(s).fill("Trễ");
+  await page.keyboard.press("Control+Enter");
+  await until(() => lostIn(s), (all) => all.length === 1);
+  await anew(s);
+  await until(() => lostIn(s), (all) => all.length === 1);
+  texts.answer = null;
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+  assert.equal((await until(() => world.texts("vi"), (now) => now["c.late"]))["c.late"], "Trễ");
+  assert.deepEqual(await until(() => inTab(page), (all) => !all.length), []);
+  assert.deepEqual(await lostIn(s), []);
+  await s.close();
+});
+
+test("a text that the version before kept is found, and one that somebody else outdid is not sent over it", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi");
+  const { page } = s;
+  const { data } = await world.project.ok("GET", "/translations/matrix?languages=vi&limit=200");
+  const idOf = (key) => data.find((row) => row.key === key).key_id;
+  const { user } = await (await page.request.get(`${new URL(page.url()).origin}/v1/me`, { headers: { authorization: `Bearer ${world.owner.token}` } })).json();
+  const kept = [["c.late", { text: "Trễ", over: "" }], ["b.pay", { text: "Thanh toán", over: "Trả" }]].map(([key, text]) => [JSON.stringify([user.id, world.slug, idOf(key), "vi"]), text]);
+  await page.evaluate((kept) => sessionStorage.setItem("locodeck_unsaved", JSON.stringify(kept)), kept);
+  await anew(s);
+  await until(() => lostIn(s), (all) => all.length === 1);
+  assert.match((await lostIn(s))[0], /Trễ/);
+  await page.locator('[data-action="save-again"]').click();
+  await until(() => world.texts("vi"), (now) => now["c.late"] === "Trễ");
+  await until(() => lostIn(s), (all) => !all.length);
+
+  // it was typed over another text than the one that is there now
+  await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/trash`);
+  await page.getByText("Nothing in the trash").waitFor();
+  await page.waitForTimeout(600);
+  assert.equal((await world.texts("vi"))["b.pay"], "Trả tiền");
+  await page.goBack();
+  await s.write("b.pay", "vi");
+  await page.locator(OPEN).getByText("Thanh toán").waitFor();
   await s.close();
 });

@@ -13,6 +13,7 @@ import { pricingFaq } from "../public/js/views/pricing.js";
 import { LANGUAGES, addressIn } from "../public/js/languages.js";
 import { formatMoney, priceLabel, priceList } from "../public/js/plans.js";
 import { PLANS } from "../worker/plans.ts";
+import { pricesThere, startPolar, stopPolar } from "./polar-stand-in.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE;
 const SKIP = !BASE && "needs the test server (run through npm test)";
@@ -46,6 +47,12 @@ function readingOf(html) {
     links: all(/<a [^>]*?href="([^"]*)"/g),
     meta,
   };
+}
+
+if (!SKIP) {
+  await startPolar();
+  after(stopPolar);
+  await pricesThere();
 }
 
 const pages = SKIP ? new Map() : new Map(await Promise.all(PATHS.map(async (path) => [path, await get(path)])));

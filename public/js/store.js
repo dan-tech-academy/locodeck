@@ -6,12 +6,15 @@ import { apiText, getToken, onWritten } from "./api.js";
 // path → { text, said, over, at, wrong, asking, error }. `text` is what shows: what the server `said`, and `over`
 // it the changes that it may not know of yet. `wrong` since something was written that it may not know of.
 const kept = new Map();
-const MOST = 80;
+// a page of projects reads one for each of them
+const MOST = 600;
 // an answer that was an error is told once, to the page that needs it
 const TELLS = 2000;
 // whose answers these are: another tab can sign in as somebody else
 let owner = "";
 let age = 0;
+// What the page on show was drawn from: path → { said, over }, what was there then and what was changed in place since.
+let drawn = new Map();
 
 const entry = (path) => {
   const e = kept.get(path) ?? { text: undefined, said: undefined, over: [], at: 0, wrong: false, asking: null, error: null };
@@ -20,12 +23,13 @@ const entry = (path) => {
   kept.set(path, e);
   for (const [old, { asking }] of kept) {
     if (kept.size <= MOST) break;
-    if (!asking) kept.delete(old);
+    if (old !== path && !asking && !drawn.has(old)) kept.delete(old);
   }
   return e;
 };
 
-const lay = (e) => (e.text = e.over.reduce((text, { put }) => put(text), e.said));
+const laid = ({ said, over }) => over.reduce((text, { put }) => put(text), said);
+const lay = (e) => (e.text = laid(e));
 
 /** Whether an error says that something is gone or not allowed any more, and not only that this is no good moment. */
 export const isGone = (err) => err?.status >= 400 && err.status < 500 && err.status !== 429;
@@ -113,6 +117,16 @@ export async function follow(path, draw, { signal, since = Infinity } = {}) {
   if (!signal?.aborted && (changed || !shown)) draw(await read(path, { signal }), { again: shown });
 }
 
+/** A page is drawn from what `paths` say now. They stay kept as long as it is on show. */
+export function drawFrom(paths) {
+  drawn = new Map(paths.map((path) => [path, { said: look(path)?.text, over: [] }]));
+}
+/**
+ * Whether what the page on show was drawn from is another by now: the server says something else, or it refused a
+ * change that was there already. What was changed in place since then is no news.
+ */
+export const isNews = () => [...drawn].some(([path, as]) => laid(as) !== look(path)?.text);
+
 /**
  * Keeps `data` as what is at `path`, for what no GET answers: a thing that takes a POST to read, or that a page
  * worked out from many answers. Such a path has a # in it, and is only read while it is kept.
@@ -129,12 +143,12 @@ export function keep(path, data) {
  * there. The next answer takes its place, also one that was asked for before this: it can know more.
  */
 export function standIn(path, change) {
-  const e = look(path);
-  if (e?.text !== undefined) put(e, change, { stored: true, isStandIn: true });
+  if (isKept(path)) put(path, change, { stored: true, isStandIn: true });
 }
 
-// Lays one more change over what the server said.
-function put(e, change, how) {
+// Lays one more change over what the server said. Answers with the way to take it out again.
+function put(path, change, how) {
+  const e = kept.get(path);
   const mine = {
     ...how,
     put(text) {
@@ -142,9 +156,20 @@ function put(e, change, how) {
       return JSON.stringify(change(data) ?? data);
     },
   };
-  e.over.push(mine);
+  const all = [e, drawn.get(path)].filter((it) => it?.said !== undefined);
+  for (const it of all) {
+    // what is stored needs no place of its own, or each change would take longer than the one before
+    if (!it.asking && it.over.every(({ stored }) => stored)) Object.assign(it, { said: laid(it), over: [] });
+    it.over.push(mine);
+  }
   lay(e);
-  return mine;
+  return {
+    mine,
+    takeOut() {
+      for (const it of all) it.over = it.over.filter((x) => x !== mine);
+      lay(e);
+    },
+  };
 }
 
 /**
@@ -153,16 +178,9 @@ function put(e, change, how) {
  * can run again over another answer, so it says how something is now, and not by how much it differs.
  */
 export function patch(path, change, sent = null) {
-  const e = look(path);
-  if (e?.text === undefined) return;
-  const mine = put(e, change, { stored: !sent });
-  sent?.then(
-    () => (mine.stored = true),
-    () => {
-      e.over = e.over.filter((it) => it !== mine);
-      lay(e);
-    },
-  );
+  if (!isKept(path)) return;
+  const { mine, takeOut } = put(path, change, { stored: !sent });
+  sent?.then(() => (mine.stored = true), takeOut);
 }
 
 // a path itself, and what is below it or asks it for a part

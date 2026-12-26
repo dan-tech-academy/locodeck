@@ -1,8 +1,10 @@
 // The texts that somebody types, on their way to the server. A cell shows a text from the press that stores it, and
 // it is sent behind that. What the server does not take stays here, with what went wrong, until it is stored after
-// all or somebody lets go of it: also when other cells were opened meanwhile, or its page was left. Nothing of it is
-// written to the disk.
+// all or somebody lets go of it: also when other cells were opened meanwhile, its page was left, or the tab was
+// loaded anew (session.js).
 import { api, projectPath } from "./api.js";
+import { t } from "./i18n.js";
+import { dropText, keepText, keptTexts } from "./session.js";
 import { send } from "./writes.js";
 
 // `user`, `slug`, `key_id` and `tag` name a cell, so nobody else who signs in here comes upon its text. →
@@ -12,15 +14,43 @@ import { send } from "./writes.js";
 // `isAgain` says that it was refused before.
 const cells = new Map();
 const pages = new Set();
-const idOf = ({ user, slug, key_id, tag }) => JSON.stringify([user, slug, key_id, tag]);
+const placeOf = ({ user, slug, key_id, tag }) => [user, slug, key_id, tag];
+const idOf = (cell) => JSON.stringify(placeOf(cell));
+
+// What a tab kept before it was loaded anew is refused still. An older version kept no more than the text and what it
+// was typed over: then there is no name before a page has the string.
+let isRead = false;
+function known() {
+  if (isRead) return cells;
+  isRead = true;
+  for (const [place, { text, over, approved = null, stored = { text: over }, string, err }] of keptTexts()) {
+    const [user, slug, key_id, tag] = place;
+    // what is kept of something else than a string has a path there
+    if (key_id.startsWith("/")) continue;
+    cells.set(JSON.stringify(place), { user, slug, key_id, tag, running: null, name: string ? () => string : null, stored, wanted: { text, approved }, left: () => {}, err: err ?? { message: t("oops.any") } });
+  }
+  return cells;
+}
+/** What is worth keeping of an error, which an Error itself would lose. */
+export const asKept = ({ message, status, code, details }) => ({ message, status, code, details });
+function keep(cell, err) {
+  const { stored, wanted } = cell;
+  const { namespace, key } = cell.name();
+  keepText(placeOf(cell), { text: wanted.text, over: stored.text ?? "", approved: wanted.approved, stored, string: { namespace, key }, err: asKept(err) });
+}
+function drop(cell) {
+  if (cells.get(idOf(cell)) !== cell) return;
+  cells.delete(idOf(cell));
+  dropText(placeOf(cell));
+}
 
 /** The cell while its text is on its way or could not be stored, or null. */
-export const textAt = (place) => (cells.size ? (cells.get(idOf(place)) ?? null) : null);
-export const textsOf = (user, slug) => [...cells.values()].filter((cell) => cell.user === user && cell.slug === slug);
+export const textAt = (place) => (known().size ? (cells.get(idOf(place)) ?? null) : null);
+export const textsOf = (user, slug) => [...known().values()].filter((cell) => cell.user === user && cell.slug === slug);
 /** Whether a text would be lost with the tab. */
-export const isAnyLeft = () => [...cells.values()].some((cell) => cell.err && !cell.isGivenUp);
+export const isAnyLeft = () => [...known().values()].some((cell) => cell.err && !cell.isGivenUp);
 /** Whether one that is not stored belongs to the page that is open. */
-export const isAnyOpen = () => [...cells.values()].some((cell) => pageOf(cell));
+export const isAnyOpen = () => [...known().values()].some((cell) => pageOf(cell));
 
 const pageOf = ({ user, slug }) => [...pages].find((page) => page.user() === user && page.slug === slug);
 
@@ -40,11 +70,14 @@ export function showTexts(page, { signal }) {
  */
 export function storeText(place, { name, stored, wanted, left = () => {} }) {
   const id = idOf(place);
-  const cell = cells.get(id) ?? { ...place, running: null };
+  const cell = known().get(id) ?? { ...place, running: null };
+  const refused = cell.err;
   // what is on its way knows better what the server has
   if (!cell.running) cell.stored = stored;
   Object.assign(cell, { name, wanted, left, err: null, isAgain: false, isGivenUp: false });
   cells.set(id, cell);
+  // the one that was refused before is not wanted any more
+  if (refused) keep(cell, refused);
   return go(cell);
 }
 /** Sends it once more. */
@@ -54,7 +87,7 @@ export const sendAgain = (cell) => {
 };
 /** What was typed is not wanted any more. One that is on its way cannot be called back. */
 export const letGo = (cell) => {
-  if (cell && !cell.running) cells.delete(idOf(cell));
+  if (cell && !cell.running) drop(cell);
 };
 export const forgetTexts = () => cells.clear();
 
@@ -87,6 +120,7 @@ async function run(cell) {
     } catch (err) {
       if (cell.wanted !== wanted) continue;
       cell.err = err;
+      keep(cell, err);
       const page = pageOf(cell);
       if (page) page.failed(cell);
       else cell.left(cell);
@@ -95,12 +129,12 @@ async function run(cell) {
     // the server can answer with another state than the one that was asked for
     if (cell.wanted === wanted) break;
   }
-  if (cells.get(idOf(cell)) === cell) cells.delete(idOf(cell));
+  drop(cell);
   pageOf(cell)?.over(cell);
   return true;
 }
 
 // What did not go out because the network was away goes out when it is there again, one after the other.
 globalThis.addEventListener?.("online", async () => {
-  for (const cell of [...cells.values()]) if (cell.err?.code === "network") await sendAgain(cell);
+  for (const cell of [...known().values()]) if (cell.err?.code === "network" && cell.name) await sendAgain(cell);
 });

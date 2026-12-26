@@ -1246,6 +1246,7 @@ test("list_notifications has what is new for a person, and a project key has no 
     const { data, unread } = await ok(hers, "list_notifications");
     assert.deepEqual(data.map((line) => line.kind), ["strings", "mention"]);
     assert.deepEqual([data[0].count, data[1].thread, data[1].text, unread], [1, both.thread, "@inbox-sam, look", 2]);
+    assert.ok(!("mentions" in data[1]), "a model reads the names in the text");
     assert.ok(!(await hers.listTools()).tools.some(({ name }) => name === "add_comment") || token === one.token, "an app that only reads writes nothing");
   }
   const { client: hers } = await connect(one.token);

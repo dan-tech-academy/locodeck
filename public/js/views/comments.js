@@ -7,7 +7,7 @@ import { listOf, rich, t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
 import { navigate } from "../router.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
-import { nameSaid } from "../team.js";
+import { namesIn } from "../team.js";
 import { debounce, el, fold, html, modKey, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape, personShape } from "../ui/look.js";
@@ -46,14 +46,8 @@ function linked(text) {
 }
 
 /** A comment's text with the people it names marked and its links to press. `me` is the ID of whoever reads. */
-export function commentText({ text, mentions = [] }, me = "") {
-  const out = [];
-  let from = 0;
-  for (const { user_id: id, start, end } of mentions) {
-    out.push(linked(text.slice(from, start)), html`<b class="named${id && id === me ? " named--you" : ""}">@${nameSaid(text.slice(start + 1, end))}</b>`);
-    from = end;
-  }
-  return html`${[...out, linked(text.slice(from))]}`;
+export function commentText(comment, me = "") {
+  return html`${namesIn(comment, (name, id) => html`<b class="named${id && id === me ? " named--you" : ""}">@${name}</b>`, linked)}`;
 }
 
 /** What to tell the writer of names that are nobody's in the project; "" when there are none. */

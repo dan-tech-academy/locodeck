@@ -22,6 +22,7 @@
       } catch {}
       // somebody who saves data gets nothing ahead of a press (js/ahead.js)
       if (navigator.connection?.saveData) document.documentElement.dataset.sparing = "";
+      if (globalThis.navigation?.activation?.navigationType === "traverse") document.documentElement.dataset.back = "";
       // The page that goes fades over the one that comes (css/base.css). Only the one that goes gets a name: what has
       // one is a picture while they change, and the page that comes can be pressed from its first frame.
       addEventListener("pageswap", (e) => e.viewTransition && (document.documentElement.style.viewTransitionName = "gone"));

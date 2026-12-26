@@ -52,7 +52,7 @@ const follow = (page, hash) =>
         const look = () => {
           const now = document.querySelector(".page > .view:not([inert])");
           const at = Math.round(performance.now() - start);
-          frames.push({ at, isNew: now !== old, isEmpty: !now || !now.textContent.trim() || Boolean(now.querySelector(".bone, .bones")) });
+          frames.push({ at, isNew: now !== old, isEmpty: !now || !now.textContent.trim() || !now.checkVisibility({ opacityProperty: true }) || Boolean(now.querySelector(".bone, .bones")) });
           const came = frames.find((f) => f.isNew)?.at;
           if (at > 6000 || (came !== undefined && at - came > 700)) return done(frames);
           requestAnimationFrame(look);

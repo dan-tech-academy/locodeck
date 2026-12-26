@@ -428,12 +428,8 @@ export async function render(ctx) {
   // app.js has asked again for what the page was drawn from.
   ctx.renew = async () => {
     const now = await read(projectPath(slug), { signal: ctx.signal });
-    // What somebody may do here is all over the page, so it is drawn again: not while an action runs, which that would
-    // stop, or while something is chosen.
-    if (JSON.stringify([now.name, now.access]) !== JSON.stringify([project.name, project.access])) {
-      while (!ctx.signal.aborted && (bar.running || choice.size)) await new Promise((go) => setTimeout(go, 250));
-      return false;
-    }
+    // what somebody may do here is all over the page
+    if (JSON.stringify([now.name, now.access]) !== JSON.stringify([project.name, project.access])) return false;
     await loading;
     const opening = projectPath(slug, trashOf(searched(ctx.query), PAGE));
     // another list was read after that, or an action goes on that reads it when it is over
