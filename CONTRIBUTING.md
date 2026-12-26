@@ -10,7 +10,7 @@ Everyone can read an issue, so do not report a security problem there. Write to 
 
 ## Run it
 
-You need git and Node.js 22.18 or later, and no Cloudflare account. Fork the repository, then:
+You need git and Node.js 22.18 or later. Only AI translation takes a Cloudflare account, since its models run there. Fork the repository, then:
 
 ```bash
 git clone https://github.com/<you>/locodeck.git
