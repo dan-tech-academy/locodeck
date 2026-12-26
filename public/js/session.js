@@ -1,6 +1,7 @@
 // Session-level caches: the signed-in user, the project list, project details, the account's
 // billing state, and the instance settings the dashboard reads once per page load.
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
+import { t } from "./i18n.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
@@ -42,6 +43,12 @@ export function getMe() {
     mePromise = request;
   }
   return mePromise;
+}
+
+/** Stores the language of the signed-in account, which its emails are written in. */
+export async function setMyLanguage(language) {
+  const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
+  mePromise = Promise.resolve(user);
 }
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
@@ -126,7 +133,7 @@ export function listProjects({ force = false } = {}) {
 export async function ensureListed(slug) {
   let list = await listProjects();
   if (!list.some((p) => p.slug === slug)) list = await listProjects({ force: true });
-  if (!list.some((p) => p.slug === slug)) throw new ApiError(`Project '${slug}' not found`, { status: 404, code: "not_found" });
+  if (!list.some((p) => p.slug === slug)) throw new ApiError(t("project.notThere", { slug }), { status: 404, code: "not_found" });
 }
 
 export function getProject(slug, { force = false } = {}) {

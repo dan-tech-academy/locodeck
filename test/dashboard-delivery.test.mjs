@@ -1,6 +1,7 @@
 // The page of the addresses that apps load their strings from: making one, what it says of itself while texts
 // change, its versions, and the sites that may be edited in place. The words and the code to copy run in Node,
 // the rest in Chromium (test/browser-dashboard.mjs) against the server.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SKIP, contrast, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";

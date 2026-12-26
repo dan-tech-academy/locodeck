@@ -1,5 +1,6 @@
 // Modal dialogs on native <dialog>: focus trap, Escape, top layer and backdrop come from
 // the platform; this adds busy/error states, focus restore and a promise result.
+import { t } from "../i18n.js";
 import { html, el, nextId } from "./dom.js";
 import { icon } from "./icons.js";
 import { setBusy, errorBox, showErrorBox, showFormError } from "./widgets.js";
@@ -12,7 +13,7 @@ export function openDialog({
   submitLabel = "",
   submitBusyLabel = "",
   submitVariant = "primary",
-  cancelLabel = "Cancel",
+  cancelLabel = t("do.cancel"),
   hideCancel = false,
   footNote = "",
   onSubmit = null,
@@ -28,7 +29,7 @@ export function openDialog({
           <h2 class="dlg__title" id="${id}-title">${title}</h2>
           ${description ? html`<p class="dlg__desc" id="${id}-desc">${description}</p>` : ""}
         </div>
-        <button type="button" class="btn btn--text btn--icon" data-dlg-close aria-label="Close">${icon("x")}</button>
+        <button type="button" class="btn btn--text btn--icon" data-dlg-close aria-label="${t("do.close")}">${icon("x")}</button>
       </header>
       <div class="dlg__body">${body}</div>
       ${errorBox({ attrs: "data-dlg-error" })}
@@ -133,16 +134,16 @@ export function openDialog({
 export function confirmDialog({
   title,
   message = "",
-  confirmLabel = "Confirm",
+  confirmLabel = t("do.confirm"),
   busyLabel = "",
-  cancelLabel = "Cancel",
+  cancelLabel = t("do.cancel"),
   danger = false,
   typeToConfirm = "",
   onConfirm = null,
 }) {
   const inputId = nextId("confirm");
   const body = typeToConfirm
-    ? html`<label class="field"><span class="field__label">Type ${typeToConfirm}</span><input class="mono" id="${inputId}" name="confirm" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>`
+    ? html`<label class="field"><span class="field__label">${t("confirm.type", { word: typeToConfirm })}</span><input class="mono" id="${inputId}" name="confirm" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>`
     : "";
   const d = openDialog({
     title,
@@ -156,7 +157,7 @@ export function confirmDialog({
     initialFocus: typeToConfirm ? `#${inputId}` : "[data-dlg-submit]",
     onSubmit: async (fd) => {
       if (typeToConfirm && String(fd.get("confirm") || "").trim() !== typeToConfirm) {
-        const e = new Error(`Type ${typeToConfirm} exactly to confirm.`);
+        const e = new Error(t("confirm.exactly", { word: typeToConfirm }));
         e.details = { field: "confirm" };
         throw e;
       }

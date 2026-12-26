@@ -1,6 +1,7 @@
 // Comments in the dashboard: the threads in an open cell, naming people, what a right allows, what is typed
 // and not sent, and the ways to a thread. The pure parts run anywhere; the pages are driven in Chromium
 // through Playwright (test/browser-dashboard.mjs) and are skipped without it.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { call, signUp } from "./strings-api.mjs";

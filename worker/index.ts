@@ -7,7 +7,7 @@ import { publishDue } from "./delivery/publish.ts";
 import { serveDelivery } from "./delivery/serve.ts";
 import { watchOf } from "./delivery/watch.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
-import { authRoutes, meHandler } from "./routes/auth.ts";
+import { authRoutes, meHandler, updateMeHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
 import { catalogRoutes } from "./routes/catalog.ts";
 import { glossaryRoutes } from "./routes/glossary.ts";
@@ -152,6 +152,7 @@ app.get("/v1/health/db", async (c) => {
 });
 app.get("/v1/openapi.json", (c) => json(openApiDocument(new URL(c.req.url).origin)));
 app.get("/v1/me", meHandler);
+app.patch("/v1/me", updateMeHandler);
 app.delete("/v1/me", deleteAccountHandler);
 
 app.route("/v1/auth/device", deviceRoutes);

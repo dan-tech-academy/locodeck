@@ -1,4 +1,5 @@
 // Toasts: bottom right (above the toolbar on phones), at most three, pause on hover or focus.
+import { t } from "../i18n.js";
 import { html, el } from "./dom.js";
 import { icon } from "./icons.js";
 import { navigate } from "../router.js";
@@ -12,7 +13,7 @@ function host() {
     container = document.createElement("div");
     container.className = "toasts";
     container.setAttribute("role", "region");
-    container.setAttribute("aria-label", "Notifications");
+    container.setAttribute("aria-label", t("toast.label"));
     container.setAttribute("aria-live", "polite");
     document.body.appendChild(container);
   }
@@ -36,7 +37,7 @@ export function toast(title, { type = "success", detail = "", action = null, dur
     </div>
     <div class="toast__actions">
       ${action ? html`<button type="button" class="btn btn--text btn--sm" data-toast-action>${action.label}</button>` : ""}
-      <button type="button" class="btn btn--text btn--icon btn--sm" data-toast-close aria-label="Dismiss">${icon("x")}</button>
+      <button type="button" class="btn btn--text btn--icon btn--sm" data-toast-close aria-label="${t("toast.dismiss")}">${icon("x")}</button>
     </div>
   </div>`);
 
@@ -79,7 +80,7 @@ export function toast(title, { type = "success", detail = "", action = null, dur
   return dismiss;
 }
 
-export function toastError(err, title = "Something went wrong") {
+export function toastError(err, title = t("oops.any")) {
   const message = err?.message || String(err || "");
   return toast(title, { type: "error", detail: message, error: err });
 }

@@ -3,12 +3,15 @@
 // requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
+import { isUntold, keepLanguage, loadTexts, readerLanguage, startLanguage, t, wantedLanguage } from "./i18n.js";
+import { languageFoot, openLanguages } from "./language-list.js";
+import { isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
-import { clearSession, getAuthConfig, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData } from "./session.js";
+import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, setMyLanguage } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
-import { html, setHtml } from "./ui/dom.js";
+import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
 
@@ -67,13 +70,17 @@ defineRoute("/sign-in", view("sign-in"), { section: "sign-in" });
 defineRoute("/connect/:provider", view("connect"), { layout: "bare" });
 defineRoute("/delete-account", view("delete-account"), { layout: "bare" });
 
-const shell = createShell({
-  onLogout: async () => {
-    await logout();
-    toast("Logged out", { type: "info" });
-    navigate("#/login", { replace: true });
-  },
-});
+// It is made when it is first needed, in the language of then.
+let shell = null;
+const openShell = () =>
+  (shell ??= createShell({
+    onLogout: async () => {
+      await logout();
+      toast(t("app.loggedOut"), { type: "info" });
+      navigate("#/login", { replace: true });
+    },
+    onLanguage: pickLanguage,
+  }));
 
 let current = null;
 let seq = 0;
@@ -97,6 +104,47 @@ async function redirectOf(path, query, route) {
   return route.public ? "" : `#/login?next=${encodeURIComponent(currentHash())}`;
 }
 
+// ---------- the language ----------
+
+// A page that the Worker sent has the language of its address. Everything else has the one of whoever reads.
+const pageLanguage = document.documentElement.lang;
+let spoken = "";
+
+async function speak(path) {
+  const wanted = path === page ? pageLanguage : readerLanguage();
+  if (wanted !== spoken) {
+    await startLanguage(wanted);
+    spoken = wanted;
+    shell?.unmount();
+    shell = null;
+  }
+  // the pages in front of the app bring their own
+  if (path !== page) await loadTexts("app");
+}
+
+// Kept in this browser and with the account, and the page is drawn again in it.
+async function pickLanguage(tag) {
+  keepLanguage(tag);
+  await render();
+  if (getToken()) await tellLanguage(tag);
+}
+const tellLanguage = (tag) => setMyLanguage(tag).then(() => keepLanguage(tag, { told: true }), (err) => console.warn(err));
+
+// Once for each account that opens the app here: a language that was chosen before signing in goes to the
+// account, and otherwise the page takes the one the account has.
+let settledFor = "";
+async function settleLanguage() {
+  const token = getToken();
+  if (settledFor === token) return;
+  settledFor = token;
+  const me = await getMe();
+  const here = wantedLanguage();
+  if (isUntold() || !me.language) return here ? tellLanguage(here) : undefined;
+  if (!isLanguage(me.language) || me.language === here) return;
+  keepLanguage(me.language, { told: true });
+  if (me.language !== spoken) await render();
+}
+
 async function render() {
   const mySeq = ++seq;
   closeMenu();
@@ -116,6 +164,15 @@ async function render() {
     navigate(elsewhere, { replace: true });
     return;
   }
+  try {
+    await speak(path);
+  } catch (e) {
+    console.warn(e);
+    // without its texts a page has no words of its own
+    if (mySeq === seq) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
+    return;
+  }
+  if (mySeq !== seq) return;
 
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
@@ -124,11 +181,11 @@ async function render() {
   const layout = route?.layout || "shell";
   let container;
   if (layout === "shell") {
-    shell.mount(app);
+    openShell().mount(app);
     shell.update({ section: route?.section || "", slug: match?.params.slug || "" });
     container = shell.content;
   } else {
-    shell.unmount();
+    shell?.unmount();
     container = app;
   }
   // the shell brings its own <main>, and a page the Worker sent is there already
@@ -136,7 +193,10 @@ async function render() {
   const root = drawn || document.createElement(layout === "shell" ? "div" : "main");
   if (!drawn) {
     root.className = layout === "shell" ? "view" : "view view--bare";
-    container.replaceChildren(root);
+    // a page of the app that people see before they are in it has a foot, like the public ones; not the
+    // window that edits a text on somebody's site
+    const foot = layout === "bare" && route.public && !route.site && path !== "/edit";
+    container.replaceChildren(root, ...(foot ? [el(languageFoot())] : []));
   }
   if (!firstRender) window.scrollTo(0, 0);
 
@@ -167,16 +227,17 @@ async function render() {
 
   try {
     if (!route) {
-      ctx.setTitle("Page not found");
+      ctx.setTitle(t("app.noPage"));
       setHtml(
         root,
-        emptyState({ page: true, icon: "search", palette: "violet", title: "Nothing here", actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>` }),
+        emptyState({ page: true, icon: "search", palette: "violet", title: t("gone.title"), actions: html`<a class="btn btn--lang btn--lg" href="#/projects">${t("word.projects")}</a>` }),
       );
       return;
     }
     const mod = await route.view();
     if (mySeq !== seq) return;
     await mod.render(ctx);
+    if (layout === "shell") settleLanguage().catch((err) => console.warn(err));
     if (!firstRender && layout === "shell" && !root.contains(document.activeElement) && !document.querySelector("dialog[open]")) {
       shell.content.focus({ preventScroll: true });
     }
@@ -184,7 +245,7 @@ async function render() {
     if (controller.signal.aborted || e?.name === "AbortError" || mySeq !== seq) return;
     if (e?.status === 401) return;
     // a paused member is expected, not a failure: the page names the project it explains
-    if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle("Access paused", match.params.slug);
+    if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle(t("paused.title"), match.params.slug);
     else console.warn(e);
     setHtml(root, errorState(e, { page: true }));
   } finally {
@@ -200,7 +261,7 @@ onUnauthorized(() => {
   if (matchRoute(parseHash().path)?.route.public) return;
   if (!expiredNotice) {
     expiredNotice = true;
-    toast("Your session ended", { type: "info", detail: "Log in again to continue." });
+    toast(t("app.sessionEnded"), { type: "info", detail: t("app.logInAgain") });
     setTimeout(() => {
       expiredNotice = false;
     }, 4000);
@@ -250,12 +311,14 @@ onRefused((err, slug) => {
   drawAgain();
   getProject(slug)
     .then(refusedDetail, () => err.message)
-    .then((detail) => toast("You can’t do that now", { type: "error", detail }));
+    .then((detail) => toast(t("app.cantNow"), { type: "error", detail }));
   return true;
 });
 
 // In place, so what is typed or runs there goes on. A page of no project may show something of every one.
 onTakenBack((slug) => (current && (current.ctx.params.slug ?? slug) === slug ? current.ctx.refresh?.() : undefined));
+
+on(app, "click", "[data-languages]", (_, btn) => openLanguages(btn, { onPick: pickLanguage }));
 
 installGlobalUi();
 startRouter(render, { page: page || "/" });

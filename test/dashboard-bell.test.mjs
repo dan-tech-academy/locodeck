@@ -1,6 +1,7 @@
 // The bell in the rail and what somebody hears about: the number, the list and where its lines lead, what
 // is read, how rarely the server is asked, and the settings. The pages are driven in Chromium through
 // Playwright (test/browser-dashboard.mjs) and are skipped without it.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { call } from "./strings-api.mjs";

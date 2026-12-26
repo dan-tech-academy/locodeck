@@ -2,6 +2,7 @@
 // chat app that shows a link read of them, without running any JavaScript, and then the same pages in a
 // browser. The server of the billing suites names who runs it, so it has them. The browser tests need
 // Chromium through Playwright, which is no dependency of this repository: without it they are skipped.
+import "./speak.mjs";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

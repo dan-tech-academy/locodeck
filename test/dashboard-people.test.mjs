@@ -2,6 +2,7 @@
 // rules as the server, how an owner gives a right, what each right leaves on every page, and what becomes
 // of an open page when a right changes under it. The last ones run in Chromium through Playwright, which
 // is no dependency of this repository: without it they are skipped.
+import "./speak.mjs";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";

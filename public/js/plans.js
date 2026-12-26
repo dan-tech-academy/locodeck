@@ -1,7 +1,8 @@
 // Plans, seats and billing helpers shared by the pricing, billing and team views and by
 // every place that shows an API error. They only build strings and markup, so they also run in
 // Node for tests.
-import { html, fmtNumber, plural } from "./ui/dom.js";
+import { formatter, hasText, numberLocale, t } from "./i18n.js";
+import { html, fmtNumber } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
 import { wave } from "./ui/look.js";
 
@@ -17,7 +18,7 @@ export const WELCOME_CREDITS = 1_000;
 
 export function planName(id) {
   const s = String(id || "");
-  return s ? s[0].toUpperCase() + s.slice(1) : "Unknown";
+  return s ? s[0].toUpperCase() + s.slice(1) : t("word.unknown");
 }
 
 export function planRank(id) {
@@ -32,22 +33,16 @@ export function isPlanLimit(err) {
   return Boolean(err) && typeof err === "object" && err.code === "plan_limit";
 }
 
-const LIMIT_TITLES = {
-  words: "Word limit reached",
-  credits: "Not enough AI credits",
-  api_keys: "API key limit reached",
-  seats: "No seat available",
-};
-
 export function planLimitTitle(err) {
-  return LIMIT_TITLES[err?.details?.limit] || "Plan limit reached";
+  const own = `plan.limit.${err?.details?.limit}`;
+  return t(hasText(own) ? own : "plan.limit.any");
 }
 
 // The label of the way to the Plan page. On Plus and Pro a full team needs another seat, not
 // another plan; every other refusal is solved by a larger plan or more credits.
 export function planLimitActionLabel(err) {
   const d = err?.details;
-  return d?.limit === "seats" && SEAT_PLANS.includes(d?.plan) ? "Add seats" : "Upgrade";
+  return d?.limit === "seats" && SEAT_PLANS.includes(d?.plan) ? t("plan.addSeats") : t("do.upgrade");
 }
 
 // ---------- seats ----------
@@ -62,13 +57,10 @@ export const MAX_SEATS = 1000;
 // not below the seats people and pending invites hold, which the API refuses too.
 export function readSeatCount(raw, { used = 0 } = {}) {
   const n = parseWholeNumber(raw);
-  if (Number.isNaN(n) || n > MAX_SEATS) return { seats: null, error: `Enter a number from 0 to ${fmtNumber(MAX_SEATS)}.` };
+  if (Number.isNaN(n) || n > MAX_SEATS) return { seats: null, error: t("plan.seats.range", { most: MAX_SEATS }) };
   const held = Math.max(Number(used) || 0, 0);
   if (n < held) {
-    return {
-      seats: n,
-      error: `${plural(held, "seat")} ${held === 1 ? "is" : "are"} taken. Free one on the Team page first.`,
-    };
+    return { seats: n, error: t("plan.seats.held", { n: held }) };
   }
   return { seats: n, error: "" };
 }
@@ -90,8 +82,6 @@ export function seatTotal(planPrice, seatPrice, seats) {
 }
 
 // ---------- prices ----------
-
-const PERIODS = { day: "a day", week: "a week", month: "a month", year: "a year" };
 
 // How many decimals a currency has, and its code: none for an unknown or missing one, whose amounts
 // then show without a symbol rather than with a wrong one.
@@ -118,8 +108,10 @@ export function formatMoney(amount, currency) {
   const { digits, code } = currencyOf(currency);
   const value = units / 10 ** digits;
   const fraction = Number.isInteger(value) ? 0 : digits;
-  if (!code) return value.toLocaleString("en-US", { minimumFractionDigits: fraction, maximumFractionDigits: fraction });
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: code, minimumFractionDigits: fraction, maximumFractionDigits: fraction }).format(value);
+  const digitsShown = { minimumFractionDigits: fraction, maximumFractionDigits: fraction };
+  // "$9" in English and "9 $" in Vietnamese, never "US$"
+  const money = code ? { style: "currency", currency: code, currencyDisplay: "narrowSymbol", ...digitsShown } : digitsShown;
+  return formatter(Intl.NumberFormat, numberLocale(), money).format(value);
 }
 
 // { amount: "$9", period: "a month" } for a price object, or null when there is no usable price.
@@ -129,7 +121,8 @@ export function priceParts(price) {
   const amount = formatMoney(price.amount, price.currency);
   if (!amount) return null;
   const interval = String(price.interval || "");
-  const period = Number(price.amount) === 0 || !interval ? "" : PERIODS[interval] || `every ${interval}`;
+  const own = `plan.per.${interval}`;
+  const period = Number(price.amount) === 0 || !interval ? "" : hasText(own) ? t(own) : t("plan.per.other", { interval });
   return { amount, period };
 }
 
@@ -174,7 +167,7 @@ export function yearlyOff(plans, { people = 1 } = {}) {
 // Monthly or Yearly, side by side, with what the year takes off (yearlyOff) in the yearly one.
 export const intervalSwitch = ({ interval, off = "", size = "" }) => {
   const press = (id, label) => html`<button type="button" class="btn${size ? ` btn--${size}` : ""}" data-interval="${id}" aria-pressed="${String(id === interval)}">${label}</button>`;
-  return html`<div class="group" role="group" aria-label="Billing period" data-intervals>${press("month", "Monthly")}${press("year", html`Yearly<span class="off" data-off>${off}</span>`)}</div>`;
+  return html`<div class="group" role="group" aria-label="${t("plan.period")}" data-intervals>${press("month", t("plan.monthly"))}${press("year", html`${t("plan.yearly")}<span class="off" data-off>${off}</span>`)}</div>`;
 };
 
 // ---------- limits and usage ----------
@@ -207,8 +200,8 @@ function count(value) {
   return NaN;
 }
 
-export function limitLabel(value, { unknown = "Unknown" } = {}) {
-  if (isUnlimited(value)) return "Unlimited";
+export function limitLabel(value, { unknown = t("word.unknown") } = {}) {
+  if (isUnlimited(value)) return t("plan.unlimited");
   const n = count(value);
   return Number.isFinite(n) ? fmtNumber(n) : unknown;
 }
@@ -225,9 +218,12 @@ export function usagePercent(used, limit) {
 
 // ---------- number input ----------
 
-// A whole number typed by a person: spaces, commas and underscores between digits are allowed.
+// A whole number typed by a person: spaces, commas and underscores between digits are allowed, and so is
+// what the language of the page puts between thousands.
 export function parseWholeNumber(raw) {
-  const s = String(raw ?? "").trim().replace(/[\s,_]/g, "");
+  const { value: between } = formatter(Intl.NumberFormat, numberLocale()).formatToParts(1000000).find(({ type }) => type === "group") ?? { value: "" };
+  const typed = String(raw ?? "").trim();
+  const s = (/^\d{1,3}(\D\d{3})+$/.test(typed) ? typed.replaceAll(between, "") : typed).replace(/[\s,_]/g, "");
   if (!/^\d+$/.test(s)) return NaN;
   const n = Number(s);
   return Number.isSafeInteger(n) ? n : NaN;
@@ -327,8 +323,8 @@ export function planFigures(plan, { people = 1, yearly = false } = {}) {
   const { price, shut } = teamPrice(plan, { people, interval: yearly && plan?.yearly ? "year" : "month" });
   const year = yearly && price?.interval === "year" && Number(price.amount) > 0;
   const parts = priceParts(year ? { ...price, amount: Math.round(price.amount / 12), interval: "month" } : price);
-  if (!parts) return { amount: "", period: "Price not available", shut };
-  return { amount: parts.amount, period: year ? `${parts.period}, ${priceLabel(price)}` : parts.period, shut };
+  if (!parts) return { amount: "", period: t("plan.noPrice"), shut };
+  return { amount: parts.amount, period: year ? t("plan.yearSum", { month: parts.period, year: priceLabel(price) }) : parts.period, shut };
 }
 
 // The people a price is for, one seat each, up to five.
@@ -345,14 +341,14 @@ export function planCard(plan, { people = 1, yearly = false, current = false, ct
   const keys = plan.api_keys_per_project;
   return html`<article class="plan l-${planColor(plan.id)}${shut ? " is-shut" : ""}" aria-labelledby="${id}" data-plan="${plan.id}">
     ${wave(planLevel(plan), "xl")}
-    <div class="plan__top"><h2 class="t-head" id="${id}">${plan.name || planName(plan.id)}</h2>${current ? html`<span class="chip chip--wave">${icon("check")}Your plan</span>` : html`<span class="faces" aria-hidden="true" data-faces>${planFaces(plan.seat_price ? people : 1)}</span>`}</div>
+    <div class="plan__top"><h2 class="t-head" id="${id}">${plan.name || planName(plan.id)}</h2>${current ? html`<span class="chip chip--wave">${icon("check")}${t("plan.yours")}</span>` : html`<span class="faces" aria-hidden="true" data-faces>${planFaces(plan.seat_price ? people : 1)}</span>`}</div>
     <p class="plan__price"><span class="plan__amount" data-amount>${amount}</span><span class="plan__period" data-period>${period}</span></p>
     <ul class="plan__facts">
-      ${fact(plan.words, "words")}
-      ${fact(plan.monthly_credits, `AI credits a month${plan.id === "free" ? `, ${fmtNumber(WELCOME_CREDITS)} to start` : ""}`)}
-      ${fact(keys, isUnlimited(keys) ? "API keys" : count(keys) === 1 ? "API key per project" : "API keys per project")}
+      ${fact(plan.words, t("plan.words"))}
+      ${fact(plan.monthly_credits, plan.id === "free" ? t("plan.creditsToStart", { n: WELCOME_CREDITS }) : t("plan.credits"))}
+      ${fact(keys, isUnlimited(keys) ? t("plan.apiKeysAll") : t("plan.apiKeys", { n: count(keys) || 0 }))}
     </ul>
-    <div class="plan__do" data-do>${shut ? PLAN_SHUT : cta}</div>
+    <div class="plan__do" data-do>${shut ? planShut() : cta}</div>
   </article>`;
 }
-export const PLAN_SHUT = html`<p class="plan__no">One person only</p>`;
+export const planShut = () => html`<p class="plan__no">${t("plan.onePerson")}</p>`;

@@ -2,6 +2,7 @@
 // snippets the dashboard shows, the plan, price and plan-limit helpers of the pricing and plan pages,
 // the team and seat helpers, and what the page of API calls reads out of an OpenAPI document. They run
 // in Node directly, without the test server.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

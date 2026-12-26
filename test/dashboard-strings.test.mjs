@@ -2,6 +2,7 @@
 // back, tags, the trash, and what each right leaves of it. The rules of choosing and of tags run in Node,
 // the pages in Chromium through Playwright, which is no dependency of this repository: without it they
 // are skipped.
+import "./speak.mjs";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";

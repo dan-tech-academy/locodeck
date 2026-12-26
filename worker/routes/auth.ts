@@ -1,6 +1,8 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { LANGUAGES, isLanguage } from "../../public/js/languages.js";
 import { checkPassword, hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { frontierMakers } from "../frontier.ts";
+import { languageOf } from "../i18n.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
 import { codeMailer } from "../login-code.ts";
 import { resetMailer } from "../password-reset.ts";
@@ -11,7 +13,8 @@ import { requireBrowserCheck, turnstileConfig } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { EMAIL_RE, err, json, reqString, optString, uuid } from "../util.ts";
 
-export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+type Env = { Bindings: Bindings; Variables: Variables };
+export const authRoutes = new Hono<Env>();
 
 // What the pages before sign-in need to know: the Turnstile site key when sign-ups need a browser
 // check, whether the instance sells plans, whether it can email a password reset link and a login code,
@@ -52,7 +55,7 @@ authRoutes.post("/signup", async (c) => {
   // transaction as the user. With billing off a sign-up writes what it wrote before plans existed: the
   // plan's row is created when something needs it, and the hourly cron adds missing rows once billing is
   // on (worker/plans.ts).
-  const user = c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)").bind(id, email, name, pwHash);
+  const user = c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash, language) VALUES (?, ?, ?, ?, ?)").bind(id, email, name, pwHash, languageOf(c.req));
   await c.env.DB.batch(billingEnabled(c.env) ? [user, ...accountPlanInserts(c.env.DB, id)] : [user]);
 
   const pat = await createPat(c.env.DB, id, "signup", { passwordHash: pwHash });
@@ -91,11 +94,21 @@ export async function meHandler(c: {
 }): Promise<Response> {
   const actor = requireUser(c.get("actor") as import("../auth.ts").Actor | null);
   const user = await c.env.DB
-    .prepare("SELECT id, email, name, created_at FROM users WHERE id = ?")
+    .prepare("SELECT id, email, name, language, created_at FROM users WHERE id = ?")
     .bind(actor.userId)
     .first();
   if (!user) throw err(404, "not_found", "User not found");
   return json({ user });
+}
+
+export async function updateMeHandler(c: Context<Env>): Promise<Response> {
+  const actor = requireSessionUser(c.get("actor"));
+  const { language } = (await c.req.json().catch(() => ({}))) as { language?: unknown };
+  if (typeof language !== "string" || !isLanguage(language)) {
+    throw err(400, "validation", `language must be one of ${Object.keys(LANGUAGES).join(", ")}`, { field: "language" });
+  }
+  await c.env.DB.prepare("UPDATE users SET language = ? WHERE id = ?").bind(language, actor.userId).run();
+  return meHandler(c);
 }
 
 authRoutes.get("/tokens", async (c) => {

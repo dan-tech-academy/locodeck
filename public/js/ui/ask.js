@@ -1,5 +1,6 @@
 // A page that asks one question: what it is at the left, and at the right a picture of it that
 // answers when the person does. Used by the consent pages, invites and account deletion.
+import { t } from "../i18n.js";
 import { brand } from "../site.js";
 import { html } from "./dom.js";
 import { langShape, langClass, personShape } from "./look.js";
@@ -20,8 +21,8 @@ export function askPage({ palette, title, body = "", actions = "", foot = "", st
 
 // Which account answers, and the way to another one.
 export function askMe(me, { switchable = true } = {}) {
-  return html`<div class="row row--tight ask__me">${personShape(me)}<span class="truncate">${me?.email || "Your account"}</span>${
-    switchable ? html`<button type="button" class="btn btn--text btn--sm" data-action="switch">Switch</button>` : ""
+  return html`<div class="row row--tight ask__me">${personShape(me)}<span class="truncate">${me?.email || t("me.account")}</span>${
+    switchable ? html`<button type="button" class="btn btn--text btn--sm" data-action="switch">${t("do.switch")}</button>` : ""
   }</div>`;
 }
 

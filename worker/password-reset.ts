@@ -11,6 +11,7 @@
 
 import { Hono } from "hono";
 import { checkPassword, createPat, endAccess, hashPassword } from "./auth.ts";
+import { inLanguage, languageOf } from "./i18n.ts";
 import { mailer, resetEmail, sendEmail } from "./email.ts";
 import type { Mailer } from "./email.ts";
 import { limitAuthAttempt, resetEmailLimit } from "./limits.ts";
@@ -45,7 +46,7 @@ passwordRoutes.post("/forgot", async (c) => {
   const mail = requireResetMailer(c.env);
   await limitAuthAttempt(c, "reset");
   const email = emailField(await jsonObject(c));
-  inBackground(c, sendLink(c.env, mail, email, webOrigin(c.req.url)));
+  inBackground(c, sendLink(c.env, mail, email, webOrigin(c.req.url), languageOf(c.req)));
   return json({ ok: true });
 });
 
@@ -53,10 +54,10 @@ passwordRoutes.post("/forgot", async (c) => {
 // are part of the insert, so requests that race cannot pass them together. The instance's own limit
 // goes to its log only: an answer that told it is reached would tell whose address used up the last
 // link. A link whose email could not be sent is forgotten, so the person can ask again at once.
-async function sendLink(env: Bindings, mail: Mailer, email: string, origin: string): Promise<void> {
+async function sendLink(env: Bindings, mail: Mailer, email: string, origin: string, language: string | null): Promise<void> {
   const db = env.DB;
   try {
-    const user = await db.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first<{ id: string; email: string }>();
+    const user = await db.prepare("SELECT id, email, language FROM users WHERE email = ?").bind(email).first<{ id: string; email: string; language: string | null }>();
     if (!user) return;
     const token = randomSecret();
     const hash = await sha256hex(token);
@@ -92,7 +93,7 @@ async function sendLink(env: Bindings, mail: Mailer, email: string, origin: stri
     }
     try {
       // after the #, where neither a server log nor a referrer header sees the token
-      await sendEmail(mail, user.email, resetEmail(`${origin}/#/reset?token=${token}`));
+      await sendEmail(mail, user.email, await inLanguage(env, "emails", language ?? user.language, () => resetEmail(`${origin}/#/reset?token=${token}`)));
     } catch (e) {
       await db.prepare("DELETE FROM password_resets WHERE token_hash = ?").bind(hash).run();
       throw e;

@@ -1,0 +1,89 @@
+# Texts and languages
+
+Every text that somebody reads in the dashboard, its emails and its errors stands in `public/locales/`, in English and in each language of `public/js/languages.js`. No text stands in the code: `npm test -- texts` finds those that do.
+
+Whoever changes an English text changes it in the other languages in the same pull request. The same test fails while a language lacks a text, or has one with other placeholders than the English.
+
+## The files
+
+`public/locales/<namespace>/<language>.json`: flat JSON, sorted by key, texts in [ICU MessageFormat](https://formatjs.github.io/docs/core-concepts/icu-syntax/).
+
+| Namespace | What it has |
+|---|---|
+| `common` | What every page needs: buttons, words, times, plans, the header and the footer |
+| `app` | The dashboard, and the pages in front of it such as the log-in |
+| `errors` | The sentences the API refuses with. The API itself speaks English, and `public/js/errors.js` finds the text by its English |
+| `emails` | Emails, and the page that turns them off |
+
+A key stands in one namespace only, since a page has them all in one object. It begins with the part of the app it is in and says what the text is for: `glossary.empty.title`. Look in `common` first: `do.*` are buttons (`do.save`), `doing.*` the same while they work, `word.*` names of things.
+
+## In the code
+
+```js
+import { rich, t } from "../i18n.js";
+
+t("team.owner"); // plain text
+t("fill.missing", { n: 12 }); // numbers get their separators by themselves
+rich("invite.sent", { name, b: (words) => html`<b>${words}</b>` }); // "Sent to <b>{name}</b>": a text with tags
+```
+
+- Ask for a text when it is shown, never while a module loads: there is no language yet. A constant with texts in it takes a getter or becomes a function.
+- One sentence is one text. Do not put it together from pieces, and do not add an `s`: the order and the endings differ in every language. A number that changes the words takes `{n, plural, one {# string} other {# strings}}`.
+- Dates, numbers, money, lists and names of languages come from `fmtDate`, `fmtNumber`, `formatMoney`, `listOf` and `languageName`, never from a text.
+- Code, commands, prompts for agents, the API and its description stay English.
+- An apostrophe stands doubled only before a brace: `Project ''{slug}''`. Write `’` in sentences.
+
+## A new language
+
+1. Add a line to `LANGUAGES` in `public/js/languages.js`.
+2. Add the language to the project of locodeck, translate it there, and pull the files. A text that is still missing shows in English.
+
+## Vietnamese
+
+Short, plain and spoken, as a Vietnamese developer would say it. The reader is "bạn", or is not named at all. A sentence is written anew and not word by word. Only the first word of a label has a capital. No dash between clauses, no ellipsis.
+
+Spelling: xóa, hủy, khóa, thoát.
+
+These words stay English: key, project, push, pull, API key, webhook, token, namespace, tag, file, app, agent, prompt, email, credit, terminal, Docs, and the names of formats and products.
+
+| English | Vietnamese |
+|---|---|
+| string | chuỗi |
+| text (the words of a string) | nội dung |
+| source text | nội dung gốc |
+| base language | ngôn ngữ gốc |
+| translation, to translate | bản dịch, dịch |
+| placeholder | biến |
+| plural form | dạng số nhiều |
+| HTML tag | thẻ HTML |
+| glossary, term | thuật ngữ |
+| memory | bộ nhớ dịch |
+| delivery | phân phối (a delivery: kênh phân phối) |
+| publish, ship | phát hành |
+| checks | kiểm tra |
+| to fix | cần sửa |
+| error, warning | lỗi, cảnh báo |
+| trash | thùng rác |
+| plan (of an account) | gói |
+| seat | chỗ |
+| AI credits | credit AI |
+| word | từ |
+| comment | bình luận |
+| notification | thông báo |
+| member, owner, team | thành viên, chủ project, nhóm |
+| invite | lời mời, mời |
+| approved | đã duyệt |
+| review (a state) | cần duyệt |
+| send back | trả lại |
+| missing | còn thiếu |
+| done | đã xong |
+| picture | ảnh |
+| account, password | tài khoản, mật khẩu |
+| code (to log in) | mã |
+| log in, log out, sign up | đăng nhập, đăng xuất, đăng ký |
+| connect | kết nối |
+| format, version, history | định dạng, phiên bản, lịch sử |
+| undo | hoàn tác |
+| settings | cài đặt |
+| search | tìm |
+| "Didn’t save" | Không lưu được |

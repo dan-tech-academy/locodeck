@@ -1,5 +1,6 @@
 // The pages in site/ as they are written (site/README.md): each one is read the way the Worker reads it,
 // and held to what search engines, menus and share images need of it. No server is needed.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";

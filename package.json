@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "acorn": "^8.19.2",
     "wrangler": "^4.171.0"
   }
 }

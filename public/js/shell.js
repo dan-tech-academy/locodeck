@@ -1,6 +1,9 @@
 // App shell: the navigation rail and the page beside it. On phones the rail is a toolbar that
 // floats at the bottom, and its `late` items move into the account menu. The shell persists across
 // navigations; only the page is re-rendered.
+import { language, t } from "./i18n.js";
+import { openLanguages } from "./language-list.js";
+import { LANGUAGES } from "./languages.js";
 import { html, el, initials, setHtml } from "./ui/dom.js";
 import { icon, logoMark } from "./ui/icons.js";
 import { personShape } from "./ui/look.js";
@@ -13,31 +16,31 @@ const projectHref = (slug, path = "") => `#/p/${encodeURIComponent(slug)}${path}
 
 const projectItems = (slug, name) => [
   { id: "project", label: name, icon: "deck", href: projectHref(slug) },
-  { id: "strings", label: "Strings", icon: "strings", href: projectHref(slug, "/translations") },
-  { id: "files", label: "Files", icon: "files", href: projectHref(slug, "/io") },
-  { id: "settings", label: "Settings", icon: "settings", href: projectHref(slug, "/settings"), late: true },
+  { id: "strings", label: t("word.strings"), icon: "strings", href: projectHref(slug, "/translations") },
+  { id: "files", label: t("shell.files"), icon: "files", href: projectHref(slug, "/io") },
+  { id: "settings", label: t("shell.settings"), icon: "settings", href: projectHref(slug, "/settings"), late: true },
 ];
-const ALL_PROJECTS = { id: "projects", label: "Projects", icon: "folder", href: "#/projects" };
+const allProjects = () => ({ id: "projects", label: t("word.projects"), icon: "folder", href: "#/projects" });
 const accountItems = (billing) => [
-  { id: "team", label: "Team", icon: "users", href: "#/team" },
-  { id: "connect", label: "Connect", icon: "plug", href: "#/developers", late: true },
+  { id: "team", label: t("shell.team"), icon: "users", href: "#/team" },
+  { id: "connect", label: t("shell.connect"), icon: "plug", href: "#/developers", late: true },
   // an instance that sells nothing has no plans to show
-  ...(billing ? [{ id: "plan", label: "Plan", icon: "credit-card", href: "#/billing", late: true }] : []),
+  ...(billing ? [{ id: "plan", label: t("shell.plan"), icon: "credit-card", href: "#/billing", late: true }] : []),
 ];
 
 function link(item, section) {
   return html`<a class="rail__link${item.late ? " rail__link--late" : ""}" href="${item.href}" aria-label="${item.label}" ${item.id === section ? html`aria-current="page"` : ""}><span class="rail__pip">${icon(item.icon)}</span><b>${item.label}</b></a>`;
 }
 
-export function createShell({ onLogout }) {
+export function createShell({ onLogout, onLanguage }) {
   const root = el(html`<div class="app">
-    <button type="button" class="skip-link">Skip to content</button>
-    <nav class="rail" aria-label="Main">
-      <a class="rail__logo" href="#/projects" aria-label="All projects">${logoMark()}</a>
+    <button type="button" class="skip-link">${t("shell.skip")}</button>
+    <nav class="rail" aria-label="${t("shell.main")}">
+      <a class="rail__logo" href="#/projects" aria-label="${t("shell.allProjects")}">${logoMark()}</a>
       <div class="rail__items" data-items="project"></div>
       <span class="rail__gap"></span>
       <div class="rail__items" data-items="account"></div>
-      <button type="button" class="rail__me" aria-label="Account" aria-haspopup="menu" aria-expanded="false"></button>
+      <button type="button" class="rail__me" aria-label="${t("shell.account")}" aria-haspopup="menu" aria-expanded="false"></button>
     </nav>
     <main class="page" id="main" tabindex="-1"></main>
   </div>`);
@@ -58,7 +61,7 @@ export function createShell({ onLogout }) {
   let waysIn = false;
 
   const names = new Map();
-  const items = () => (shown ? projectItems(shown, names.get(shown) || shown) : [ALL_PROJECTS]);
+  const items = () => (shown ? projectItems(shown, names.get(shown) || shown) : [allProjects()]);
 
   function paint() {
     shown = state.section === "projects" ? "" : state.slug || lastProject();
@@ -86,7 +89,7 @@ export function createShell({ onLogout }) {
     try {
       me = await getMe();
       setHtml(meBtn, personShape(me));
-      meBtn.setAttribute("aria-label", `Account ${initials(me.name || me.email)}, ${me.name || me.email}`);
+      meBtn.setAttribute("aria-label", t("shell.accountOf", { initials: initials(me.name || me.email), name: me.name || me.email }));
     } catch {
       // the unauthorized handler leads to the log-in page
     }
@@ -105,16 +108,17 @@ export function createShell({ onLogout }) {
     const late = phone.matches ? [...items(), ...accountItems(billing)].filter((i) => i.late) : [];
     openMenu(meBtn, {
       align: "end",
-      label: "Account",
+      label: t("shell.account"),
       items: [
-        { type: "header", label: me?.name || "Signed in", description: me?.email || "" },
+        { type: "header", label: me?.name || t("shell.signedIn"), description: me?.email || "" },
         ...late.map((i) => ({ label: i.label, icon: i.icon, href: i.href, current: i.id === state.section })),
-        ...(phone.matches && shown ? [{ label: "All projects", icon: "folder", href: "#/projects" }] : []),
-        { label: "Memory", icon: "library", href: "#/memory", current: state.section === "memory" },
-        { label: dark ? "Light" : "Dark", icon: dark ? "sun" : "moon", onSelect: () => setTheme(dark ? "light" : "dark") },
-        ...(waysIn ? [{ label: "Sign-in", icon: "key", href: "#/sign-in", current: state.section === "sign-in" }] : []),
-        { label: "Delete account", icon: "trash", href: "#/delete-account" },
-        { label: "Log out", icon: "log-out", onSelect: () => onLogout() },
+        ...(phone.matches && shown ? [{ label: t("shell.allProjects"), icon: "folder", href: "#/projects" }] : []),
+        { label: t("shell.memory"), icon: "library", href: "#/memory", current: state.section === "memory" },
+        { label: t(dark ? "shell.light" : "shell.dark"), icon: dark ? "sun" : "moon", onSelect: () => setTheme(dark ? "light" : "dark") },
+        { label: t("language.pick"), icon: "globe", meta: LANGUAGES[language()], onSelect: () => openLanguages(meBtn, { align: "end", onPick: onLanguage }) },
+        ...(waysIn ? [{ label: t("shell.signIn"), icon: "key", href: "#/sign-in", current: state.section === "sign-in" }] : []),
+        { label: t("shell.deleteAccount"), icon: "trash", href: "#/delete-account" },
+        { label: t("do.logOut"), icon: "log-out", onSelect: () => onLogout() },
       ],
     });
   }

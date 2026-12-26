@@ -1,5 +1,6 @@
 // Home, pricing, terms and privacy: pages the dashboard draws itself (public/js/views/), drawn here
 // first, so that they read whole without JavaScript.
+import "../i18n.ts";
 import { HOME_FAQ, landingPage } from "../../public/js/views/landing.js";
 import { LEGAL_UPDATED, legalPage } from "../../public/js/views/legal.js";
 import { PRICING_FAQ, pricingPage } from "../../public/js/views/pricing.js";

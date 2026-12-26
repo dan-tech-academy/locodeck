@@ -1,5 +1,6 @@
 // Dropdown menus. They render position: fixed inside the nearest
 // open <dialog> (so they stay in the top layer and never get clipped) or the body.
+import { t } from "../i18n.js";
 import { html, el, fold, nextId } from "./dom.js";
 import { icon } from "./icons.js";
 import { sure } from "./widgets.js";
@@ -34,14 +35,14 @@ function itemMarkup(item, i) {
 
 // `other` makes one more item out of what was typed in the search, or null: other(text) returns
 // { label, description, lead, onSelect }.
-export function openMenu(trigger, { items, align = "start", search = false, searchPlaceholder = "Search", label = "", onClose = null, other = null } = {}) {
+export function openMenu(trigger, { items, align = "start", search = false, searchPlaceholder = t("menu.search"), label = "", onClose = null, other = null } = {}) {
   closeMenu();
   const id = nextId("menu");
   const host = trigger.closest("dialog[open]") || document.body;
   const menu = el(html`<div class="menu" id="${id}" role="menu" ${label ? html`aria-label="${label}"` : ""} tabindex="-1">
     ${search ? html`<div class="menu__search"><input type="search" placeholder="${searchPlaceholder}" aria-label="${searchPlaceholder}" autocomplete="off" spellcheck="false" /></div>` : ""}
     <div class="menu__scroll">${items.map((it, i) => itemMarkup(it, i))}</div>
-    <div class="menu__empty" role="status" hidden>No match</div>
+    <div class="menu__empty" role="status" hidden>${t("menu.none")}</div>
   </div>`);
   host.appendChild(menu);
   trigger.setAttribute("aria-expanded", "true");
@@ -96,7 +97,7 @@ export function openMenu(trigger, { items, align = "start", search = false, sear
       btn.setAttribute("aria-checked", next ? "true" : "false");
       return;
     }
-    if ((item.ask || item.danger === true) && !sure(btn, "", item.ask || "Sure?")) return;
+    if ((item.ask || item.danger === true) && !sure(btn, "", item.ask || undefined)) return;
     state.close();
     item.onSelect?.();
   };

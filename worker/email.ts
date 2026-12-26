@@ -4,6 +4,9 @@
 // for sending in the same Cloudflare account. It sends password reset links, login codes, and comments to the
 // people they name or answer, nothing else.
 
+import { language, rich, t } from "../public/js/i18n.js";
+import { directionOf } from "../public/js/languages.js";
+import { raw } from "../public/js/ui/markup.js";
 import type { Bindings, EmailSender } from "./types.ts";
 import { EMAIL_RE, cleanName } from "./util.ts";
 
@@ -28,9 +31,10 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => `&#${ch.ch
 
 // What every email looks like: a heading, what it brings, and a note in smaller words. Those about an account
 // name no one: its name is whatever the person who signed up typed, and they may have signed up with someone
-// else's address. `body` and `note` are markup.
+// else's address. `body` and `note` are markup. An email is in the language that is spoken while it is made:
+// inLanguage() in worker/i18n.ts.
 const page = ({ subject, heading, body, note }: { subject: string; heading: string; body: string; note: string }) => `<!doctype html>
-<html lang="en">
+<html lang="${language()}" dir="${directionOf(language())}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(subject)}</title></head>
 <body style="margin:0;padding:32px 20px;background:#f1f0f9;color:#1a1f30;font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif">
 <div style="max-width:440px;margin:0 auto;padding:36px 32px;background:#ffffff;border-radius:32px">
@@ -43,16 +47,16 @@ ${body}
 `;
 
 export function resetEmail(url: string): Email {
-  const subject = "Choose a new locodeck password";
-  const note = "The link works once, for one hour. Not you? Ignore this email and nothing changes.";
+  const subject = t("reset.subject");
+  const note = t("reset.note");
   return {
     subject,
-    text: `Choose a new password for your locodeck account:\n\n${url}\n\n${note}\n`,
+    text: `${t("reset.text")}\n\n${url}\n\n${note}\n`,
     html: page({
       subject,
-      heading: "Choose a new password",
-      body: `<p style="margin:0 0 28px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:16px 28px;background:#0056e9;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px">Set password</a></p>`,
-      note,
+      heading: t("reset.heading"),
+      body: `<p style="margin:0 0 28px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:16px 28px;background:#0056e9;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px">${escapeHtml(t("reset.button"))}</a></p>`,
+      note: escapeHtml(note),
     }),
   };
 }
@@ -60,24 +64,24 @@ export function resetEmail(url: string): Email {
 // A login code. It stands in the subject too, where a phone shows it without opening the email, and in
 // one piece, so that a tap selects all of it.
 export function codeEmail(code: string): Email {
-  const subject = `${code} is your locodeck code`;
-  const note = "The code works once, for 10 minutes. Never give it to anyone. Not you? Ignore this email and nothing changes.";
+  const subject = t("code.subject", { code });
+  const note = t("code.note");
   return {
     subject,
-    text: `Your code to get into locodeck:\n\n${code}\n\n${note}\n`,
+    text: `${t("code.text")}\n\n${code}\n\n${note}\n`,
     html: page({
       subject,
-      heading: "Your code",
+      heading: t("code.heading"),
       body: `<p style="margin:0 0 28px;font-size:40px;line-height:1.2;font-weight:800;letter-spacing:6px">${code}</p>`,
-      note,
+      note: escapeHtml(note),
     }),
   };
 }
 
 export type CommentInEmail = {
   kind: "mention" | "reply";
-  // who wrote it, and the text with the names in it
-  by: string;
+  // who wrote it, by name or as the key of a text, and the text with the names in it
+  by: string | { unnamed: string };
   text: string;
   project: string;
   key: string;
@@ -102,43 +106,38 @@ const COMMENTS_SHOWN = 10;
  * words. `off` is the link that turns these emails off, which mail programs show as a button of theirs.
  */
 export function commentsEmail(comments: CommentInEmail[], off: string): Email {
-  const shown = comments.slice(0, COMMENTS_SHOWN).map((c) => ({
-    ...c,
-    by: shortName(c.by),
-    did: c.kind === "mention" ? "named you" : "answered you",
-    key: shortName(c.key),
-    where: `${c.language ? ` (${c.language})` : ""} in ${shortName(c.project)}`,
-    lines: c.text.split("\n"),
-  }));
+  const shown = comments.slice(0, COMMENTS_SHOWN).map((c) => {
+    const names = { by: typeof c.by === "string" ? shortName(c.by) : t(c.by.unnamed), key: shortName(c.key), language: c.language, project: shortName(c.project) };
+    const says = `comments.${c.kind}${c.language ? "In" : ""}`;
+    const bold = (name: string) => raw(`<b>${escapeHtml(name)}</b>`);
+    return { ...c, ...names, says: t(says, names), saysBold: rich(says, { ...names, by: bold(names.by), key: bold(names.key) }), lines: c.text.split("\n") };
+  });
   const [first] = shown;
-  const subject =
-    comments.length > 1
-      ? `${comments.length} new comments for you`
-      : first.kind === "mention"
-        ? `You were named in a comment on ${first.key}`
-        : `A new answer on ${first.key}`;
+  const named = first.kind === "mention";
+  const subject = comments.length > 1 ? t("comments.many", { n: comments.length }) : t(named ? "comments.named" : "comments.answered", { key: first.key });
   const more = comments.length - shown.length;
-  const rest = more ? `${more} more ${more === 1 ? "comment is" : "comments are"} waiting in locodeck.` : "";
-  const why = "You get this because somebody named you or answered you in a project you are in.";
+  const rest = more ? t("comments.more", { n: more }) : "";
+  const why = t("comments.why");
+  const open = t("comments.open");
   return {
     subject,
     text: `${[
-      ...shown.map((c) => `${c.by} ${c.did} on ${c.key}${c.where}:\n\n${c.lines.map((line) => `> ${line}`).join("\n")}\n\nOpen it: ${c.url}`),
+      ...shown.map((c) => `${c.says}:\n\n${c.lines.map((line) => `> ${line}`).join("\n")}\n\n${open}: ${c.url}`),
       ...(rest ? [rest] : []),
-      `${why} Turn these emails off, without signing in:\n${off}`,
+      `${why} ${t("comments.offText")}\n${off}`,
     ].join("\n\n\n")}\n`,
     html: page({
       subject,
-      heading: comments.length > 1 ? "New comments for you" : first.kind === "mention" ? "You were named" : "A new answer",
+      heading: t(comments.length > 1 ? "comments.manyHeading" : named ? "comments.namedHeading" : "comments.answeredHeading"),
       body: [
         ...shown.map(
-          (c) => `<p style="margin:0 0 12px"><b>${escapeHtml(c.by)}</b> ${c.did} on <b>${escapeHtml(c.key)}</b>${escapeHtml(c.where)}</p>
+          (c) => `<p style="margin:0 0 12px">${c.saysBold}</p>
 <blockquote dir="auto" style="margin:0 0 16px;padding:14px 18px;background:#f1f0f9;border-radius:18px;overflow-wrap:anywhere">${c.lines.map(escapeHtml).join("<br>")}</blockquote>
-<p style="margin:0 0 32px"><a href="${escapeHtml(c.url)}" style="display:inline-block;padding:12px 22px;background:#0056e9;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px">Open it</a></p>`,
+<p style="margin:0 0 32px"><a href="${escapeHtml(c.url)}" style="display:inline-block;padding:12px 22px;background:#0056e9;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px">${escapeHtml(open)}</a></p>`,
         ),
-        ...(rest ? [`<p style="margin:0 0 28px">${rest}</p>`] : []),
+        ...(rest ? [`<p style="margin:0 0 28px">${escapeHtml(rest)}</p>`] : []),
       ].join("\n"),
-      note: `${why} <a href="${escapeHtml(off)}" style="color:#55596a">Turn these emails off</a>`,
+      note: `${escapeHtml(why)} <a href="${escapeHtml(off)}" style="color:#55596a">${escapeHtml(t("comments.off"))}</a>`,
     }),
     // One press in the mail program, without a sign-in (RFC 8058). Cloudflare takes an https address only,
     // which a local instance has not.
