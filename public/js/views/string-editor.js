@@ -8,6 +8,7 @@ import { nameSaid } from "../team.js";
 import { el, html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
+import { enter, enterAll, pop } from "../ui/motion.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, errorBox, setBusy, share, showErrorBox } from "../ui/widgets.js";
 import { findingList, lengthShown } from "./findings.js";
@@ -178,10 +179,10 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
 // (text) once it is stored, `fill` (the machine's text) and `fix` (the text without this finding, and whether that
 // was found in the text as it is stored). `ignore` takes a finding out of sight, and `recall` answers with what the
 // memory has. `talk` holds the comments (comments.js). `onDone(how)` is called once, when the cell can close:
-// "cancel", "leave", "save" or "approve".
+// "cancel", "leave", "save" or "approve". `moved(change)` runs what makes the cell longer or shorter.
 export function stringEditor(options) {
   if (!options.mayWrite) return stringReader(options);
-  const { slug, row, tag, base, name, said, isBase, most, mayReview, me, signal, typed, kept, store, save, fill, fix, ignore, recall, look, talk, onDone } = options;
+  const { slug, row, tag, base, name, said, isBase, most, mayReview, me, signal, typed, kept, store, save, fill, fix, ignore, recall, look, talk, moved, onDone } = options;
   let { data: held, slips, words } = options;
   let busy = null;
   let over = false;
@@ -264,8 +265,12 @@ export function stringEditor(options) {
   const offer = (found) => {
     matches = [...(kept === null ? [] : [{ text: kept, typed: true }]), ...found];
     if (!matches.length) return;
-    setHtml($("[data-matches]"), matchList(matches, { slug, row, tag, base }));
-    $("[data-matches]").hidden = false;
+    const list = $("[data-matches]");
+    moved(() => {
+      setHtml(list, matchList(matches, { slug, row, tag, base }));
+      list.hidden = false;
+    });
+    enterAll(list.children);
     showMatches();
   };
   const showMatches = () => {
@@ -288,6 +293,8 @@ export function stringEditor(options) {
     } else if (before !== null) replaceText(before);
   };
 
+  // the placeholders that the text had when it was looked at last
+  let had = null;
   // What the buttons say follows the text: the loud one is the next step.
   const sync = () => {
     const text = area.value;
@@ -305,6 +312,9 @@ export function stringEditor(options) {
           : html`<button type="button" class="btn btn--warn btn--sm" data-put="${h}" aria-label="${t("editor.insert", { placeholder: h })}">${icon("plus")}<span>${h}</span></button>`,
       )}`,
     );
+    const inIt = holes.filter((h) => text.includes(h));
+    if (had) holes.forEach((h, i) => inIt.includes(h) && !had.includes(h) && pop($("[data-holes]").children[i]));
+    had = inIt;
     if (!changed()) showSlips();
     $("[data-flaws]").classList.toggle("is-old", changed());
     showLimit();
@@ -460,11 +470,14 @@ export function stringEditor(options) {
         break;
       }
       case "fill":
+        box.classList.add("is-filling");
         busy = work(btn, fill).then((ok) => {
           busy = null;
+          box.classList.remove("is-filling");
           if (!ok) return false;
           show(held);
           sync();
+          enter(area);
           if (!isHere()) finish("leave");
           else if (mayReview) approveBtn.focus({ preventScroll: true });
           return true;

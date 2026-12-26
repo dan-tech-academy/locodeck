@@ -11,7 +11,7 @@ import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
-import { flip } from "../ui/motion.js";
+import { enter, flip, fold, partWith, pop, settle as slide, shake, unfold } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, showErrorBox, showFormError } from "../ui/widgets.js";
 import { isPlanLimit, parseWholeNumber } from "../plans.js";
@@ -277,6 +277,8 @@ export async function render(ctx) {
   const wordsFor = (row, tag) => (tag === base.tag ? [] : wordsIn(row.base_text, glossary, tag));
   // strings whose other languages the machine is filling at the moment
   const waits = new Set();
+  // and the gaps of a language that it fills as a whole
+  const isFilling = (row, tag) => filler.queue.includes(tag) && counted(row) && Boolean(row.base_text) && stateOf(row, tag) === "missing";
   // string id → the address of its first picture
   const pictures = new Map();
   // the tags of the project, asked for once somebody wants to pick one
@@ -285,6 +287,7 @@ export async function render(ctx) {
     slug,
     project,
     signal: ctx.signal,
+    moved: (change) => moved(change),
     onCount: (row) => {
       markStored(row, "talk");
       if (ctx.signal.aborted || !lines.has(row.key_id)) return;
@@ -420,8 +423,10 @@ export async function render(ctx) {
     const now = JSON.stringify([ns, tagged, only]);
     if (slot.dataset.now === now) return;
     slot.dataset.now = now;
-    slot.hidden = !ns && !tagged.length && !only;
-    setHtml(slot, html`${only ? html`<button type="button" class="held" data-action="check-off" aria-label="${t("strings.checkOff", { check: checkName(only) })}">${icon("wrench")}<span class="truncate">${checkName(only)}</span>${icon("x")}</button>` : ""}${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="${t("strings.namespaceOff", { namespace: ns })}">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
+    const draw = () => setHtml(slot, html`${only ? html`<button type="button" class="held" data-action="check-off" aria-label="${t("strings.checkOff", { check: checkName(only) })}">${icon("wrench")}<span class="truncate">${checkName(only)}</span>${icon("x")}</button>` : ""}${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="${t("strings.namespaceOff", { namespace: ns })}">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
+    slot.hidden = false;
+    flip(() => slot.children, draw, { fresh: "pop", gone: "shrink", key: (chip) => `${chip.dataset.action} ${chip.dataset.name}` });
+    slot.hidden = !slot.children.length;
   };
   // The figures of what is on the page: the water in the languages, the filters and the loud button. The
   // server has them for a namespace, and not for a search or tags: then the filters say no number.
@@ -477,7 +482,7 @@ export async function render(ctx) {
     <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="${t("strings.moreFor", { key: row.key })}">${icon("more-horizontal")}</button>
     ${picture ? html`<button type="button" class="thumb" data-nav="picture" data-action="pictures" tabindex="-1" aria-label="${t("pictures.of", { key: row.key })}"><img src="${picture}" alt="" /></button>` : ""}`;
 
-  const cellMarkup = (row, tag, { state, slips, waiting, said, arrived }, lost) => {
+  const cellMarkup = (row, tag, { state, slips, waiting, said }, lost) => {
     if (state === "loading") return html`<div class="cell bone"></div>`;
     if (lost) {
       const { text } = lost.wanted;
@@ -491,7 +496,7 @@ export async function render(ctx) {
     const look = state === "missing" ? " is-missing" : state === "reviewed" ? " is-done" : "";
     // what somebody else has to write opens for its comments
     const shut = state === "missing" && !writes(tag);
-    return html`<button type="button" class="cell ${langClass(tag)}${look}${long(text)}${arrived ? " is-new" : ""}" data-nav="${tag}" data-action="open" tabindex="-1">
+    return html`<button type="button" class="cell ${langClass(tag)}${look}${long(text)}" data-nav="${tag}" data-action="open" tabindex="-1">
       <span class="sr-only">${[languageName(tag), t(`strings.state.${state}`), talkSays(said)].filter(Boolean).join(", ")}${text ? ": " : ""}</span>
       ${text ? html`<span class="cell__say"><span class="cell__text" lang="${tag}" dir="auto">${withHoles(text, found)}</span>${findingLine(slips)}</span>` : waiting ? html`<span class="wiggle" aria-hidden="true"></span>` : html`<span aria-hidden="true">${t("strings.missing")}</span>`}
       <span class="cell__end">${talkMark(said)}<span aria-hidden="true">${tag.toUpperCase()}</span>${shut ? "" : icon(waiting && !text ? "sparkle" : MARKS[state])}</span>
@@ -512,6 +517,33 @@ export async function render(ctx) {
     parts += 1;
     if (focused) (box.querySelector(`[data-nav="${CSS.escape(focused)}"]`) || box.querySelector(FIRST) || box.querySelector("[data-nav]"))?.focus({ preventScroll: true });
   };
+  // What a cell showed before: a text that changed comes in, an approval pops, and a text that is not stored after
+  // all shakes. That is played in one go before the next frame, for what is in sight.
+  const shownAs = new WeakMap();
+  const news = new Map();
+  const tell = (node, how) => {
+    if (!node) return;
+    if (!news.size) requestAnimationFrame(playNews);
+    news.set(node, how);
+  };
+  const playNews = () => {
+    const seen = [...news].filter(([node]) => isInSight(node));
+    news.clear();
+    for (const [node, how] of seen) how(node);
+  };
+  const notice = (box, now) => {
+    const before = shownAs.get(box);
+    shownAs.set(box, now);
+    if (!before || before.state === "loading" || now.state === "loading") return;
+    if (now.isLost && !before.isLost) tell(box.querySelector(".cell") ?? box, shake);
+    else if (now.text && now.text !== before.text) {
+      if (before.text) tell(box.querySelector(".cell__text, .src__text"), enter);
+      else tell(box.querySelector(".cell, .src__text"), popIn);
+    }
+    if (now.state === "reviewed" && before.state !== "reviewed") tell(box.querySelector(".cell__end > .icon:last-child"), pop);
+    for (const tag of now.tags ?? []) if (!before.tags.includes(tag)) tell(box.querySelector(`.tag[data-name="${CSS.escape(tag)}"]`), popIn);
+  };
+  const popIn = (node) => enter(node, "pop");
   // Whether a string is chosen is said on what is there, so the box can change its shape.
   const paintPick = (row, line = lines.get(row.key_id)) => {
     const on = String(choice.has(row));
@@ -553,7 +585,9 @@ export async function render(ctx) {
       const lost = unsaved(row, base.tag);
       // the text that was typed stands there, also while it is not stored
       const now = lost ? { ...seen(row), base_text: lost.wanted.text } : seen(row);
-      draw(source, [nsLabel(now), now.key, now.base_text, now.description, picture, q, editing, words, now.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag), said, lost?.err.message], () => sourceMarkup(now, picture, editing, words, said, lost));
+      const markup = () => sourceMarkup(now, picture, editing, words, said, lost);
+      draw(source, [nsLabel(now), now.key, now.base_text, now.description, picture, q, editing, words, now.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag), said, lost?.err.message], markup);
+      notice(source, { text: now.base_text, tags: now.tags, isLost: Boolean(lost) });
     }
     paintPick(row, line);
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
@@ -565,11 +599,10 @@ export async function render(ctx) {
       last = slot;
       if (editing === tag) continue;
       const state = stateOf(row, tag);
-      const shows = { state, slips: slipsFor(row, tag), waiting: waits.has(row.key_id), said: talk.at(row, tag) };
-      const arrived = state === "machine" && slot.dataset.state === "missing";
+      const shows = { state, slips: slipsFor(row, tag), waiting: waits.has(row.key_id) || isFilling(row, tag), said: talk.at(row, tag) };
       const lost = unsaved(row, tag);
-      slot.dataset.state = state;
-      draw(slot, [shows, textOf(row, tag), q, lost && [lost.wanted.text, lost.err.message]], () => cellMarkup(row, tag, { ...shows, arrived }, lost));
+      draw(slot, [shows, textOf(row, tag), q, lost && [lost.wanted.text, lost.err.message]], () => cellMarkup(row, tag, shows, lost));
+      notice(slot, { state, text: textOf(row, tag), isLost: Boolean(lost) });
     }
     for (const slot of old.values()) slot.remove();
     return line;
@@ -937,6 +970,8 @@ export async function render(ctx) {
   // The first list comes in with its page. After that strings go to their new places, come in and leave, and with
   // other languages their cells do.
   let isBegun = false;
+  // strings make room for what opens or closes in one of them
+  const moved = (change) => slide(() => grid.children, change);
   const inMotion = (change, { gone = "aside" } = {}) => {
     if (columns.join() === shown.join()) return flip(() => grid.children, change, { gone });
     const cells = () => grid.querySelectorAll(".srow:not(.is-coming) > :is(.src, .slot)");
@@ -1196,17 +1231,19 @@ export async function render(ctx) {
         cell.found = undefined;
         markStored(row, tag);
         moveFigures(row, tag, was);
+        const says = () => open?.row === row && open.tag === tag && shake(open.editor.el);
         if (open?.row === row && open.tag === tag) {
           // closing the cell gives up what is in the field: another text than this one leaves this one there
           if (open.editor.refused(cell)) open.typed = cell;
+          says();
           return;
         }
         const box = lines.has(row.key_id) ? boxOf(row, tag) : null;
         const isStillThere = !open && box?.contains(document.activeElement);
-        drawFound(row, { now: true });
+        moved(() => drawFound(row, { now: true }));
         // whoever is still there goes on where it was: in the text, or at the button that sends it once more
         if (isStillThere && cell.isAgain) box.querySelector('[data-nav="again"]').focus({ preventScroll: true });
-        else if (isStillThere) return openCell(row, tag);
+        else if (isStillThere) return openCell(row, tag).then(says);
         if (isInSight(box)) return;
         tellOf(cell, notDone(cell), { detail: `${row.key}: ${err.message}`, action: { label: t("do.open"), onClick: () => (ctx.signal.aborted ? leftBehind(cell) : openCell(row, tag, { top: innerHeight / 3 })) } });
       },
@@ -1326,11 +1363,19 @@ export async function render(ctx) {
     open.editor.check(slipsFor(row, tag));
   };
 
+  let filling = "";
   const filler = languageFiller({
     slug,
     signal: ctx.signal,
     missing: (tag) => (find(tag) ? coverageParts(find(tag)).missing : null),
-    onChange: () => paintCounts(),
+    onChange: () => {
+      paintCounts();
+      // each gap says that something is on its way to it
+      if (filling === filler.queue.join()) return;
+      filling = filler.queue.join();
+      for (const row of rows) if (shown.some((tag) => stateOf(row, tag) === "missing")) undrawn.add(row);
+      drawRest();
+    },
     onStep: (tag, res) => {
       if (!counted(res)) return;
       const l = find(tag);
@@ -1402,15 +1447,19 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
-    line.classList.remove("is-open");
-    line.style.removeProperty("--tracks");
-    box.classList.remove("is-open");
-    drawn.delete(box);
-    paintRow(row);
-    drawWaiting();
+    const next = !leaving && writes(tag) && nextAfter(done, how);
+    const shut = () => {
+      line.classList.remove("is-open");
+      line.style.removeProperty("--tracks");
+      box.classList.remove("is-open");
+      drawn.delete(box);
+      paintRow(row);
+      drawWaiting();
+    };
+    // the next one opens where this one stood, and the list moves on by itself
+    moved(() => (next ? shut() : fold(editor.el, shut, () => box.querySelector(".cell") ?? box)));
     holdTab();
     if (leaving) return;
-    const next = writes(tag) && nextAfter(done, how);
     if (next) openCell(next, tag, { top, part: how === "approve" ? "approve" : "text" });
     else if (how !== "leave") focusOn(row, tag === base.tag ? "text" : tag);
   };
@@ -1464,18 +1513,23 @@ export async function render(ctx) {
         return now?.translations[base.tag] || { state: "translated", mt: 0 };
       },
       talk: talk.cell(row, tag, { thread }),
+      moved,
       onDone: closed,
     });
     open = { row, tag, was: stateOf(row, tag), flawed: slipsFor(row, tag).length > 0, editor, typed };
-    drawn.delete(box);
-    box.replaceChildren(editor.el);
-    box.classList.add("is-open");
-    line.classList.add("is-open");
-    paintRow(row);
-    layout();
-    editor.start(part);
-    if (top !== undefined) window.scrollBy(0, box.getBoundingClientRect().top - top);
-    box.scrollIntoView({ block: "nearest" });
+    const from = (box.querySelector(".cell") ?? box).getBoundingClientRect();
+    moved(() => {
+      drawn.delete(box);
+      box.replaceChildren(editor.el);
+      box.classList.add("is-open");
+      line.classList.add("is-open");
+      paintRow(row);
+      layout();
+      editor.start(part);
+      if (top !== undefined) window.scrollBy(0, box.getBoundingClientRect().top - top);
+      box.scrollIntoView({ block: "nearest" });
+    });
+    unfold(editor.el, from);
     showPicture(row);
   };
 
@@ -1490,7 +1544,7 @@ export async function render(ctx) {
         return;
       }
     }
-    if (open?.row === row) paintRow(row);
+    if (open?.row === row) moved(() => paintRow(row));
   };
   const forgetPicture = (row) => {
     URL.revokeObjectURL(pictures.get(row.key_id));
@@ -1621,7 +1675,10 @@ export async function render(ctx) {
     if (!flip) return;
     const close = () => {
       if (noStrings()) return;
-      slot.replaceChildren();
+      moved(() => {
+        for (const form of slot.children) partWith(form, "fade");
+        slot.replaceChildren();
+      });
       flip.setAttribute("aria-expanded", "false");
       flip.focus();
     };
@@ -1645,20 +1702,23 @@ export async function render(ctx) {
             if (ctx.signal.aborted) return formLost(err, values);
             const isHere = !open && (document.activeElement === document.body || slot.contains(document.activeElement));
             const last = slot.lastElementChild;
-            inPlace(() => {
-              // it takes the place of one that nothing was typed in
-              if (last && !last.typed()) last.remove();
-              slot.prepend(form);
-            });
+            moved(() =>
+              inPlace(() => {
+                // it takes the place of one that nothing was typed in
+                if (last && !last.typed()) last.remove();
+                slot.prepend(form);
+              }),
+            );
             flip.setAttribute("aria-expanded", "true");
             form.refused(err, isHere && slot.children.length === 1);
+            shake(form);
           });
         },
       });
       return form;
     };
     const form = formFor({ namespace: ns, tags: filterTags() });
-    slot.replaceChildren(form);
+    moved(() => slot.replaceChildren(form));
     flip.setAttribute("aria-expanded", "true");
     if (focus) form.elements.key.focus({ preventScroll: true });
     return form;
@@ -1739,14 +1799,20 @@ export async function render(ctx) {
     const cell = el(html`<div class="srow__form" role="gridcell"></div>`);
     cell.append(form);
     const line = lineOf(row);
-    line.classList.add("is-editing");
-    line.append(cell);
+    moved(() => {
+      line.classList.add("is-editing");
+      line.append(cell);
+    });
     forms.set(row, form);
   };
   const closeForm = (row) => {
-    forms.get(row).parentElement.remove();
+    const cell = forms.get(row).parentElement;
     forms.delete(row);
-    lines.get(row.key_id).classList.remove("is-editing");
+    moved(() => {
+      partWith(cell, "fade");
+      cell.remove();
+      lines.get(row.key_id).classList.remove("is-editing");
+    });
     focusOn(row, "more");
   };
   const editString = async (row) => {
@@ -1766,6 +1832,7 @@ export async function render(ctx) {
             const isHere = !open && (document.activeElement === document.body || lines.get(row.key_id).contains(document.activeElement));
             inPlace(() => openForm(row, form));
             form.refused(err, isHere);
+            shake(form);
             if (!isInSight(form)) toastError(err, t("oops.save"));
           });
         }

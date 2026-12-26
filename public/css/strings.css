@@ -43,6 +43,10 @@
 .src__say > .flawed { color: var(--on-surface-variant); }
 .src__say > .flawed--error { color: var(--on-error-container); }
 
+/* the machine writes the text */
+.cell--open.is-filling .paper { position: relative; }
+.cell--open.is-filling .paper::after { content: ""; position: absolute; inset: auto 20px 14px auto; width: 84px; height: 14px; background: var(--l-strong); mask: var(--wave-line) 0 50% / 28px 14px repeat-x; animation: swim-s 0.9s linear infinite; }
+
 /* a new string that came back stands before the next one */
 .newrow + .newrow { margin-top: 20px; }
 
@@ -152,7 +156,6 @@ button.cell:hover .talks { background: var(--l-bg); color: var(--l-on); }
 
 /* the text goes on below the buttons, which stand beside the name */
 .said { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-width: 0; transition: opacity 0.2s var(--fade); }
-.said.is-going { opacity: 0.4; pointer-events: none; }
 .said > .say { grid-column: 1 / -1; }
 .said > .shape { grid-row: span 3; align-self: start; }
 .said__who { min-width: 0; font-size: 0.9375rem; line-height: 1.4; overflow-wrap: anywhere; }
@@ -215,7 +218,7 @@ button.tag:hover { border-radius: 13px; background: var(--primary-container); co
 .tagfield__held { display: contents; }
 .tagfield__in input { flex: 1 1 120px; width: auto; min-width: 12ch; }
 .tagfield .chip { min-width: 0; max-width: 100%; }
-.tagfield__held .chip { appearance: none; min-height: 40px; padding-inline-end: 12px; border: 0; background: var(--primary); color: var(--on-primary); cursor: pointer; animation: pop 0.35s var(--spring-fast); }
+.tagfield__held .chip { appearance: none; min-height: 40px; padding-inline-end: 12px; border: 0; background: var(--primary); color: var(--on-primary); cursor: pointer; }
 .tagfield__held .chip .icon { width: 16px; height: 16px; }
 .tagfield__offers { display: flex; flex-wrap: wrap; gap: 6px; max-height: 154px; overflow-y: auto; border-radius: 14px; }
 .tagfield__offers .chip[aria-selected="true"] { border-radius: 22px; background: var(--primary-container); color: var(--on-primary-container); }

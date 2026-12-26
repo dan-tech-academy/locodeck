@@ -4,6 +4,7 @@ import { rich, t } from "../i18n.js";
 import { el, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
+import { partWith } from "../ui/motion.js";
 import { announce, share } from "../ui/widgets.js";
 
 // `idOf` tells the items apart, and `shown` gives those of the page in their order. `beside` says of an item
@@ -134,6 +135,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
   // from the list up would be worked out anew for all strings with each one that is drawn.
   const root = document.documentElement;
   const show = (on) => {
+    if (!on && !bar.hidden) partWith(bar, "sink");
     bar.hidden = !on;
     root.toggleAttribute("data-dock", on);
   };

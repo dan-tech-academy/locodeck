@@ -763,6 +763,8 @@ test("a text that was kept does not take the place of one that was stored meanwh
   const s = await open(world.owner, world.slug, "/translations?langs=vi");
   const go = async (path) => {
     await s.page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+    // the page before stays until this one is there, and it is that of whoever was signed in then
+    await s.page.waitForFunction((isList) => Boolean(document.querySelector(".strings")) === isList, path.startsWith("/translations"));
     if (path.startsWith("/translations")) await s.row("a.pay").locator('[data-nav="vi"]').waitFor();
   };
   // without ending the session of the one before, which the test goes on with

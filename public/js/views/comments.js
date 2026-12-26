@@ -343,8 +343,9 @@ function arrange(list, nodes) {
 // the button stands in, `by`, holds it meanwhile.
 const hold = (node, by = node) => node.contains(document.activeElement) && by.focus({ preventScroll: true });
 
-/** The comments of a project's strings. `onCount(row)` hears when a string has more or fewer open threads. */
-export function projectTalk({ slug, project, signal, onCount }) {
+/** The comments of a project's strings. `onCount(row)` hears when a string has more or fewer open threads, and
+ * `moved(change)` runs what makes a cell longer or shorter. */
+export function projectTalk({ slug, project, signal, onCount, moved }) {
   const { access, languages } = project;
   const base = baseLanguage(project).tag;
   const find = (tag) => languages.find((l) => l.tag === tag);
@@ -751,17 +752,14 @@ export function projectTalk({ slug, project, signal, onCount }) {
       if (there && there !== view) return;
       const wasOpen = isOpen(there?.data);
       const held = view.el.contains(document.activeElement);
-      slide(
-        () => panel.querySelectorAll(".thread"),
-        () => {
-          if (thread) {
-            threads.set(view.id, view);
-            view.update(thread);
-          } else threads.delete(view.id);
-          paint();
-        },
-        { gone: "shrink", key: (node) => node.dataset.as || node.dataset.thread },
-      );
+      const show = () => {
+        if (thread) {
+          threads.set(view.id, view);
+          view.update(thread);
+        } else threads.delete(view.id);
+        paint();
+      };
+      moved(() => slide(() => panel.querySelectorAll(".thread"), show, { gone: "shrink", key: (node) => node.dataset.as || node.dataset.thread }));
       // an answer that was begun there waits in the field for a new comment
       const left = thread ? null : begun.get(view.id);
       if (left) {

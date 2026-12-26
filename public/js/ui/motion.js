@@ -71,6 +71,33 @@ export function unfold(el, from) {
   );
 }
 
+/**
+ * The other way round: runs `change`, after which `el` is gone, and shows it closing into what `to()` answers with,
+ * the same thing where it is smaller now.
+ */
+export function fold(el, change, to) {
+  const picture = isStill() ? null : ghost(el);
+  const answer = change();
+  if (!picture) return answer;
+  const into = to()?.getBoundingClientRect();
+  if (!into) picture.gone();
+  else {
+    const from = picture.copy.getBoundingClientRect();
+    const round = getComputedStyle(picture.copy).borderRadius;
+    play(
+      picture.copy,
+      [
+        { transform: "none", clipPath: `inset(0px 0px 0px 0px round ${round})`, opacity: 1 },
+        // the smaller one is there already, and shows once this has nearly arrived
+        { opacity: 1, offset: 0.7 },
+        { transform: `translate(${into.left - from.left}px, ${into.top - from.top}px)`, clipPath: `inset(0px ${Math.max(0, from.width - into.width)}px ${Math.max(0, from.height - into.height)}px 0px round ${round})`, opacity: 0 },
+      ],
+      { time: "in", stay: true },
+    ).then(picture.gone);
+  }
+  return answer;
+}
+
 // ---------- going ----------
 
 const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
@@ -177,18 +204,22 @@ const nearby = (at) => at.bottom > -300 && at.top < innerHeight + 300;
 export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) => el.dataset.id || el } = {}) {
   if (isStill()) return change();
   const was = new Map();
-  for (const el of all()) {
+  const before = [...all()];
+  for (const el of before) {
     const at = el.getBoundingClientRect();
-    if (nearby(at)) was.set(key(el), { el, at, up: el.parentElement, display: gone ? getComputedStyle(el).display : "" });
+    const isNear = nearby(at);
+    // what comes from far away is as good as new, unless nothing is
+    if (isNear || !fresh) was.set(key(el), { el, at, isNear, up: el.parentElement, display: gone && isNear ? getComputedStyle(el).display : "" });
   }
+  // what still moves is measured on its way, and then stands where it is going
+  for (const el of before) stop(el, "flip");
   const answer = change();
   const now = [...all()];
-  for (const el of now) stop(el, "flip");
   const steps = now.map((el) => ({ el, at: el.getBoundingClientRect(), old: was.get(key(el)) }));
   let n = 0;
   for (const { el, at, old } of steps) {
     was.delete(key(el));
-    if (!nearby(at)) continue;
+    if (!nearby(at) && !old?.isNear) continue;
     if (!old) {
       if (fresh) enter(el, fresh, { delay: Math.min(n++, 8) * 25 });
       continue;

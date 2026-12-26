@@ -160,7 +160,8 @@ const timeOfNext = async (page, keys) => {
   return page.evaluate(() => Math.round(window.took));
 };
 const cellOf = (s, key, tag = "vi") => s.row(key).locator(tag === "en" ? ".src" : `.slot[data-tag="${tag}"]`);
-const typed = (s) => s.page.locator(".cell--open textarea");
+const OPEN = ".cell--open:not(.ghosts *)";
+const typed = (s) => s.page.locator(`${OPEN} .paper textarea`);
 const asksToStay = (page) => page.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })));
 // Lets every text that is stored fail as `answer` says, while there is one, and writes down what was sent.
 const refusing = async (page) => {
@@ -278,7 +279,7 @@ test("a text that is not stored stays in its cell, with a way to store it", { sk
   api.answer = null;
   await cellOf(s, "a.buy").locator(".cell").click();
   assert.equal(await typed(s).inputValue(), "Mua vé ngay");
-  assert.match(await page.locator(".cell--open .oops").innerText(), /Something went wrong/);
+  assert.match(await page.locator(`${OPEN} .oops`).innerText(), /Something went wrong/);
   await page.keyboard.press("Control+Enter");
   await until(() => world.texts("vi"), (now) => now["a.buy"] === "Mua vé ngay");
 
@@ -408,8 +409,8 @@ test("a new string, another key, a note and tags are there at once, and what was
   let api;
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => /\/keys(\/|$)/.test(path) && method !== "GET"))) });
   const { page } = s;
-  const input = (name, form = ".srow__form") => page.locator(`${form} [name="${name}"]`);
-  const news = "[data-new] .newrow:last-child";
+  const input = (name, form = ".srow__form:not(.ghosts *)") => page.locator(`${form} [name="${name}"]`);
+  const news = "[data-new]:not(.ghosts *) .newrow:last-child";
   await page.locator('[data-action="new"]').click();
   await input("text", news).fill("Window seat");
   await page.keyboard.press("Enter");
@@ -450,7 +451,7 @@ test("a new string, another key, a note and tags are there at once, and what was
   await page.locator(".srow__form .tagfield input").fill("ios");
   await input("text").fill("Pay now");
   await input("key").press("Enter");
-  assert.equal(await page.locator(".srow__form").count(), 0);
+  assert.equal((await really(s, ".srow__form")).length, 0);
   assert.match(await cellOf(s, "b.paid", "en").innerText(), /b\.paid\s+Pay now\s+On the last page\s+ios/);
   assert.equal(await s.focused(), "More for b.paid");
   // a text that is typed meanwhile finds the string under its new name
@@ -479,11 +480,11 @@ test("comments come, change and go at once, and one that is not sent is in its f
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => /\/comments(\/|$)/.test(path) && method !== "GET"))) });
   const { page } = s;
   const stored = async () => (await world.project.ok("GET", "/comments?key=a.buy")).data;
-  const threads = page.locator(".cell--open .thread");
+  const threads = page.locator(`${OPEN} .thread`);
   const lines = () => really(s, ".cell--open .said [data-text], .cell--open .said__text.muted");
-  const field = page.locator(".cell--open .threads > .say textarea");
+  const field = page.locator(`${OPEN} .threads > .say textarea`);
   await s.write("a.buy", "vi");
-  await page.locator(".cell--open .threads__flip").click();
+  await page.locator(`${OPEN} .threads__flip`).click();
   await field.waitFor();
   await field.fill("Is this a button?");
   await page.keyboard.press("Control+Enter");
@@ -507,25 +508,25 @@ test("comments come, change and go at once, and one that is not sent is in its f
   await until(stored, (all) => all[0].comments[1].text === "Yes, on the first page");
 
   await threads.locator('[data-talk="resolve"]').click();
-  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 0);
+  assert.equal(await page.locator(`${OPEN} [data-open] .thread`).count(), 0);
   assert.equal(await page.locator(".threads__flip b").innerText(), "");
   await until(stored, (all) => Boolean(all[0].resolved_at));
-  await page.locator('.cell--open [data-talk="settled"]').click();
+  await page.locator(`${OPEN} [data-talk="settled"]`).click();
   await threads.locator('[data-talk="resolve"]').click();
-  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 1);
+  assert.equal(await page.locator(`${OPEN} [data-open] .thread`).count(), 1);
   await until(stored, (all) => !all[0].resolved_at);
 
   // nothing of this gets through now
   api.answer = { status: 500 };
   await threads.locator('[data-talk="resolve"]').click();
-  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 0);
+  assert.equal(await page.locator(`${OPEN} [data-open] .thread`).count(), 0);
   await threads.locator(".oops:not([hidden])").first().waitFor();
-  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 1);
+  assert.equal(await page.locator(`${OPEN} [data-open] .thread`).count(), 1);
   await field.fill("One more");
   await page.keyboard.press("Control+Enter");
   assert.equal((await lines()).length, 3);
   await field.pressSequentially("Another");
-  await page.locator(".cell--open .threads > .say .oops:not([hidden])").waitFor();
+  await page.locator(`${OPEN} .threads > .say .oops:not([hidden])`).waitFor();
   assert.equal(await field.inputValue(), "Another\n\nOne more");
   assert.equal((await lines()).length, 2);
   await field.fill("");
@@ -574,19 +575,124 @@ test("a finding that is ignored goes at once, and is there again when that is re
   let api;
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => method !== "GET" && path.includes("/ignore")))) });
   const { page } = s;
-  const flaw = page.locator(".cell--open [data-flaw]");
+  const flaw = page.locator(`${OPEN} [data-flaw]`);
   await s.write("a.sum", "vi");
   await flaw.first().waitFor();
   api.answer = { status: 500 };
   await flaw.locator('[data-do="ignore"]').click();
   assert.equal(await flaw.count(), 0);
   await flaw.first().waitFor();
-  assert.match(await page.locator(".cell--open .oops:not([hidden])").first().innerText(), /Something went wrong/);
+  assert.match(await page.locator(`${OPEN} .oops:not([hidden])`).first().innerText(), /Something went wrong/);
   api.answer = null;
   await flaw.locator('[data-do="ignore"]').click();
   assert.equal(await flaw.count(), 0);
   await s.message("Ignored");
   await page.keyboard.press("Escape");
   assert.equal(await cellOf(s, "a.sum").locator(".flawed").count(), 0);
+  await s.close();
+});
+
+// What plays on what `sel` finds, by name.
+const playing = (page, sel) => page.evaluate((sel) => [...document.querySelectorAll(sel)].flatMap((x) => x.getAnimations().map((a) => a.id || a.animationName || "enters")), sel);
+
+test("a cell opens out of its place, a refusal shakes once, and nothing of it has to be waited for", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ ...TRIP, "e.gate": { en: "Gate", vi: "Cổng" } });
+  let api;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await refusing(page))) });
+  const { page } = s;
+  // presses a cell and says in the same frame what is there and what moves
+  const press = (key) =>
+    page.evaluate(
+      (key) =>
+        new Promise((done) => {
+          document.querySelector(`.srow:has([aria-label="${key}"]) .slot[data-tag="vi"] .cell`).click();
+          requestAnimationFrame(() => {
+            const cell = document.querySelector(".cell--open");
+            done({ isTyped: cell?.contains(document.activeElement), moves: cell?.getAnimations().map((a) => a.id), below: document.querySelector('.srow:has([aria-label="e.gate"])').getAnimations().map((a) => a.id) });
+          });
+        }),
+      key,
+    );
+  assert.deepEqual(await press("a.buy"), { isTyped: true, moves: ["unfold"], below: ["flip"] });
+  await typed(s).fill("Mua ngay");
+  await page.keyboard.press("Control+Shift+Enter");
+  assert.deepEqual(await playing(page, '.srow:first-child .slot[data-tag="vi"] .cell__end > .icon:last-child'), ["pop"]);
+  await page.keyboard.press("Escape");
+  await until(() => asksToStay(page), (is) => !is);
+
+  api.answer = { status: 500, message: "Something went wrong" };
+  await s.write("e.gate", "vi");
+  await typed(s).fill("Cửa");
+  await page.evaluate(() => {
+    window.shakes = 0;
+    const play = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      if (options.id === "shake") window.shakes += 1;
+      return play.call(this, frames, options);
+    };
+  });
+  await cellOf(s, "c.late").locator(".cell").click();
+  await cellOf(s, "e.gate").locator(".unsaved").waitFor();
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(700);
+  assert.equal(await page.evaluate(() => window.shakes), 1);
+
+  // the bar for what is chosen is gone with the press, and only its picture still goes
+  await s.row("b.pay").locator('[data-nav="pick"]').click();
+  await page.locator(".dock:not([hidden])").waitFor();
+  const left = await page.evaluate(() => {
+    document.querySelector(".view [data-over]").click();
+    return { isHidden: document.querySelector(".view .dock").hidden, pictures: document.querySelectorAll(".ghosts .dock").length };
+  });
+  assert.deepEqual(left, { isHidden: true, pictures: 1 });
+  await until(() => page.locator(".ghosts .dock").count(), (n) => n === 0);
+  await s.close();
+});
+
+test("without motion it is all there just as fast, and nothing moves", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { before: slowly });
+  const { page } = s;
+  await page.evaluate(() => {
+    window.played = 0;
+    Element.prototype.animate = () => {
+      window.played += 1;
+    };
+  });
+  await s.write("c.late", "vi");
+  await typed(s).fill("Trễ");
+  const took = await timeOfNext(page, "Control+Enter");
+  assert.ok(took < 100, `${took}`);
+  await page.keyboard.press("Escape");
+  await fromMenu(s, "a.buy", "Delete");
+  assert.deepEqual(await s.texts(".srow[data-id] .src__key"), ["b.pay", "c.late", "d.seat"]);
+  assert.equal(await page.evaluate(() => window.played), 0);
+  assert.equal(await page.locator(".ghosts *").count(), 0);
+  await s.close();
+});
+
+test("a gap shows that the machine is at it, and its text comes in", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, before: slowly });
+  const { page } = s;
+  // no model runs here: writing the text stands in for it
+  await page.route("**/translate", async (route) => {
+    const { keys } = route.request().postDataJSON();
+    const all = keys ?? ["c.late", "d.seat"];
+    await new Promise((go) => setTimeout(go, LAG));
+    await world.write(Object.fromEntries(all.map((key) => [key, { vi: `Máy: ${key}` }])));
+    await route.fulfill({ json: { translated: all.length, failed_keys: [], deferred_keys: [], remaining_missing: 0, credits: { spent: 2, plan_left: 1240, purchased: 0 } } });
+  });
+  await s.write("c.late", "vi");
+  await page.locator(`${OPEN} [data-do="fill"]`).click();
+  assert.equal(await page.locator(`${OPEN}.is-filling[aria-busy="true"]`).count(), 1);
+  assert.equal(await until(() => typed(s).inputValue(), Boolean), "Máy: c.late");
+  assert.equal(await page.locator(".is-filling").count(), 0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Fill 1 missing" }).click();
+  await cellOf(s, "d.seat").locator(".wiggle").waitFor();
+  await cellOf(s, "d.seat").getByText("Máy: d.seat").waitFor();
+  await until(() => page.locator(".strings .wiggle").count(), (n) => n === 0);
   await s.close();
 });
