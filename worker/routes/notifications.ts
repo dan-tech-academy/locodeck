@@ -36,7 +36,7 @@ const rowView = (row: Row, project: OpenProject, reader: Reader) => ({
   language: row.language,
   thread: row.thread_id ?? row.id,
   by: byView(row.actor_type, row.actor_id, row.actor_name, reader),
-  text: written(row, reader).text,
+  ...written(row, reader),
   created_at: row.told_at,
   read_at: row.read_at,
 });

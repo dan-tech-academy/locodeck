@@ -7,6 +7,7 @@ const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
 const PAYING_KEY = "locodeck_paying";
 const COMMENTS_KEY = "locodeck_comments";
+const UNSAVED_KEY = "locodeck_unsaved";
 // more comments than this nobody has begun and means to send
 const MOST_COMMENTS = 50;
 const PROJECT_TTL = 30_000;
@@ -33,7 +34,7 @@ export function getMe() {
     const request = api("/v1/me")
       .then(({ user }) => {
         // somebody can have signed in since this was asked
-        if (mePromise === request) forgetCommentsOfOthers(user.id);
+        if (mePromise === request) forgetOthers(user.id);
         return user;
       })
       .catch((e) => {
@@ -50,7 +51,9 @@ export async function setMyLanguage(language) {
   const token = getToken();
   const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
   // somebody else can have signed in since
-  if (getToken() === token) mePromise = Promise.resolve(user);
+  if (getToken() !== token) return;
+  mePromise = Promise.resolve(user);
+  forgetOthers(user.id);
 }
 
 /**
@@ -232,7 +235,10 @@ export function setShownLanguages(slug, tags) {
 // for the person who typed them, so neither another page, a closed tab nor a session that ends loses one. With
 // the next person who signs in here they are gone, since whoever has the browser can read what it stores.
 let unkept = null;
-function forgetCommentsOfOthers(userId) {
+function forgetOthers(userId) {
+  writer = userId;
+  unsavedTexts();
+  keepUnsaved();
   if (unkept?.user !== userId) unkept = null;
   try {
     if (JSON.parse(localStorage.getItem(COMMENTS_KEY))?.user === userId) return;
@@ -275,16 +281,51 @@ export function begunComments(userId) {
 // Texts that were typed and could not be stored before their page was left. `place` is who typed one, the
 // project, the string and the language, so nobody else who signs in here comes upon it. Each is kept as
 // { text, over }, with the stored text it was typed over: by the next visit that can be another one.
-const unsaved = new Map();
+// They stay in the tab, also when it is loaded anew. Once somebody else signs in, only this page has them still,
+// and offers them when `writer` is back.
+let unsaved = null;
+let isUnsavedKept = true;
+let writer = null;
+function unsavedTexts() {
+  if (unsaved) return unsaved;
+  try {
+    unsaved = new Map(JSON.parse(sessionStorage.getItem(UNSAVED_KEY)));
+  } catch {
+    unsaved = new Map();
+  }
+  return unsaved;
+}
+function keepUnsaved() {
+  const ownerOf = ([key]) => JSON.parse(key)[0];
+  const owned = [...unsaved].filter((entry) => writer && ownerOf(entry) === writer);
+  try {
+    if (owned.length) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(owned));
+    else sessionStorage.removeItem(UNSAVED_KEY);
+    // one that was typed before the server said who is here has nobody to be stored for
+    isUnsavedKept = [...unsaved].every((entry) => writer && ownerOf(entry));
+  } catch {
+    // without room in the browser they last as long as the page
+    isUnsavedKept = false;
+  }
+}
 
-export const keepText = (place, kept) => unsaved.set(JSON.stringify(place), kept);
-export const keptText = (place) => unsaved.get(JSON.stringify(place)) ?? null;
-export const dropText = (place) => unsaved.delete(JSON.stringify(place));
+export function keepText(place, kept) {
+  unsavedTexts().set(JSON.stringify(place), kept);
+  keepUnsaved();
+}
+export const keptText = (place) => unsavedTexts().get(JSON.stringify(place)) ?? null;
+export function dropText(place) {
+  if (unsavedTexts().delete(JSON.stringify(place))) keepUnsaved();
+}
+
+/** Whether something that was typed is nowhere but in this page, and gone when it is loaded anew. */
+export const holdsWork = () => Boolean(unkept) || !isUnsavedKept;
 
 // What this browser knows of someone's projects, which the next person to sign in here has no use for.
 export function forgetPlaces() {
   unkept = null;
-  unsaved.clear();
+  unsaved = new Map();
+  keepUnsaved();
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);
   localStorage.removeItem(COMMENTS_KEY);

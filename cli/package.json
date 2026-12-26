@@ -1,6 +1,6 @@
 {
   "name": "locodeck-cli",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "description": "CLI for locodeck — push/pull translations, machine translate, stats. Zero dependencies.",
   "type": "module",
   "bin": {

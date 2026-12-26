@@ -9,7 +9,7 @@ import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.document ??= {};
 const { commentText, moveNames, nameBefore, peopleFor, saysNobody } = await import("../public/js/views/comments.js");
-const { begunComments, clearSession, getMe } = await import("../public/js/session.js");
+const { begunComments, clearSession, dropText, getMe, holdsWork, keepText, keptText, setMyLanguage } = await import("../public/js/session.js");
 
 // ---------- the pure parts ----------
 
@@ -24,6 +24,9 @@ test("a comment shows its text as it is, with its links to press and its people 
   const text = "@Ana and @Bo <3";
   const mentions = [{ user_id: "1", name: "Ana", start: 0, end: 4 }, { user_id: null, name: "Bo", start: 9, end: 12 }];
   assert.equal(says(text, mentions, "1"), '<b class="named named--you">@Ana</b> and <b class="named">@Bo</b> &lt;3');
+  // our words for who is gone are translated, and the name of a member who is called the same is not
+  const named = (id) => says("@someone", [{ user_id: id, name: "someone", start: 0, end: 8 }]);
+  assert.deepEqual([named(null), named("1")], ['<b class="named">@Someone</b>', '<b class="named">@someone</b>']);
 });
 
 test("the people named in a text move with it, and a name that is changed is none any more", () => {
@@ -109,6 +112,53 @@ test("what somebody typed leaves the browser with the next person who signs in, 
   begunComments("bo").keep("y", { text: "Secret" });
   await signIn("ana");
   assert.equal(begunComments("bo").get("y"), null);
+});
+
+test("a text that could not be stored stays in the tab for its writer, and nobody else can read it there", async (t) => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  const real = globalThis.fetch;
+  Object.assign(globalThis, { localStorage: storage, sessionStorage: storage });
+  t.after(() => {
+    globalThis.fetch = real;
+    delete globalThis.localStorage;
+    delete globalThis.sessionStorage;
+  });
+  const signIn = (id) => {
+    clearSession();
+    globalThis.fetch = async () => Response.json({ user: { id } });
+    return getMe();
+  };
+  const place = ["ana", "shop", "k1", "vi"];
+  await signIn("ana");
+  keepText(place, { text: "Secret", over: "" });
+  assert.match(JSON.stringify([...store]), /Secret/);
+  await signIn("ana");
+  assert.deepEqual([keptText(place).text, holdsWork()], ["Secret", false]);
+  // the next person neither finds it in the browser nor has a tab that has to stay for it
+  await signIn("bo");
+  keepText(["bo", "shop", "k1", "vi"], { text: "Other", over: "" });
+  assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
+  assert.match(JSON.stringify([...store]), /Other/);
+  assert.equal(holdsWork(), false);
+  await signIn("ana");
+  assert.equal(keptText(place).text, "Secret");
+  assert.match(JSON.stringify([...store]), /Secret/);
+  assert.doesNotMatch(JSON.stringify([...store]), /Other/);
+  dropText(place);
+  // somebody new, whose language is stored before anything asks who they are
+  clearSession();
+  globalThis.fetch = async () => Response.json({ user: { id: "cy" } });
+  await setMyLanguage("vi");
+  keepText(["cy", "shop", "k1", "vi"], { text: "New", over: "" });
+  assert.match(JSON.stringify([...store]), /New/);
+  assert.equal(holdsWork(), false);
+  // before the server said who is here, it is kept in the page alone, which then has to stay
+  keepText([null, "shop", "k1", "vi"], { text: "Secret", over: "" });
+  assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
+  assert.equal(holdsWork(), true);
+  dropText([null, "shop", "k1", "vi"]);
+  assert.equal(holdsWork(), false);
 });
 
 // ---------- in a browser ----------
