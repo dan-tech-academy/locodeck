@@ -313,9 +313,14 @@ test("entries of the memory leave at once, are not there when it opens again, an
   // the page is left and opened again while they are on their way
   await page.evaluate(() => (location.hash = "#/"));
   await s.message("2 translations deleted");
-  await page.evaluate(() => (location.hash = "#/memory"));
-  await page.locator(".memo").first().waitFor();
-  assert.equal(await lines(), 2, "they are not there for a moment either");
+  // the page that leaves is on show a moment longer, with lines of its own
+  await page.evaluate(() => {
+    for (const view of document.querySelectorAll(".view")) view.dataset.before = "";
+    location.hash = "#/memory";
+  });
+  const opened = page.locator(".view:not([data-before]) .memo:not(.ghosts *)");
+  await opened.first().waitFor();
+  assert.equal(await opened.count(), 2, "they are not there for a moment either");
   assert.equal((await stored()).length, 2);
   await s.close();
 });
