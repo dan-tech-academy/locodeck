@@ -34,6 +34,7 @@
   "do.more": "More",
   "do.move": "Move",
   "do.open": "Open",
+  "do.openNamed": "Open {name}",
   "do.publish": "Publish",
   "do.remove": "Remove",
   "do.rename": "Rename",
