@@ -97,7 +97,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   const bar = chosenBar({
     label: t("strings.chosenOnes"),
     signal,
-    acts: html`${acts.map((a) => act(a, late.includes(a) ? " act--late" : ""))}${late.length ? html`<button type="button" class="act act--more" data-more-acts aria-haspopup="menu" aria-expanded="false">${icon("more-horizontal")}<span>${t("do.more")}</span></button>` : ""}`,
+    acts: html`${acts.map((a) => act(a, late.includes(a) ? " act--late" : ""))}${late.length ? html`<button type="button" class="act act--more" data-more-acts aria-haspopup="menu" aria-expanded="false">${icon("more-horizontal")}<span>${t("bulk.more")}</span></button>` : ""}`,
     onOver: () => {
       choice.clear();
       onChoice();
@@ -728,7 +728,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     const btn = e.target.closest("[data-act], [data-more-acts]");
     if (!btn || bar.running) return;
     if (btn.dataset.act) openPanel(btn.dataset.act);
-    else openMenu(btn, { align: "end", label: t("do.more"), items: late.map((a) => ({ label: t(a.name), icon: a.icon, onSelect: () => openPanel(a.id) })) });
+    else openMenu(btn, { align: "end", label: t("bulk.more"), items: late.map((a) => ({ label: t(a.name), icon: a.icon, onSelect: () => openPanel(a.id) })) });
   });
 
   return {

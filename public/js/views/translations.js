@@ -44,10 +44,10 @@ const OPEN_SHARE = 0.62;
 // `name` is the text of its button, and `none` what the page says when it finds nothing
 const FILTERS = [
   { id: "all", name: "word.all", icon: "strings", query: "" },
-  { id: "missing", name: "strings.missing", icon: "plus", query: "&missing=1", none: "fill.done" },
-  { id: "review", name: "strings.review", icon: "eye", query: "&state=translated", none: "strings.noReview" },
-  { id: "done", name: "strings.done", icon: "check-double", query: "&state=reviewed", none: "strings.noneDone" },
-  { id: "fix", name: "strings.toFix", icon: "wrench", query: "", none: "checks.nothing" },
+  { id: "missing", name: "strings.filter.missing", icon: "plus", query: "&missing=1", none: "fill.done" },
+  { id: "review", name: "strings.filter.review", icon: "eye", query: "&state=translated", none: "strings.noReview" },
+  { id: "done", name: "strings.filter.done", icon: "check-double", query: "&state=reviewed", none: "strings.noneDone" },
+  { id: "fix", name: "strings.filter.fix", icon: "wrench", query: "", none: "checks.nothing" },
   { id: "talk", name: "thread.title", icon: "message", query: "&comments=open", none: "strings.noTalk" },
 ];
 // whether a cell is one the filter asks for
