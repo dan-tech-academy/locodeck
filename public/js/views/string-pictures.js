@@ -1,6 +1,7 @@
 // Pictures of where a string appears, so whoever translates it sees it in its place.
 import { api, apiBlobUrl, apiUpload, enc, projectPath } from "../api.js";
 import { t } from "../i18n.js";
+import { nameOf, sendAbout } from "../strings.js";
 import { fmtBytes, html, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { openDialog } from "../ui/dialog.js";
 import { icon } from "../ui/icons.js";
@@ -9,13 +10,13 @@ import { bones, emptyState, setBusy, sure } from "../ui/widgets.js";
 const TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const MAX_BYTES = 5 * 1024 * 1024;
 
-const listPath = (slug, row, rest = "") => projectPath(slug, `/keys/${enc(row.key)}/screenshots?namespace=${enc(row.namespace)}${rest}`);
+const listPath = (slug, { namespace, key }, rest = "") => projectPath(slug, `/keys/${enc(key)}/screenshots?namespace=${enc(namespace)}${rest}`);
 const picturePath = (slug, id) => projectPath(slug, `/screenshots/${enc(id)}`);
 
 // The address of a string's first picture for an <img>, or "" when it has none. The caller lets it go
 // again with URL.revokeObjectURL().
 export async function firstPicture(slug, row, signal) {
-  const { data } = await api(listPath(slug, row), { signal });
+  const { data } = await api(listPath(slug, nameOf(row)), { signal });
   return data.length ? apiBlobUrl(picturePath(slug, data[0].id), { signal }) : "";
 }
 
@@ -51,7 +52,7 @@ export function picturesDialog({ slug, row, edits = true, onChange = () => {} })
   const label = adder.querySelector("b");
 
   const load = async () => {
-    const { data } = await api(listPath(slug, row), { signal: d.signal });
+    const { data } = await api(listPath(slug, nameOf(row)), { signal: d.signal });
     for (const old of list.querySelectorAll("[data-id]")) if (!data.some((p) => p.id === old.dataset.id)) old.remove();
     const added = data.filter((p) => !list.querySelector(`[data-id="${CSS.escape(p.id)}"]`));
     const none = list.querySelector("[data-none]");
@@ -88,7 +89,8 @@ export function picturesDialog({ slug, row, edits = true, onChange = () => {} })
       adder.setAttribute("aria-busy", "true");
       label.textContent = t("doing.adding");
       try {
-        await apiUpload(listPath(slug, row, `&filename=${enc(file.name)}`), await file.arrayBuffer(), file.type, { signal: d.signal });
+        const bytes = await file.arrayBuffer();
+        await sendAbout(slug, row, (name) => apiUpload(listPath(slug, name, `&filename=${enc(file.name)}`), bytes, file.type, { signal: d.signal }));
         changed = true;
         await load();
       } finally {

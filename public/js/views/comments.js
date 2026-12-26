@@ -7,6 +7,7 @@ import { listOf, rich, t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
 import { navigate } from "../router.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
+import { nameOf, sendAbout } from "../strings.js";
 import { namesIn } from "../team.js";
 import { debounce, el, fold, html, modKey, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -441,7 +442,7 @@ export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
     }
     if (!isLeft()) return toastError(err, t("thread.notSent"));
     const langs = place.slice(row.key_id.length + 1);
-    const back = stringsHref(slug, { ...(langs ? { langs } : {}), q: row.key, open: row.namespace });
+    const back = stringsHref(slug, { ...(langs ? { langs } : {}), q: nameOf(row).key, open: nameOf(row).namespace });
     toast(t("thread.notSent"), { type: "error", detail: err.message, error: err, duration: 15_000, action: { label: t("do.open"), onClick: () => navigate(back) } });
   };
   // What somebody writes, as the server will answer with it.
@@ -778,7 +779,7 @@ export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
       put(view, view.data);
       let res;
       try {
-        res = await send(["thread", own.id], () => api(projectPath(slug, "/comments"), { method: "POST", body: { namespace: row.namespace, key: row.key, language, ...bodyOf(comment) } }));
+        res = await sendAbout(slug, row, (name) => api(projectPath(slug, "/comments"), { method: "POST", body: { ...name, language, ...bodyOf(comment) } }));
       } catch (err) {
         put(view, null);
         bringBack(place, row, place, comment, err);
@@ -819,7 +820,8 @@ export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
 
     const read = async (language) => {
       const from = next.get(language);
-      const query = `key=${enc(row.key)}&namespace=${enc(row.namespace)}&language=${enc(language)}${from ? `&cursor=${enc(from)}` : ""}`;
+      const { namespace, key } = nameOf(row);
+      const query = `key=${enc(key)}&namespace=${enc(namespace)}&language=${enc(language)}${from ? `&cursor=${enc(from)}` : ""}`;
       const { data, next_cursor: to } = await api(projectPath(slug, `/comments?${query}`), { signal });
       for (const thread of data) {
         const shown = threads.get(thread.id);

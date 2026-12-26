@@ -5,6 +5,7 @@ import { api, enc, isRefused, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
 import { takenBack } from "../session.js";
+import { setName } from "../strings.js";
 import { nameSaid } from "../team.js";
 import { html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -71,10 +72,18 @@ async function takeBack(slug, id, step) {
     sum.undone += res.undone;
     sum.kept += res.kept;
     sum.renamed.push(...(res.renamed || []));
+    for (const string of res.renamed || []) setName(string.id, string);
     cursor = res.next_cursor;
     if (!cursor) return sum;
     step(sum.undone + sum.kept);
   }
+}
+
+/** The same for one string that was deleted by an action that nobody here knows the id of. */
+export async function fromTrash(slug, id) {
+  const { restored, missing } = await api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids: [id] } });
+  for (const string of restored) setName(id, string);
+  return { undone: restored.length, kept: missing.length, renamed: restored.filter((string) => string.renamed_from) };
 }
 
 // the actions that are being taken back now: the message and the list of the last day can both ask for one
