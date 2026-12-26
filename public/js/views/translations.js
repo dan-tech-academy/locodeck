@@ -1577,9 +1577,9 @@ export async function render(ctx) {
     const { top } = editor.el.getBoundingClientRect();
     // it was seen, and left without being stored
     const given = how === "cancel" ? (typed ?? offered) : typed && unsaved(row, tag);
-    // Nobody answered for that text, so the server can have it all the same. Where the one before it was put back that is
-    // sent then, and after Escape the page asks which of the two is there.
-    if (given?.sent !== undefined && how !== "cancel") isPutBack(given) ? sendAgain(given) : store(row, tag, { text: textOf(row, tag) });
+    // Nobody answered for that text, so the server can have it all the same. What stands in the field is what somebody
+    // decided for, so that is stored, and after Escape the page asks which of the two is there.
+    if (given?.sent !== undefined && how !== "cancel") store(row, tag, { text: editor.text });
     else {
       letGo(given);
       if (given?.sent !== undefined) loadRow(row, [tag]).then(() => ctx.signal.aborted || drawFound(row), () => {});
@@ -1623,9 +1623,11 @@ export async function render(ctx) {
     const line = lines.get(row.key_id);
     if (!box || stateOf(row, tag) === "loading") return;
     const isBase = tag === base.tag;
-    const typed = unsaved(row, tag);
-    // whoever may write there sees it beside the text that outdid it
-    const offered = typed || !writes(tag) ? null : lostText(row, tag);
+    // whoever may only read there by now does not see it, and closing the cell decides nothing about it
+    const lost = writes(tag) ? lostText(row, tag) : null;
+    const typed = lost && !isOutdone(lost, row) ? lost : null;
+    // it stands beside the text that outdid it
+    const offered = typed ? null : lost;
     const editor = stringEditor({
       slug,
       row,

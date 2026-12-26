@@ -600,6 +600,10 @@ export function stringEditor(options) {
     get draft() {
       return !over && changed();
     },
+    /** What stands in the field, also once the cell is closed. */
+    get text() {
+      return changed() ? area.value : held.text || "";
+    },
     // The glossary came after the cell was opened.
     learn(found) {
       words = found;

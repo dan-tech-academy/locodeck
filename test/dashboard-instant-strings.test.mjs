@@ -1688,7 +1688,7 @@ test("the source text of a form that could not be stored is corrected in the for
 });
 
 test("a text that is put back over one whose answer was lost waits until the server has it, and goes over nobody else's", { skip: SKIP, timeout: 90_000 }, async () => {
-  const world = await newWorld({ ...TRIP, "e.gate": { en: "Gate" } });
+  const world = await newWorld({ ...TRIP, "e.gate": { en: "Gate" }, "f.sell": { en: "Sell", vi: "Bán vé" } });
   const s = await open(world.owner, world.slug, "/translations?langs=vi,ja", { mayFail: true });
   const { page } = s;
   await s.row("a.buy").waitFor();
@@ -1760,6 +1760,48 @@ test("a text that is put back over one whose answer was lost waits until the ser
   await cellOf(s, "b.pay").getByText("Trả của Bo").waitFor();
   await s.message("The text has changed");
   assert.equal((await world.texts("vi"))["b.pay"], "Trả của Bo");
+
+  // what was given up is what somebody wants after all, once the page knows that it is there
+  await putBack("f.sell", "Bán sai", "Bán vé");
+  page.on("dialog", (dialog) => dialog.accept().catch(() => {}));
+  await page.reload();
+  await cellOf(s, "f.sell").locator(".unsaved").waitFor();
+  await s.write("f.sell", "vi");
+  assert.equal(await typed(s).inputValue(), "Bán vé");
+  await typed(s).fill("Bán sai");
+  await page.keyboard.press("Control+Enter");
+  await until(() => cellOf(s, "f.sell").locator(".unsaved").count(), (n) => n === 0);
+  await page.waitForTimeout(3 * LAG);
+  assert.deepEqual([await cellOf(s, "f.sell").getByText("Bán sai").count(), (await world.texts("vi"))["f.sell"]], [1, "Bán sai"]);
+  await s.close();
+});
+
+test("a text that could not be stored is kept when its cell is opened and closed by whoever may only read there by then", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const bo = await world.join("bo", "translate");
+  const right = async (permission) => assert.equal((await call(world.owner.token, "PUT", `/v1/projects/${world.slug}/members/${bo.id}`, { permission })).status, 200);
+  const s = await open(bo, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  page.on("dialog", (dialog) => dialog.accept().catch(() => {}));
+  await page.route(/\/translations$/, (route) => (route.request().method() === "PUT" ? route.abort() : route.fallback()));
+  await s.write("a.buy", "vi");
+  await typed(s).fill("Vé của Bo");
+  await page.locator(".search input").click();
+  await cellOf(s, "a.buy").locator(".unsaved").waitFor();
+  await right("view");
+  await page.reload();
+  await cellOf(s, "a.buy").locator(".unsaved").waitFor();
+  const read = (key) => s.row(key).locator(".cell--read");
+  // with Escape, and by opening another one
+  for (const close of [() => page.keyboard.press("Escape"), () => cellOf(s, "b.pay").locator('[data-nav="vi"]').click()]) {
+    await cellOf(s, "a.buy").locator('[data-nav="vi"]').click();
+    await read("a.buy").waitFor();
+    await close();
+    await read("a.buy").waitFor({ state: "detached" });
+    await page.waitForTimeout(2 * LAG);
+    assert.deepEqual([await cellOf(s, "a.buy").locator(".unsaved").count(), (await inTab(page)).map(([, { text }]) => text)], [1, ["Vé của Bo"]]);
+  }
   await s.close();
 });
 
