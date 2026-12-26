@@ -7,7 +7,8 @@
 import { api, enc } from "../api.js";
 import { t } from "../i18n.js";
 import { navigate } from "../router.js";
-import { getMe, invalidateProjects, logout } from "../session.js";
+import { getMe, listProjects, logout } from "../session.js";
+import { patch, read } from "../store.js";
 import { answerStage, askMe, askPage, langLine } from "../ui/ask.js";
 import { html } from "../ui/dom.js";
 import { personShape } from "../ui/look.js";
@@ -44,6 +45,11 @@ export function inviteRow(invite, opts = {}) {
   return html`<li>${personShape(invite.owner)}<div class="grow"><b>${inviteTitle(invite)}</b>${invite.projects?.length ? invitedTo(invite.projects) : html`<p>${projectNames([])}</p>`}${note}</div>${actions}</li>`;
 }
 
+const INVITES = "/v1/invites";
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = () => [INVITES];
+
 const HELLO = [
   ["en", "Hello, ", "!"],
   ["de", "Hallo ", "!"],
@@ -74,7 +80,7 @@ export async function render(ctx) {
 
   ctx.root.innerHTML = String(askPage({ palette: "amber", title: html`<span class="sr-only">${t("doing.loading")}</span>`, body: bones(3), stageClass: "is-deck" }));
   const load = async () => {
-    const res = await api("/v1/invites", { signal: ctx.signal });
+    const res = await read(INVITES, { signal: ctx.signal });
     return Array.isArray(res?.data) ? res.data : [];
   };
   let invites;
@@ -105,14 +111,30 @@ export async function render(ctx) {
     paint({ title: t("invite.many", { n: invites.length }), body: html`<div class="list"><ul>${invites.map((i) => inviteRow(i))}</ul></div>${errorBox()}`, actions: projects() });
   };
 
+  // An invite that was answered is on no page any more, and what the answer says stays on this one.
+  let isAnswered = false;
+  const drop = (invite) => {
+    invites = invites.filter((i) => i.id !== invite.id);
+    patch(INVITES, (res) => void (res.data = res.data.filter((i) => i.id !== invite.id)));
+  };
+  ctx.renew = async () => {
+    const now = await load();
+    if (isAnswered || ctx.root.querySelector(".is-armed, [data-busy]")) return;
+    invites = now;
+    show();
+  };
+
   const accept = async (btn, invite) => {
     setBusy(btn, true, t("doing.joining"));
     showErrorBox(ctx.root.querySelector(".oops"), null);
     try {
       const done = await api(`/v1/invites/${enc(invite.id)}/accept`, { method: "POST", body: { token } });
+      drop(invite);
+      // the pages that this leads to are drawn from it
+      listProjects({ force: true }).catch(() => {});
       if (ctx.signal.aborted) return;
+      isAnswered = true;
       const joined = Array.isArray(done?.projects) ? done.projects : [];
-      invalidateProjects();
       paint({
         title: t("invite.in.title"),
         body: html`<p>${joined.length ? t("invite.in.projects", { projects: projectNames(joined), n: joined.length }) : t("invite.in.noProjects", { owner: personLabel(invite.owner) })}</p>`,
@@ -123,7 +145,7 @@ export async function render(ctx) {
       if (ctx.signal.aborted || err?.name === "AbortError") return;
       if (btn.isConnected) setBusy(btn, false);
       if (err?.status === 404) {
-        invites = invites.filter((i) => i !== invite);
+        drop(invite);
         return show();
       }
       showErrorBox(ctx.root.querySelector(".oops"), err);
@@ -142,12 +164,13 @@ export async function render(ctx) {
         return showErrorBox(ctx.root.querySelector(".oops"), err);
       }
     }
+    drop(invite);
     if (ctx.signal.aborted) return;
-    invites = invites.filter((i) => i !== invite);
     if (invites.length && !wanted) {
       toast(t("invite.declined"), { type: "info" });
       return show();
     }
+    isAnswered = true;
     paint({ title: t("invite.fine.title"), body: html`<p>${t("invite.fine.text", { owner: personLabel(invite.owner) })}</p>`, actions: projects() });
     answerStage(ctx.root, "no");
   };

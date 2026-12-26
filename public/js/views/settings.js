@@ -2,12 +2,15 @@
 // it fills new strings, what the memory gives and gets, what the checks are worth, API keys, webhooks,
 // who works in it and what each may do, and the way out. Members of the owner's team see what they may
 // change, read what they may not, and leave the project instead of deleting it.
-import { api, isRefused, projectPath, enc } from "../api.js";
+import { api, projectPath, enc } from "../api.js";
 import { language, listOf, rich, t } from "../i18n.js";
-import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects, projectNeeds } from "../session.js";
+import { dropText, forgetProject, getMe, keepText, keptText, projectNeeds, renameProject } from "../session.js";
+import { follow, isKept, patch, read } from "../store.js";
+import { live, send } from "../writes.js";
 import { navigate } from "../router.js";
-import { el, fmtDay, hostOf, html, nextId, setHtml, timeAgo } from "../ui/dom.js";
+import { el, fmtDay, hostOf, html, nextId, renewHtml, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
+import { enter, flip } from "../ui/motion.js";
 import { langClass, langShape, personShape, wave } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
@@ -17,8 +20,8 @@ import { may, rightMarkup, rightSays, startingRight } from "../rights.js";
 import { creatorLabel, isMemberProject, personLabel } from "../team.js";
 import { checksTile, hasChecks, wireChecks } from "./check-settings.js";
 import { SCOPES, ageLine, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
-import { openRight, storeRight } from "./right-control.js";
-import { langName, languageName, openProject, sameAsTag } from "./shared.js";
+import { giveRight, openRight } from "./right-control.js";
+import { langName, languageName, notStored, openProject, sameAsTag } from "./shared.js";
 
 const EVENTS = [
   "translation.updated",
@@ -155,8 +158,12 @@ function hooksTile(ctx, slug) {
   const { signal } = ctx;
   const path = projectPath(slug, "/webhooks");
   const tile = ctx.root.querySelector('[data-owned="hooks"]');
+  const logPath = (id) => `${path}/${enc(id)}/deliveries`;
   // the last deliveries of each webhook, newest first, by its id
   const logs = new Map();
+  // the switch of each, by its id, once it was pressed
+  const flips = new Map();
+  const isOn = (w) => flips.get(w.id)?.value ?? w.active;
 
   const list = owned(tile, {
     signal,
@@ -165,19 +172,21 @@ function hooksTile(ctx, slug) {
     body: hookBody,
     busy: t("doing.adding"),
     fresh: (w) => freshSecret(w.secret, { label: t("settings.hook.copySecret"), note: rich("settings.hook.secret", { code }) }),
-    row: (w) => hookRow(w, logs.get(w.id)),
+    row: (w) => hookRow({ ...w, active: isOn(w) }, logs.get(w.id)),
     empty: t("settings.hook.none"),
     what: (w) => hostOf(w.url),
-    onPaint: (items) => readLogs(items.filter((w) => !logs.has(w.id))),
+    onPaint: (items) => {
+      for (const w of items) flips.get(w.id)?.renew(w.active);
+      readLogs(items.filter((w) => !logs.has(w.id)));
+    },
   });
   const rowOf = (id) => tile.querySelector(`li[data-id="${CSS.escape(id)}"]`);
-  const readLog = async (w) => {
-    const res = await api(`${path}/${enc(w.id)}/deliveries`, { signal });
-    logs.set(w.id, res.data || []);
+  const takeLog = (w, { data }) => {
+    logs.set(w.id, data || []);
     const slot = rowOf(w.id)?.querySelector("[data-beats]");
     if (slot) setHtml(slot, beats(logs.get(w.id)));
-    return logs.get(w.id);
   };
+  const readLog = async (w, { fresh = false } = {}) => takeLog(w, await read(logPath(w.id), { signal, fresh }));
   async function readLogs(hooks) {
     for (let i = 0; i < hooks.length && !signal.aborted; i += AT_ONCE) {
       // a row whose deliveries cannot be read just shows none
@@ -187,7 +196,7 @@ function hooksTile(ctx, slug) {
 
   const test = async (w) => {
     const r = await api(`${path}/${enc(w.id)}/test`, { method: "POST" });
-    await readLog(w).catch(() => {});
+    await readLog(w, { fresh: true }).catch(() => {});
     return r;
   };
 
@@ -209,8 +218,10 @@ function hooksTile(ctx, slug) {
       },
     });
     try {
-      const log = await readLog(w);
-      if (!d.signal.aborted) paint(d, log);
+      await follow(logPath(w.id), (log) => {
+        takeLog(w, log);
+        paint(d, logs.get(w.id));
+      }, { signal: d.signal });
     } catch (err) {
       if (d.signal.aborted) return;
       d.body.replaceChildren();
@@ -218,31 +229,61 @@ function hooksTile(ctx, slug) {
     }
   };
 
-  // The form takes the row's place, so what is being changed is what is on screen.
-  const edit = (w) => {
+  // The form takes the row's place, so what is being changed is what is on screen. `typed` is what was sent
+  // before and could not be stored, which says why.
+  const edit = (w, typed = null, wrong = null) => {
     const row = rowOf(w.id);
+    if (!row || "held" in row.dataset) return;
+    row.dataset.held = "";
     row.classList.add("is-open");
-    setHtml(row, hookForm(w));
+    setHtml(row, hookForm(typed ?? w));
     const form = row.querySelector("form");
     const back = () => {
+      delete row.dataset.held;
       list.paint();
       rowOf(w.id)?.querySelector("[data-more]").focus({ preventScroll: true });
     };
-    form.querySelector("input").focus();
+    if (wrong) showErrorBox(form.querySelector(".oops"), wrong);
+    else form.querySelector("input").focus();
     form.querySelector("[data-cancel]").addEventListener("click", back);
     form.addEventListener("keydown", (e) => e.key === "Escape" && back());
     wireMaker(form, {
       signal,
-      busy: t("doing.saving"),
-      send: async (fd) => {
-        const { url, events } = hookBody(fd);
-        await api(`${path}/${enc(w.id)}`, { method: "PATCH", body: webhookPatch(w, url, events) });
-      },
-      onDone: async () => {
-        await list.load();
-        rowOf(w.id)?.querySelector("[data-more]").focus({ preventScroll: true });
+      send: async (fd) => hookBody(fd),
+      onDone: (now) => {
+        back();
+        store(w, now);
       },
     });
+  };
+  const store = async (w, { url, events }) => {
+    const sent = send(["hook", w.id], () => api(`${path}/${enc(w.id)}`, { method: "PATCH", body: webhookPatch(w, url, events) }));
+    patch(path, ({ data }) => void Object.assign(data.find((x) => x.id === w.id) ?? {}, { url, events }), sent);
+    list.load();
+    try {
+      await sent;
+      // whoever changes the address makes it theirs
+      if (!signal.aborted) await list.load({ fresh: true });
+    } catch (err) {
+      if (signal.aborted) return notStored(err, t("oops.change"), signal);
+      await list.load();
+      edit(w, { ...w, url, events }, err);
+    }
+  };
+  const flipOf = (w) => {
+    if (!flips.has(w.id)) {
+      flips.set(w.id, live({
+        value: w.active,
+        show: (on) => rowOf(w.id)?.querySelector("[data-flip]")?.setAttribute("aria-checked", String(on)),
+        save: (active) => {
+          const sent = api(`${path}/${enc(w.id)}`, { method: "PATCH", body: { active } });
+          patch(path, ({ data }) => void Object.assign(data.find((x) => x.id === w.id) ?? {}, { active }), sent);
+          return sent;
+        },
+        failed: (err) => notStored(err, t("oops.change"), signal),
+      }));
+    }
+    return flips.get(w.id);
   };
 
   tile.addEventListener(
@@ -253,15 +294,8 @@ function hooksTile(ctx, slug) {
       if (!w) return;
       if (btn.matches("[data-log]")) openLog(w);
       else if (btn.matches("[data-flip]")) {
-        const next = btn.getAttribute("aria-checked") !== "true";
-        btn.setAttribute("aria-checked", String(next));
-        try {
-          await api(`${path}/${enc(w.id)}`, { method: "PATCH", body: { active: next } });
-          w.active = next;
-        } catch (err) {
-          btn.setAttribute("aria-checked", String(!next));
-          if (!signal.aborted) toastError(err, t("oops.change"));
-        }
+        const it = flipOf(w);
+        it.set(!it.value);
       } else if (btn.matches("[data-test]")) {
         setBusy(btn, true);
         try {
@@ -287,7 +321,7 @@ function hooksTile(ctx, slug) {
               icon: "trash",
               danger: true,
               ask: t("sure.ask"),
-              onSelect: () => list.remove(String(w.id)).catch((err) => signal.aborted || toastError(err, t("oops.delete"))),
+              onSelect: () => list.remove(String(w.id)).catch((err) => notStored(err, t("oops.delete"), signal)),
             },
           ],
         });
@@ -295,7 +329,14 @@ function hooksTile(ctx, slug) {
     },
     { signal },
   );
-  return list;
+  return {
+    ...list,
+    /** The webhooks and their deliveries as they are kept now. */
+    renew: async () => {
+      await Promise.all([...logs.keys()].filter((id) => isKept(logPath(id))).map(async (id) => logs.set(id, (await read(logPath(id))).data || [])));
+      await list.load();
+    },
+  };
 }
 
 // ---------- people ----------
@@ -308,8 +349,8 @@ function mate(p, { you, opens }) {
   const can = p.role === "owner" ? html`<small>${t("team.owner")}</small>` : p.suspended ? html`<small>${t("settings.people.noSeat")}</small>` : inside ? rightMarkup(p) : html`<small>${t("settings.people.out")}</small>`;
   const face = html`${personShape({ id: p.user_id, name: p.name, email: p.email })}<span class="truncate">${you ? t("word.you") : name}</span>${can}`;
   return opens && p.role !== "owner"
-    ? html`<button type="button" class="mate${inside ? "" : " is-out"}" data-person="${p.user_id}" aria-haspopup="dialog" aria-label="${name}: ${inside ? rightSays(p) : t("settings.people.notIn")}" data-tip="${p.email || name}">${face}</button>`
-    : html`<span class="mate">${face}</span>`;
+    ? html`<button type="button" class="mate${inside ? "" : " is-out"}" data-id="${p.user_id}" data-person="${p.user_id}" aria-haspopup="dialog" aria-label="${name}: ${inside ? rightSays(p) : t("settings.people.notIn")}" data-tip="${p.email || name}">${face}</button>`
+    : html`<span class="mate" data-id="${p.user_id}">${face}</span>`;
 }
 
 // ---------- the page ----------
@@ -367,16 +408,38 @@ const memoryTile = (project, isOwner) =>
     ].map(([field, label]) => html`<div class="set__flip"><b>${label}</b>${switchButton({ checked: project[field], label, cls: "switch--lang", attrs: `data-field="${field}"` })}</div>`)}</div></section>`;
 
 /** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
-export const needs = ({ params }) => projectNeeds(params.slug);
+export const needs = async ({ params: { slug } }) => {
+  // what somebody may see here stands in the list of their projects, so all of it is asked for at once
+  const mine = (await read("/v1/projects")).data.find((p) => p.slug === slug);
+  if (!mine) return projectNeeds(slug);
+  const [edits, manages] = [may(mine, "edit"), may(mine, "manage")];
+  const hooks = projectPath(slug, "/webhooks");
+  const logs = manages && isKept(hooks) ? (await read(hooks)).data.map((w) => `${hooks}/${enc(w.id)}/deliveries`).filter(isKept) : [];
+  return [
+    ...projectNeeds(slug, "/glossary", ...(edits ? ["/api-keys"] : []), ...(manages ? ["/webhooks"] : []), "/members"),
+    ...(isMemberProject(mine) ? [] : ["/v1/team"]),
+    ...logs,
+  ];
+};
+
+// What the page has to be drawn anew for: another right, other languages, or a text that is only there to read.
+const shapeOf = (project) =>
+  JSON.stringify([
+    project.role,
+    project.access.permission,
+    project.languages.map((l) => [l.tag, l.name, l.is_base]),
+    isMemberProject(project) && project.name,
+    may(project.access, "manage") || [project.about, project.languages.map((l) => l.note)],
+  ]);
 
 export async function render(ctx) {
   const { slug } = ctx.params;
   ctx.setTitle(t("shell.settings"));
   setHtml(ctx.root, html`${pageBar({ title: t("shell.settings") })}<div class="set" aria-busy="true"><div class="tile bone set__name"></div><div class="tile bone set__words"></div><div class="tile bone set__about"></div><div class="tile bone set__auto"></div></div>`);
 
-  const loaded = await openProject(ctx);
-  if (!loaded) return;
-  const [project] = loaded;
+  const [loaded, me] = await Promise.all([openProject(ctx), getMe().catch(() => null)]);
+  if (!loaded || ctx.signal.aborted) return;
+  let [project] = loaded;
   // only the owner renames and deletes it and says who works in it; the API gives members no email
   const isOwner = !isMemberProject(project);
   const manages = may(project.access, "manage");
@@ -406,34 +469,56 @@ export async function render(ctx) {
 
   // ---------- name, and what the app is ----------
 
-  // A field with a Save of its own, which is there only while something changed. Escape takes back what
-  // was typed. With `leaves`, what was typed is also saved when the page is left, as an open string is.
-  // `of` is what it belongs to, the project or one of its languages, which stands under `path`.
-  const savedField = (form, { name, of = project, path = projectPath(slug), needed = false, leaves = false, onSaved = () => {}, failed }) => {
+  // A field with a Save of its own, which is there only while something changed. Escape takes back what was typed.
+  // What is saved goes to the server behind the page; what could not be stored stays in the field, and Save comes
+  // back. With `leaves`, what was typed is also saved when the page is left, as an open string is. `of()` is what
+  // it belongs to, the project or one of its languages, which stands under `path`, and `show` puts a text that is
+  // on its way wherever else it stands.
+  const fields = [];
+  const savedField = (form, { name, of = () => project, path = projectPath(slug), needed = false, leaves = false, show, failed }) => {
     const input = form.elements[name];
     const save = form.querySelector("button");
+    const place = [me?.id, slug, path, name];
     // a text field writes every line break as \n
-    const stored = () => (of[name] || "").replace(/\r\n?/g, "\n");
+    const stored = () => (of()?.[name] || "").replace(/\r\n?/g, "\n");
+    // the text that is under way, and the one the field had from the server
+    let sent = null;
+    let taken = stored();
     const check = () => {
       const now = input.value.trim();
-      save.hidden = now === stored() || (needed && !now);
+      const isFocused = document.activeElement === save;
+      save.hidden = now === (sent ? sent.text : stored()) || (needed && !now);
+      if (save.hidden && isFocused) input.focus({ preventScroll: true });
     };
-    input.addEventListener("input", check, { signal });
-    // while a Save is under way: its text, and the request
-    let sent = null;
+    const put = async (text) => {
+      const mine = { text };
+      sent = mine;
+      check();
+      const answer = send([path, name], () => api(path, { method: "PATCH", body: { [name]: text } }));
+      show(text, answer);
+      try {
+        await answer;
+        Object.assign(of() ?? {}, { [name]: text });
+        if (sent === mine) sent = null;
+        if (signal.aborted) return;
+        input.defaultValue = taken = text;
+        check();
+        announce(t("word.saved"));
+      } catch (err) {
+        if (sent === mine) sent = null;
+        if (signal.aborted) keepText(place, { text, over: stored() });
+        else check();
+        notStored(err, failed, signal);
+      }
+    };
     if (leaves) {
-      const keep = async () => {
+      const keep = () => {
         const now = input.value.trim();
-        if (now === (sent ? sent.text : stored())) return;
-        await sent?.answer.catch(() => {});
-        api(path, { method: "PATCH", body: { [name]: now } }).then(
-          () => invalidateProject(slug),
-          // whoever deleted the project or logged out has left more than this
-          (err) => ([401, 403, 404].includes(err.status) && !isRefused(err)) || toastError(err, failed),
-        );
+        if (now !== (sent ? sent.text : stored())) put(now);
       };
       signal.addEventListener("abort", keep, { once: true });
     }
+    input.addEventListener("input", check, { signal });
     input.addEventListener(
       "keydown",
       (e) => {
@@ -446,48 +531,54 @@ export async function render(ctx) {
     );
     form.addEventListener(
       "submit",
-      async (e) => {
+      (e) => {
         e.preventDefault();
-        const now = input.value.trim();
-        if (save.hidden || save.dataset.busy) return;
-        setBusy(save, true, t("doing.saving"));
-        try {
-          sent = { text: now, answer: api(path, { method: "PATCH", body: { [name]: now } }) };
-          await sent.answer;
-          of[name] = now;
-          input.defaultValue = now;
-          invalidateProject(slug);
-          onSaved(now);
-          if (!signal.aborted) announce(t("word.saved"));
-        } catch (err) {
-          if (!signal.aborted || leaves) toastError(err, failed);
-        } finally {
-          sent = null;
-          setBusy(save, false);
-          check();
-          if (save.hidden && document.activeElement === document.body) input.focus({ preventScroll: true });
-        }
+        if (!save.hidden) put(input.value.trim());
       },
       { signal },
     );
+    // what was typed on a visit before and could not be stored
+    const left = keptText(place);
+    if (left) {
+      dropText(place);
+      input.value = left.text;
+      check();
+    }
+    fields.push(() => {
+      if (sent) return;
+      if (input.value.trim() === taken) input.value = stored();
+      input.defaultValue = taken = stored();
+      check();
+    });
   };
+  const inProject = (change) => (text, sent) => patch(projectPath(slug), (kept) => void change(kept, text), sent);
   if (isOwner) {
     savedField($("[data-name]"), {
       name: "name",
       needed: true,
       failed: t("oops.rename"),
-      onSaved: (name) => {
-        invalidateProjects();
-        if (!signal.aborted) ctx.setTitle(t("shell.settings"), name);
+      show: (name, sent) => {
+        renameProject(slug, name, sent);
+        const titled = (now) => signal.aborted || ctx.setTitle(t("shell.settings"), now);
+        titled(name);
+        sent.catch(() => titled(project.name));
       },
     });
   }
-  if (manages) savedField($("[data-about]"), { name: "about", leaves: true, failed: t("oops.save") });
+  if (manages) savedField($("[data-about]"), { name: "about", leaves: true, show: inProject((kept, about) => (kept.about = about)), failed: t("oops.save") });
 
   const notes = $("[data-notes]");
   const wireNote = (form) => {
-    const of = project.languages.find((l) => l.tag === form.dataset.note);
-    savedField(form, { name: "note", of, path: projectPath(slug, `/languages/${enc(of.tag)}`), leaves: true, failed: t("settings.notes.notSaved", { language: languageName(of.tag) }) });
+    const tag = form.dataset.note;
+    const find = (languages) => languages.find((l) => l.tag === tag);
+    savedField(form, {
+      name: "note",
+      of: () => find(project.languages),
+      path: projectPath(slug, `/languages/${enc(tag)}`),
+      leaves: true,
+      show: inProject((kept, note) => Object.assign(find(kept.languages) ?? {}, { note })),
+      failed: t("settings.notes.notSaved", { language: languageName(tag) }),
+    });
   };
   for (const form of ctx.root.querySelectorAll("form[data-note]")) wireNote(form);
   notes?.querySelector("[data-more-notes]")?.addEventListener("click", (e) => {
@@ -512,6 +603,7 @@ export async function render(ctx) {
               notes.querySelector(".notes").append(form);
               wireNote(form);
               btn.hidden = notes.querySelectorAll("[data-note]").length === notable(project).length;
+              enter(form);
               // the menu gives the focus back to its button first
               setTimeout(() => form.elements.note.focus());
             },
@@ -524,11 +616,28 @@ export async function render(ctx) {
 
   // the tile leads there even when they could not be counted
   const countWords = async () => {
-    const res = await api(projectPath(slug, "/glossary"), { signal }).catch(() => null);
+    const res = await read(projectPath(slug, "/glossary"), { signal }).catch(() => null);
     if (res && !signal.aborted) setHtml($("[data-words]"), wordCount(res.data.length));
   };
 
-  // ---------- filling new strings ----------
+  // ---------- what is on or off ----------
+
+  // Something of the project that is on or off, which is stored as soon as it is pressed.
+  const flips = new Map();
+  const flag = (name, show) => {
+    const it = live({
+      value: project[name],
+      show,
+      save: (on) => {
+        const sent = api(projectPath(slug), { method: "PATCH", body: { [name]: on } });
+        patch(projectPath(slug), (kept) => void (kept[name] = on), sent);
+        return sent;
+      },
+      failed: (err) => notStored(err, t("oops.change"), signal),
+    });
+    flips.set(name, it);
+    return () => it.set(!it.value);
+  };
 
   const auto = $("[data-auto]");
   const paintAuto = (on) => {
@@ -538,46 +647,13 @@ export async function render(ctx) {
     auto.querySelector(".switch").setAttribute("aria-checked", String(on));
     auto.querySelector("[data-word]").textContent = t(on ? "word.on" : "word.off");
   };
-  auto?.querySelector(".switch").addEventListener(
-    "click",
-    async () => {
-      const next = !project.auto_mt;
-      project.auto_mt = next;
-      paintAuto(next);
-      try {
-        await api(projectPath(slug), { method: "PATCH", body: { auto_mt: next } });
-        invalidateProject(slug);
-      } catch (err) {
-        project.auto_mt = !next;
-        if (signal.aborted) return;
-        paintAuto(!next);
-        toastError(err, t("oops.change"));
-      }
-    },
-    { signal },
-  );
+  if (auto) auto.querySelector(".switch").addEventListener("click", flag("auto_mt", paintAuto), { signal });
+  for (const btn of ctx.root.querySelectorAll("[data-memory] [data-field]")) {
+    btn.addEventListener("click", flag(btn.dataset.field, (on) => btn.setAttribute("aria-checked", String(on))), { signal });
+  }
 
-  // ---------- the memory, the checks ----------
-
-  $("[data-memory]")?.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-field]");
-    if (!btn) return;
-    const { field } = btn.dataset;
-    const next = !project[field];
-    project[field] = next;
-    btn.setAttribute("aria-checked", String(next));
-    try {
-      await api(projectPath(slug), { method: "PATCH", body: { [field]: next } });
-      invalidateProject(slug);
-    } catch (err) {
-      project[field] = !next;
-      if (signal.aborted) return;
-      btn.setAttribute("aria-checked", String(!next));
-      toastError(err, t("oops.change"));
-    }
-  }, { signal });
   const checks = $("[data-checks]");
-  if (checks) wireChecks(checks, { project, signal });
+  const levels = checks ? wireChecks(checks, { project, signal }) : null;
 
   // ---------- keys, webhooks ----------
 
@@ -591,51 +667,51 @@ export async function render(ctx) {
   // made here stop with them. Someone taken out of their last project stays on the team.
   const crew = $("[data-crew]");
   let people = [];
-  const loadPeople = async () => {
+  const loadPeople = async ({ fresh = false } = {}) => {
     try {
-      const [members, team, me] = await Promise.all([
-        api(projectPath(slug, "/members"), { signal }),
-        isOwner ? api("/v1/team", { signal }) : null,
-        getMe().catch(() => null),
+      const [members, team] = await Promise.all([
+        read(projectPath(slug, "/members"), { signal, fresh }),
+        isOwner ? read("/v1/team", { signal, fresh }) : null,
       ]);
       if (signal.aborted) return;
+      const isHere = people.length > 0;
       const inside = new Map(members.data.map((m) => [m.user_id, m]));
       people = team ? [...members.data.filter((m) => m.role === "owner"), ...team.members.map((m) => ({ ...m, ...inside.get(m.user_id), role: "member", inside: inside.has(m.user_id) }))] : members.data;
-      setHtml(crew, html`${people.map((p) => mate(p, { you: p.user_id === me?.id, opens: isOwner }))}`);
+      const faces = html`${people.map((p) => mate(p, { you: p.user_id === me?.id, opens: isOwner }))}`;
+      if (isHere) flip(() => crew.children, () => renewHtml(crew, faces), { fresh: "pop", gone: "shrink" });
+      else setHtml(crew, faces);
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
+      people = [];
       setHtml(crew, errorBox({ box: true }));
       showErrorBox(crew.querySelector(".oops"), err);
     }
   };
   const openPerson = (p) => {
     const name = personLabel(p);
-    const store = async (access) => {
-      await storeRight(p.user_id, slug, access);
-      await loadPeople();
+    const store = async (access, done) => {
+      const sent = giveRight(p, project, access);
+      loadPeople();
+      try {
+        await sent;
+      } catch (err) {
+        if (!signal.aborted) loadPeople();
+        return notStored(err, t("oops.change"), signal);
+      }
+      done();
+      if (signal.aborted) return;
+      loadPeople({ fresh: true });
       // their keys and webhooks stop or start working with them
-      keys.load();
-      hooks.load();
+      keys.load({ fresh: true });
+      hooks.load({ fresh: true });
     };
-    const d = openRight({
+    openRight({
       who: name,
       project,
       access: p.inside ? p : startingRight(p.projects),
       saveLabel: t(p.inside ? "do.save" : "do.add"),
-      onSave: async (access) => {
-        await store(access);
-        announce(`${name}: ${rightSays(access)}`);
-      },
-      onOut: p.inside
-        ? async () => {
-            await store(null);
-            toast(t("settings.people.gone", { name }), { type: "info", detail: t("settings.people.goneText") });
-          }
-        : null,
-    });
-    // the faces were drawn again under the dialog
-    d.result.then(() => {
-      if (!signal.aborted && document.activeElement === document.body) crew.querySelector(`[data-person="${CSS.escape(p.user_id)}"]`)?.focus({ preventScroll: true });
+      onSave: (access) => store(access, () => announce(`${name}: ${rightSays(access)}`)),
+      onOut: p.inside ? () => store(null, () => toast(t("settings.people.gone", { name }), { type: "info", detail: t("settings.people.goneText") })) : null,
     });
   };
   crew.addEventListener("click", (e) => {
@@ -663,8 +739,8 @@ export async function render(ctx) {
   // the last project they have from its owner.
   const leaveForm = async () => {
     // someone whose right was lowered can still have a key, which this page does not show them
-    const [me, projects, itsKeys] = await Promise.all([getMe(), listProjects(), keys ? keys.items() : api(projectPath(slug, "/api-keys"), { signal }).then((r) => r.data)]);
-    const mine = (items) => items.filter((i) => creatorLabel(i) && i.created_by.id === me.id).length;
+    const [{ data: projects }, itsKeys] = await Promise.all([read("/v1/projects", { signal }), keys ? keys.items() : read(projectPath(slug, "/api-keys"), { signal }).then((r) => r.data)]);
+    const mine = (items) => items.filter((i) => creatorLabel(i) && i.created_by.id === me?.id).length;
     const [myKeys, myHooks] = [mine(itsKeys), hooks ? mine(hooks.items()) : 0];
     const ownerId = projects.find((p) => p.slug === slug)?.owner?.id;
     const last = projects.filter((p) => p.owner?.id === ownerId).length === 1;
@@ -716,6 +792,19 @@ export async function render(ctx) {
     checks.scrollIntoView();
     checks.focus({ preventScroll: true });
   }
+
+  // What the server says now goes into what is there; a text that is being typed stays.
+  ctx.renew = async () => {
+    const now = await openProject(ctx);
+    if (!now) return;
+    if (shapeOf(now[0]) !== shapeOf(project)) return false;
+    [project] = now;
+    ctx.setTitle(t("shell.settings"), project.name);
+    for (const renewField of fields) renewField();
+    for (const [name, it] of flips) it.renew(project[name]);
+    levels?.renew(project);
+    await Promise.all([countWords(), keys?.load(), hooks?.renew(), loadPeople()]);
+  };
 
   await Promise.all([countWords(), keys?.load(), hooks?.load(), loadPeople()]);
 }

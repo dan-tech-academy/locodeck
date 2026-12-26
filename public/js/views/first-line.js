@@ -9,6 +9,7 @@ import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
 import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
 import { isPlanLimit } from "../plans.js";
+import { allSent, writing } from "../writes.js";
 import { addString, composing, langName, mtErrorMessage, patiently, stringsHref, withHoles } from "./shared.js";
 
 // languages translated side by side
@@ -65,7 +66,7 @@ const cellMarkup = (slug, l, { mode, text = "", line = null }) => {
     case "again":
       return html`<button type="button" class="${look}" data-again="${l.tag}">${shape}<span>${t("do.tryAgain")}</span></button>`;
     default:
-      return html`<div class="${look}">${shape}<span>${langName(l)}</span></div>`;
+      return html`<div class="${look}" data-same="${slug} ${l.tag}">${shape}<span>${langName(l)}</span></div>`;
   }
 };
 
@@ -143,6 +144,8 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, type
     // whoever tries again may have it already, and a project that fills itself is given the time
     const look = line.done.has(l.tag) || line.unasked.has(l.tag);
     try {
+      // a language that was added a moment ago can be on its way to the server
+      if (writing()) await allSent();
       const text = await translateLine(slug, line, l.tag, { look, until: line.unasked.has(l.tag) ? line.until : 0, signal, onCredits });
       line.done.set(l.tag, text);
       paint(text ? { mode: "in", text, line } : { mode: "again" });

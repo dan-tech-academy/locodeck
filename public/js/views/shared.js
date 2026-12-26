@@ -1,6 +1,6 @@
 // What several project views share: names of languages, the languages to pick from, filling with machine
 // translation, and loading the project a page is about.
-import { api, projectPath, enc } from "../api.js";
+import { api, isRefused, projectPath, enc } from "../api.js";
 import { dateLocale, language, t } from "../i18n.js";
 import { ensureListed, invalidateProject } from "../session.js";
 import { read } from "../store.js";
@@ -8,6 +8,7 @@ import { fold, html, setHtml, slugify } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape } from "../ui/look.js";
 import { coverageParts, emptyState } from "../ui/widgets.js";
+import { toastError } from "../ui/toast.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
 import { termsIn } from "../terms.js";
 import { outcome } from "./undo.js";
@@ -474,6 +475,15 @@ export function swapControl(slot, next, markup) {
   slot.dataset.next = next.mode;
   setHtml(slot, markup(next));
   if (focused) slot.querySelector("a, button")?.focus({ preventScroll: true });
+}
+
+/**
+ * Says what was changed and could not be stored, also on another page by then. Whoever has left the project or
+ * logged out meanwhile has left more than this.
+ */
+export function notStored(err, title, signal) {
+  if (signal.aborted && [401, 403, 404].includes(err?.status) && !isRefused(err)) return;
+  toastError(err, title);
 }
 
 // ---------- the project of a page ----------

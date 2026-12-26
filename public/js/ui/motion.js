@@ -52,28 +52,27 @@ export const pop = (el) => play(el, [{ scale: 1 }, { scale: 1.22 }, { scale: 1 }
 /** It did not work. */
 export const shake = (el) => play(el, [{ translate: "0" }, { translate: "-9px" }, { translate: "7px" }, { translate: "-4px" }, { translate: "0" }], { ease: "fade", id: "shake" });
 
-/**
- * `el` opens out of the place `from` (a rectangle) where the same thing was smaller a moment ago, such as a
- * project's card and the head of its page.
- */
-export function unfold(el, from) {
-  if (!el || isStill()) return Promise.resolve();
-  const to = el.getBoundingClientRect();
+// `el` where it stands, and cut to the size of `at` in the place of that.
+function between(el, at) {
+  const here = el.getBoundingClientRect();
   const round = getComputedStyle(el).borderRadius;
   const cut = (right, bottom) => `inset(0px ${Math.max(0, right)}px ${Math.max(0, bottom)}px 0px round ${round})`;
-  return play(
-    el,
-    [
-      { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, clipPath: cut(to.width - from.width, to.height - from.height) },
-      { transform: "none", clipPath: cut(0, 0) },
-    ],
-    { time: "page", id: "unfold" },
-  );
+  return [
+    { transform: `translate(${at.left - here.left}px, ${at.top - here.top}px)`, clipPath: cut(here.width - at.width, here.height - at.height) },
+    { transform: "none", clipPath: cut(0, 0) },
+  ];
 }
+/**
+ * `el` opens out of the place `from` (a rectangle) where the same thing was smaller a moment ago, such as the mark
+ * of a language in a project's card and its tube on the project's page.
+ */
+export const unfold = (el, from) => (el && !isStill() ? play(el, between(el, from), { time: "page", id: "unfold" }) : Promise.resolve());
+/** The way back: `el` closes to the place `to`, on a page that is leaving. */
+export const fold = (el, to) => (el && !isStill() ? play(el, between(el, to).reverse(), { time: "out", ease: "fade", id: "unfold", stay: true }) : Promise.resolve());
 
 // ---------- going ----------
 
-const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
+export const isSeen = (at) => at.width > 0 && at.height > 0 && at.bottom > 0 && at.top < innerHeight;
 const layers = new Map();
 function layerIn(host, over) {
   const name = over ? "ghosts ghosts--over" : "ghosts";

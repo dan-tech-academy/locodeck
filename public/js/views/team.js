@@ -6,11 +6,13 @@
 import { api, enc } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { getAuthConfig, getBilling, getMe, lastProject } from "../session.js";
-import { read } from "../store.js";
-import { el, fmtDay, html, nextId, setHtml } from "../ui/dom.js";
+import { patch, read } from "../store.js";
+import { send } from "../writes.js";
+import { el, fmtDay, html, nextId, renewHtml, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personClass, personShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
+import { flip } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, errorBox, fieldError, pageBar, setBusy, sure } from "../ui/widgets.js";
 import { BILLING_HREF, SEAT_PLANS, isUnlimited, ownSeatPrice, planName, priceLabel } from "../plans.js";
@@ -18,7 +20,12 @@ import { rightSays, startingRight } from "../rights.js";
 import { inviteLink, ownedProjects, personLabel, twinId } from "../team.js";
 import { accountAfterConflict, mayHaveCharged, seatChange } from "./billing.js";
 import { wireMaker } from "./owned.js";
-import { openRight, rightControl, rightRow, settled, storeRight } from "./right-control.js";
+import { giveRight, openRight, rightControl, rightRow, settled, withRight } from "./right-control.js";
+import { notStored } from "./shared.js";
+
+const TEAM = "/v1/team";
+const BILLING = "/v1/billing";
+const PLANS = "/v1/billing/plans";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 // free seats drawn at most; the chip in the bar counts them all
@@ -46,16 +53,16 @@ function jobs(owned, row, { at = null } = {}) {
 const who = (row) => ({ id: row.user_id || row.id, name: row.name, email: row.email });
 const since = (at) => html`<p class="t-label">${t("time.since", { day: fmtDay(at) })}</p>`;
 
-const ownerCard = (me) => html`<li class="seat ${personClass(me)}">
+const ownerCard = (me) => html`<li class="seat in ${personClass(me)}" data-id="owner">
   <div class="seat__top">${personShape(me)}</div>
   <div class="seat__who"><h2 class="t-title">${personLabel(me)}</h2><p class="truncate">${me.email}</p></div>
   <div class="chips">${chip(t("team.owner"), "wave")}</div>
 </li>`;
 
 // `swap` is the person who gives up a seat when a suspended one takes it.
-const memberCard = (m, owned, swap) => {
+const memberCard = (m, owned, swap, n) => {
   const name = personLabel(m);
-  return html`<li class="seat ${m.suspended ? "l-off" : personClass(who(m))}" data-id="${m.user_id}">
+  return html`<li class="seat in ${m.suspended ? "l-off" : personClass(who(m))}" style="--n: ${n}" data-id="${m.user_id}">
     <div class="seat__top">${personShape(who(m))}<button type="button" class="btn btn--text" data-drop aria-label="${t("teamPage.remove", { name })}"><span data-word>${t("do.remove")}</span></button></div>
     <div class="seat__who"><h2 class="t-title">${name}${m.suspended ? html` ${chip(t("teamPage.noSeat"), "warn")}` : ""}</h2>${m.email && m.email !== name ? html`<p class="truncate">${m.email}</p>` : ""}${since(m.joined_at)}</div>
     ${jobs(owned, m)}
@@ -63,17 +70,17 @@ const memberCard = (m, owned, swap) => {
   </li>`;
 };
 
-const inviteCard = (i, owned) => html`<li class="seat seat--waiting ${personClass(who(i))}" data-id="${i.id}">
+const inviteCard = (i, owned, n) => html`<li class="seat seat--waiting in ${personClass(who(i))}" style="--n: ${n}" data-id="${i.id}">
   <div class="seat__top">${personShape(who(i))}<button type="button" class="btn btn--text" data-drop aria-label="${t("teamPage.cancelInvite", { email: i.email })}"><span data-word>${t("do.cancel")}</span></button></div>
   <div class="seat__who"><h2 class="t-title">${t("teamPage.waiting")}</h2><p class="truncate">${i.email}</p>${since(i.created_at)}</div>
   ${jobs(owned, i)}
   <button type="button" class="btn btn--lang btn--lg btn--wide" data-link aria-label="${t("teamPage.copyLinkFor", { email: i.email })}">${icon("link")}<span>${t("teamPage.copyLink")}</span></button>
 </li>`;
 
-const freeSeat = () => html`<li class="seat seat--free"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">${t("do.invite")}</b></button></li>`;
+const freeSeat = (i, n) => html`<li class="seat seat--free in" style="--n: ${n}" data-id="free ${i}"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">${t("do.invite")}</b></button></li>`;
 // a place that first needs something else: a project to invite into, or a plan with seats
-const shutSeat = (href, glyph, title, text) =>
-  html`<li class="seat seat--free"><a class="seat__open" href="${href}"><span class="shape s-cookie12">${icon(glyph)}</span><b class="t-title">${title}</b>${text ? html`<span>${text}</span>` : ""}</a></li>`;
+const shutSeat = (n, href, glyph, title, text) =>
+  html`<li class="seat seat--free in" style="--n: ${n}" data-id="shut"><a class="seat__open" href="${href}"><span class="shape s-cookie12">${icon(glyph)}</span><b class="t-title">${title}</b>${text ? html`<span>${text}</span>` : ""}</a></li>`;
 
 const inviteForm = () => {
   const id = nextId("invite");
@@ -89,23 +96,26 @@ const inviteForm = () => {
 };
 
 /** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
-export const needs = async () => ["/v1/team", "/v1/projects", "/v1/billing", ...((await getAuthConfig()).billing ? ["/v1/billing/plans"] : [])];
+export const needs = async () => [TEAM, "/v1/projects", BILLING, ...((await getAuthConfig()).billing ? [PLANS] : [])];
 
 export async function render(ctx) {
   const { signal } = ctx;
   ctx.setTitle(t("shell.team"));
   setHtml(ctx.root, html`${pageBar({ title: t("shell.team") })}<ul class="seats" aria-busy="true"><li class="seat bone"></li><li class="seat bone"></li></ul>`);
 
-  let [team, projects, me, account] = await Promise.all([
-    read("/v1/team", { signal }),
-    read("/v1/projects", { signal }).then((list) => list.data),
-    getMe(),
-    // prices are extra here: without them the page still shows who sits where
-    read("/v1/billing", { signal }).catch(() => null),
-  ]);
-  const catalog = account?.enabled ? await read("/v1/billing/plans", { signal }).catch(() => null) : null;
+  const readAll = async () => {
+    const [team, { data: projects }, account] = await Promise.all([
+      read(TEAM, { signal }),
+      read("/v1/projects", { signal }),
+      // prices are extra here: without them the page still shows who sits where
+      read(BILLING, { signal }).catch(() => null),
+    ]);
+    const catalog = account?.enabled ? await read(PLANS, { signal }).catch(() => null) : null;
+    return { team, owned: ownedProjects(projects), account, catalog };
+  };
+  const [me, first] = await Promise.all([getMe(), readAll()]);
+  let { team, owned, account, catalog } = first;
   if (signal.aborted) return;
-  const owned = ownedProjects(projects);
 
   // The projects a new invite starts with: the one Settings came from, or the one open last.
   const asked = ctx.query.get("project") || "";
@@ -133,44 +143,50 @@ export async function render(ctx) {
 
   // How many people can still be invited, and what stands in the way when nobody can.
   const freeSeats = () => {
-    if (!owned.length) return shutSeat("#/projects/new", "deck", t("teamPage.newProject"), t("teamPage.toInviteInto"));
+    const taken = 1 + team.members.length + team.invites.length;
+    if (!owned.length) return shutSeat(taken, "#/projects/new", "deck", t("teamPage.newProject"), t("teamPage.toInviteInto"));
     const { allowed, used } = team.seats;
-    if (isUnlimited(allowed)) return freeSeat();
-    if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, () => freeSeat())}`;
+    if (isUnlimited(allowed)) return freeSeat(0, taken);
+    if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, (_, i) => freeSeat(i, taken + i))}`;
     if (SEAT_PLANS.includes(account?.plan?.id)) {
       // the bar sells them, but only while the subscription is live and goes on
       if (account.seats?.for_sale) return "";
-      return shutSeat(BILLING_HREF, "seat", t("teamPage.addASeat"), account.subscription?.cancel_at_period_end ? t("billing.keepFirst", { plan: planName(account.plan.id) }) : t("teamPage.onceActive"));
+      return shutSeat(taken, BILLING_HREF, "seat", t("teamPage.addASeat"), account.subscription?.cancel_at_period_end ? t("billing.keepFirst", { plan: planName(account.plan.id) }) : t("teamPage.onceActive"));
     }
     const price = priceLabel(catalog?.plans?.find((p) => p.id === "plus")?.seat_price);
-    return shutSeat(`${BILLING_HREF}?plan=plus`, "seat", t("teamPage.addASeat"), price ? t("teamPage.withPlan", { price, plan: planName("plus") }) : t("billing.withPlan", { plan: planName("plus") }));
+    return shutSeat(taken, `${BILLING_HREF}?plan=plus`, "seat", t("teamPage.addASeat"), price ? t("teamPage.withPlan", { price, plan: planName("plus") }) : t("billing.withPlan", { plan: planName("plus") }));
   };
 
   const paint = () => {
-    // a half-written invite stays as it is while the seats around it change
-    const open = ctx.root.querySelector("[data-invite]")?.closest("li");
     const swap = team.members.filter((m) => !m.suspended).at(-1);
-    setHtml(ctx.root, html`${bar()}<ul class="seats">${ownerCard(me)}${team.members.map((m) => memberCard(m, owned, swap))}${team.invites.map((i) => inviteCard(i, owned))}${freeSeats()}</ul>`);
-    const free = ctx.root.querySelector("[data-open]")?.closest("li");
-    if (open && free) free.replaceWith(open);
+    const page = html`${bar()}<ul class="seats">${ownerCard(me)}${team.members.map((m, i) => memberCard(m, owned, swap, 1 + i))}${team.invites.map((invite, i) => inviteCard(invite, owned, 1 + team.members.length + i))}${freeSeats()}</ul>`;
+    if (ctx.root.querySelector(".bone")) setHtml(ctx.root, page);
+    // a half-written invite stays as it is while the seats around it change
+    else flip(() => ctx.root.querySelectorAll(".seats > li"), () => renewHtml(ctx.root, page), { gone: "shrink" });
   };
   const cardOf = (id) => ctx.root.querySelector(`li[data-id="${CSS.escape(String(id))}"]`);
-  const load = async () => {
-    const next = await read("/v1/team", { signal, fresh: true });
+  // the team as it is kept, or with `fresh` as the server has it now
+  const load = async ({ fresh = false } = {}) => {
+    const next = await read(TEAM, { signal, fresh });
     if (signal.aborted) return;
     team = next;
     paint();
   };
-  // The team after a change that the API has made. A list that does not load now takes nothing back:
-  // the page then shows what `change` knows of it.
-  const loadAfter = async (change) => {
-    try {
-      await load();
-    } catch {
-      if (signal.aborted) return;
-      change();
-      paint();
-    }
+  ctx.renew = async () => {
+    const now = await readAll();
+    if (signal.aborted) return;
+    ({ team, owned, account, catalog } = now);
+    paint();
+  };
+  // The team after a change that the API has made, for which `btn` waited. A list that does not load now takes
+  // nothing back: the page then shows what `change` knows of it.
+  const loadAfter = async (btn, change) => {
+    const now = await read(TEAM, { signal, fresh: true }).catch(() => null);
+    if (signal.aborted) return;
+    if (now) team = now;
+    else change();
+    setBusy(btn, false);
+    paint();
   };
 
   // ---------- who works on what ----------
@@ -180,15 +196,35 @@ export async function render(ctx) {
     const member = team.members.find((m) => m.user_id === id);
     return { row: member || team.invites.find((i) => String(i.id) === id), isInvite: Boolean(id) && !member };
   };
-  // Stores what somebody may do in a project, or without `access` that they are out of it.
-  const storeJob = async (row, isInvite, project, access) => {
-    const others = row.projects.filter((p) => p.slug !== project.slug);
-    if (!isInvite) await storeRight(row.user_id, project.slug, access);
-    // a slug alone keeps the right that the invite has there
-    else await api(`/v1/team/invites/${enc(row.id)}`, { method: "PATCH", body: { projects: [...others.map((p) => p.slug), ...(access ? [{ slug: project.slug, ...access }] : [])] } });
-    await loadAfter(() => {
-      row.projects = access ? [...others, { slug: project.slug, name: project.name, ...access }] : others;
+  // What an invite leads to. A slug alone keeps the right that it has there.
+  const changeInvite = ({ id, projects }, { slug, name }, access) => {
+    const others = projects.map((p) => p.slug).filter((s) => s !== slug);
+    const sent = send(["rights", id], async () => {
+      // one that was put in before and could not be stored is not a part of it
+      const { invites } = await read(TEAM);
+      const there = slugsOf(invites.find((i) => i.id === id) ?? {});
+      return api(`${TEAM}/invites/${enc(id)}`, { method: "PATCH", body: { projects: [...others.filter((s) => there.includes(s)), ...(access ? [{ slug, ...access }] : [])] } });
     });
+    patch(TEAM, ({ invites }) => {
+      const invite = invites.find((i) => i.id === id);
+      if (invite) invite.projects = withRight(invite.projects, (p) => p.slug === slug, access, { slug, name });
+    }, sent);
+    return sent;
+  };
+  // What somebody may do in a project, or without `access` that they are out of it: on their card at once, and
+  // stored behind it.
+  const storeJob = async (row, isInvite, project, access, done = () => {}) => {
+    const sent = (isInvite ? changeInvite : giveRight)(row, project, access);
+    load();
+    try {
+      await sent;
+    } catch (err) {
+      if (!signal.aborted) load();
+      return notStored(err, t("oops.change"), signal);
+    }
+    done();
+    // without an answer the card stays as it was chosen
+    if (!signal.aborted) load({ fresh: true }).catch(() => {});
   };
   // The control, for one project of a card.
   const openJob = (row, isInvite, slug) => {
@@ -201,14 +237,11 @@ export async function render(ctx) {
       project,
       access: has || startingRight(row.projects),
       saveLabel: t(has ? "do.save" : "do.add"),
-      onSave: async (access) => {
-        await storeJob(row, isInvite, project, access);
-        announce(`${name}: ${project.name}, ${rightSays(access)}`);
-      },
+      onSave: (access) => storeJob(row, isInvite, project, access, () => announce(`${name}: ${project.name}, ${rightSays(access)}`)),
       // an invite leads somewhere; the last way out of it is to cancel it
       onOut: has && !(isInvite && row.projects.length === 1) ? () => storeJob(row, isInvite, project, null) : null,
     });
-    // the card was drawn again under the dialog
+    // the button that opened it can be gone with the project
     d.result.then(() => {
       if (signal.aborted || document.activeElement !== document.body) return;
       const card = cardOf(id);
@@ -229,6 +262,7 @@ export async function render(ctx) {
     const seat = ctx.root.querySelector("[data-open]")?.closest("li");
     if (!seat) return;
     setHtml(seat, inviteForm());
+    seat.dataset.held = "";
     seat.classList.add("seat--open");
     const form = seat.querySelector("form");
     const paintJobs = () => {
@@ -280,7 +314,8 @@ export async function render(ctx) {
       form.querySelector("[data-job]").focus({ preventScroll: true });
     });
     const shut = () => {
-      seat.outerHTML = String(freeSeat());
+      delete seat.dataset.held;
+      paint();
       ctx.root.querySelector("[data-open]")?.focus({ preventScroll: true });
     };
     form.querySelector("[data-shut]").addEventListener("click", shut);
@@ -305,14 +340,14 @@ export async function render(ctx) {
         return api("/v1/team/invites", { method: "POST", body: { email, projects } });
       },
       onDone: async (invite) => {
-        seat.remove();
-        // the card shows at once; what else changed comes with the reload
-        team.invites.push(invite);
-        team.seats.used += 1;
-        paint();
-        const card = cardOf(invite.id);
-        card?.classList.add("in");
-        card?.querySelector("[data-link]").focus();
+        delete seat.dataset.held;
+        patch(TEAM, ({ invites, seats }) => {
+          invites.push(invite);
+          seats.used += 1;
+        });
+        // the seat turns into the card of the one who was invited
+        await load();
+        cardOf(invite.id)?.querySelector("[data-link]").focus();
         announce(t("teamPage.inviteReady", { email: invite.email }));
       },
     });
@@ -355,7 +390,7 @@ export async function render(ctx) {
       return;
     }
     account = await getBilling({ force: true }).catch(() => ({ ...account, seats: { ...account.seats, purchased: body.seats } }));
-    await loadAfter(() => {
+    await loadAfter(btn, () => {
       team.seats.allowed = body.seats;
     });
     if (!signal.aborted) toast(t("teamPage.seatAdded"));
@@ -372,7 +407,7 @@ export async function render(ctx) {
       toastError(err, t("oops.change"));
       return;
     }
-    await loadAfter(change);
+    await loadAfter(btn, change);
     if (!signal.aborted) done();
   };
   const swapSeats = (id) => {

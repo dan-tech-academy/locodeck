@@ -20,6 +20,9 @@
 .proj__link::after { content: ""; position: absolute; z-index: 1; inset: -32px; }
 .proj__link:focus-visible { outline: 0; }
 .proj:has(.proj__link:focus-visible) { outline: 3px solid var(--primary); outline-offset: 3px; }
+/* what was pressed is the card, and not its name alone */
+.proj__link.is-going { animation: none; }
+.proj:has(.is-going) { animation: going 0.55s var(--fade) infinite alternate; }
 .proj { isolation: isolate; }
 .proj > .wave { z-index: -1; }
 .proj > .proj__top { position: static; }
