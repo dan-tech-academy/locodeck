@@ -3,9 +3,9 @@
 import "../i18n.ts";
 import { language, numberLocale, t } from "../../public/js/i18n.js";
 import { hrefIn } from "../../public/js/site.js";
-import { HOME_FAQ, landingPage } from "../../public/js/views/landing.js";
+import { homeFaq, landingPage } from "../../public/js/views/landing.js";
 import { LEGAL_UPDATED, legalPage } from "../../public/js/views/legal.js";
-import { PRICING_FAQ, pricingPage } from "../../public/js/views/pricing.js";
+import { pricingFaq, pricingPage } from "../../public/js/views/pricing.js";
 import { WELCOME_CREDITS, decimalAmount, priceLabel, priceList } from "../../public/js/plans.js";
 import type { AuthConfig } from "../routes/auth.ts";
 import type { PlanCatalog } from "../billing.ts";
@@ -63,13 +63,13 @@ export function appPageDocument(path: string, owner: Owner, config: AuthConfig, 
   const { title, description } = entry;
   const data: object[] = [organization(owner), website(owner)];
   if (path === "/") {
-    data.push(software(owner, description, offersOf(null)), faqPage(owner, path, HOME_FAQ));
+    data.push(software(owner, description, offersOf(null)), faqPage(owner, path, homeFaq()));
   } else {
     const url = addressOf(path, owner);
     data.push({ "@type": "WebPage", "@id": url, url, name: title, description, inLanguage: language(), dateModified: entry.updated, isPartOf: { "@id": `${owner.origin}/#website` } });
     data.push(breadcrumbs(owner, [[title.split(":")[0], path]]));
   }
-  if (path === "/pricing") data.push(software(owner, appPage("/").description, offersOf(catalog)), faqPage(owner, path, PRICING_FAQ));
+  if (path === "/pricing") data.push(software(owner, appPage("/").description, offersOf(catalog)), faqPage(owner, path, pricingFaq()));
 
   const whole = catalog && (!catalog.enabled || (catalog.plans.every((plan) => plan.price && (!plan.yearly || plan.yearly.price)) && catalog.credit_packs.every((pack) => pack.price)));
   return appDocument({ ...entry, data }, owner, {
@@ -98,7 +98,7 @@ ${t("md.about", { origin })}
 
 ## ${t("md.good")}
 
-${faqText(HOME_FAQ)}
+${faqText(homeFaq())}
 
 ${t("md.all", { url: addressOf("/llms.txt", owner) })}
 `;
@@ -135,7 +135,7 @@ ${t("md.credits", { n: WELCOME_CREDITS })}${sold ? ` ${t("md.packs", { packs: so
 
 ## ${t("md.good")}
 
-${faqText(PRICING_FAQ)}
+${faqText(pricingFaq())}
 
 ${t("md.signUpNow")}: ${origin}${hrefIn(language(), "/#/signup")}
 `;
