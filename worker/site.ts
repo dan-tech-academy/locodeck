@@ -3,6 +3,7 @@
 // privacy policy stand in the operator's name. Any other instance opens on its sign-in page, as one
 // people host for themselves should. The values are shown to everyone.
 
+import { LANGUAGES, addressIn } from "../public/js/languages.js";
 import type { Bindings } from "./types.ts";
 
 export type Site = {
@@ -47,10 +48,14 @@ export function webOrigin(requestUrl: string): string {
 // without the Worker.
 // The pages of site/ and what programs read of them move too, robots.txt alone does not: a search
 // engine asks for it at every host, and would take a redirect as the rules of the other one.
-export const PAGES = [
-  ...["/", "/index.html", "/demo", "/demo.html", "/device", "/edit", "/pricing", "/terms", "/privacy", "/index.md", "/pricing.md"],
+const PUBLIC = [
+  ...["/", "/pricing", "/terms", "/privacy", "/index.md", "/pricing.md"],
   ...["docs", "formats", "features", "compare", "blog"].flatMap((kind) => [`/${kind}`, `/${kind}.md`, `/${kind}/:name`]),
-  ...["/sitemap.xml", "/llms.txt", "/llms-full.txt"],
+  ...["/llms.txt", "/llms-full.txt"],
+];
+export const PAGES = [
+  ...["/index.html", "/demo", "/demo.html", "/device", "/edit", "/sitemap.xml"],
+  ...Object.keys(LANGUAGES).flatMap((tag) => PUBLIC.map((path) => addressIn(tag, path))),
 ];
 
 // Where a page is now, when it was asked for at a host this instance had before (SITE_OLD_HOSTS).

@@ -4,7 +4,7 @@ description: Give an AI agent the address https://locodeck.app/mcp and it reads,
 heading: One address for every agent.
 label: MCP server
 summary: Connect Claude, ChatGPT, Cursor and VS Code.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /features/mcp-server, /docs/agent-setup, /blog/mcp-for-localization
 ---
 

@@ -227,6 +227,8 @@ test("the first language somebody asks for that locodeck speaks", () => {
 test("a translation that changed here goes to locodeck, but not over what somebody wrote there", () => {
   const before = { same: "a", changed: "b", both: "c", gone: "d" };
   const now = { same: "a", changed: "b2", both: "c2", added: "e" };
-  assert.deepEqual(toSend(before, now, { same: "a", changed: "b", both: "c3", gone: "d" }), { changed: "b2" });
-  assert.deepEqual(toSend(before, now, { changed: "b2" }), {}, "it is there already");
+  assert.deepEqual(toSend({ before, synced: before, now, there: { same: "a", changed: "b", both: "c3", gone: "d" } }), { changed: "b2" });
+  assert.deepEqual(toSend({ before, synced: before, now, there: { changed: "b2" } }), {}, "it is there already");
+  // the pull request with it was merged, after the translator had gone back to the text of before
+  assert.deepEqual(toSend({ before, synced: { ...before, changed: "b2" }, now, there: { changed: "b" } }), {});
 });

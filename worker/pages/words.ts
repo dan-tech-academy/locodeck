@@ -10,7 +10,7 @@
 // These texts are Markdown and no messages: a brace in one is a brace. A block of code is no text: commands,
 // files, prompts and answers are the same in every language.
 import type { Texts } from "../i18n.ts";
-import { parseBlocks, parseFront, toMarkdown, type Block } from "./markdown.ts";
+import { parseBlocks, parseFront, pieces, toMarkdown, type Block } from "./markdown.ts";
 
 // The lines of the front matter that people read; the others are dates, names and addresses.
 const FRONT = ["title", "description", "heading", "label", "summary", "cost", "ours", "theirs"];
@@ -71,7 +71,40 @@ export function textsOfPage(file: string, source: string): { pages: Texts; own: 
   return found;
 }
 
-const inTexts = (texts: Texts): Say => (start, text) => texts[`${start}.${markOf(text)}`] || text;
+// What a text holds that is the same in every language: its code, where its links lead, and the settings.
+function fixedIn(text: string): string {
+  const parts = pieces(text);
+  const inner = parts.flatMap((part) => (part.type === "link" ? part.label : [part]));
+  return JSON.stringify([
+    inner.flatMap((part) => (part.type === "code" ? [part.text] : [])).sort(),
+    parts.flatMap((part) => (part.type === "link" ? [part.href] : [])).sort(),
+    (text.match(/\{\{[#^/]?SITE_\w+\}\}/g) ?? []).sort(),
+  ]);
+}
+
+// What a line is read as: text, or a list where it starts with "2. ", as a heading may.
+const kindsIn = (line: string): string => parseBlocks(line).map((block) => (block.type === "list" ? `list ${block.start}` : block.type)).join();
+
+/**
+ * Whether a translation can stand where the English text does: it is one line that is read the same way, with the
+ * same code, links and settings in it. Translations are written elsewhere, and none may break a page or lead
+ * somewhere else.
+ */
+export function fits(english: string, own: string): boolean {
+  try {
+    return !/[\r\n]/.test(own) && kindsIn(own) === kindsIn(english) && fixedIn(own) === fixedIn(english);
+  } catch {
+    // markup that no page may have
+    return false;
+  }
+}
+
+const inTexts = (texts: Texts): Say => (start, text) => {
+  const key = `${start}.${markOf(text)}`;
+  if (!texts[key] || fits(text, texts[key])) return texts[key] || text;
+  console.error(JSON.stringify({ level: "error", message: "a translation does not fit the page, so it shows in English", key }));
+  return text;
+};
 
 /** The front matter of a page in the language of `texts`. */
 export const frontInWords = (file: string, meta: Record<string, string>, texts: Texts): Record<string, string> => frontIn(file, meta, inTexts(texts));

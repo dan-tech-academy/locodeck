@@ -5,7 +5,7 @@ heading: Give the translator your source code.
 label: MCP for localization
 summary: Why an agent with context translates better.
 published: 2026-12-23
-updated: 2026-12-25
+updated: 2026-12-26
 next: /docs/mcp, /features/mcp-server, /blog/translate-flutter-app-claude-code
 ---
 

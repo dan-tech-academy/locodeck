@@ -4,7 +4,7 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
-import { isUntold, keepLanguage, language, readTexts, readerLanguage, startLanguage, t, takeLanguage, wantedLanguage } from "./i18n.js";
+import { isUntold, keepLanguage, language, readTexts, readerLanguage, speaks, startLanguage, t, takeLanguage, wantedLanguage } from "./i18n.js";
 import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
@@ -338,6 +338,7 @@ for (const type of ["pointerover", "focusin", "click"]) {
   app.addEventListener(
     type,
     (e) => {
+      if (!speaks()) return;
       const a = e.target.closest?.('a[href^="/"]:not([hreflang])');
       const href = a?.getAttribute("href");
       if (a && hrefIn(language(), href) !== href) a.setAttribute("href", hrefIn(language(), href));

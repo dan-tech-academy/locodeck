@@ -4,7 +4,7 @@ description: Approve translations one by one or many at once, see who changed wh
 heading: Read it once. Approve it. Done.
 label: Review and QA
 summary: Approve texts and catch broken ones.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /features/qa-checks, /docs/translation-memory, /docs/ai-translation
 ---
 

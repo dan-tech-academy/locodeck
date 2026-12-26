@@ -5,7 +5,7 @@ heading: Two robots, and nobody's work lost.
 label: Sync with GitHub Actions
 summary: Push and pull without losing anyone's work.
 published: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-26
 next: /docs/github-actions, /docs/cli, /features/github-actions
 ---
 
@@ -113,7 +113,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --message "Update translations"
           git push --force origin HEAD:refs/heads/locodeck-translations
-          if [ -z "$(gh pr list --head locodeck-translations --state open --json number --jq '.[].number')" ]; then
+          if [ -z "$(gh pr list --head locodeck-translations --state open --json isCrossRepository --jq '.[] | select(.isCrossRepository | not)')" ]; then
             gh pr create --base main --head locodeck-translations --title "Update translations" --body "Translations from locodeck."
           fi
 ```

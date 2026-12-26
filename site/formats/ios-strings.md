@@ -4,7 +4,7 @@ description: Push Localizable.strings from en.lproj, translate it by hand, with 
 heading: Localizable.strings, quotes and all.
 label: iOS .strings
 summary: One .lproj folder per language.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/mobile-files, /formats/xcstrings, /features/qa-checks
 ---
 

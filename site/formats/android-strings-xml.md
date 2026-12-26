@@ -4,7 +4,7 @@ description: Push strings.xml, fill in the gaps with AI and pull every language 
 heading: strings.xml, in every language.
 label: Android strings.xml
 summary: Plurals, arrays and comments stay put.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/mobile-files, /features/ai-translation, /blog/android-plurals-strings-xml
 ---
 

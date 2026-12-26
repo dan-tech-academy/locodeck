@@ -52,12 +52,13 @@ These texts are a project on locodeck.app, where translators work on them. [One 
 - English comes from this repository. When it changes on `main`, it goes to the project, and an English text that was edited there is overwritten.
 - Translations come from the project, every weekday in a pull request. One that it lacks is taken from here.
 - A translation that changes here on `main` replaces the one there. If somebody changed it there in the meantime, theirs stays and comes back.
+- A translation of a page that lost its link, its `code` or its shape is not shown: the page has the English there until it is put right (`fits` in `worker/pages/words.ts`). The workflow finds it too, as the tests of the texts run in it.
 - Keys come from the English files. Any other key goes to the trash of the project.
 
 ## A new language
 
 1. Add a line to `LANGUAGES` in `public/js/languages.js`.
-2. Add the language to the project of locodeck, translate it there, and pull the files. A text that is still missing shows in English.
+2. Add the language to the project of locodeck, translate it there, and pull the files. `node scripts/site-texts.mjs` puts them in order and says what each lacks. A text that is missing shows in English, but the tests ask for every text of every language in the list, so nothing is forgotten.
 3. Draw its share images with `scripts/share-images.mjs`.
 
 ## Vietnamese

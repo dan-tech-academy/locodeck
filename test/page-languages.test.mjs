@@ -3,7 +3,7 @@
 // (public/locales/{pages,docs,…}/) say what the English page of today says. The routes run in this process,
 // so no server is needed; test/public-pages.test.mjs has them in a browser.
 import { allTexts } from "./speak.mjs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -12,8 +12,7 @@ import { BASE, LANGUAGES, addressIn, placeOf } from "../public/js/languages.js";
 import { speak, t } from "../public/js/i18n.js";
 import { hrefIn } from "../public/js/site.js";
 import { PATHS, library } from "../worker/pages/library.ts";
-import { pieces } from "../worker/pages/markdown.ts";
-import { markOf, textsOfPage } from "../worker/pages/words.ts";
+import { fits, markOf, textsOfPage } from "../worker/pages/words.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const read = (file) => readFileSync(new URL(file, ROOT), "utf8");
@@ -151,9 +150,9 @@ test("a language whose texts could not be read shows the page in English, and ha
   const owner = { origin: "https://elsewhere.example.com", site: { operator: "Ana Example", contact: null, country: null, status_url: null } };
   const { lead } = siteLibrary(owner).at("/docs/cli");
   assert.equal(siteLibrary(owner, "vi", { pages: {}, docs: {} }).at("/docs/cli").lead, lead);
-  const docs = { [`cli.intro.${markOf(lead)}`]: "Câu đầu." };
+  const docs = { [`cli.intro.${markOf(lead)}`]: "Câu đầu về `locodeck`." };
   const page = siteLibrary(owner, "vi", { pages: {}, docs }).at("/docs/cli");
-  assert.equal(page.lead, "Câu đầu.");
+  assert.equal(page.lead, "Câu đầu về `locodeck`.");
   // links lead to the same places of the page in every language
   assert.deepEqual(page.sections.map(({ id }) => id), siteLibrary(owner).at("/docs/cli").sections.map(({ id }) => id));
 });
@@ -177,16 +176,19 @@ test("a text keeps its key while its words stay, and gets another with other wor
   assert.equal(Object.keys(own).filter((key) => key in other).length, 2);
 });
 
-// What a text holds that is the same in every language: its code, where its links lead, and the settings.
-function fixed(text) {
-  const parts = pieces(text);
-  const inner = parts.flatMap((part) => (part.type === "link" ? part.label : [part]));
-  return {
-    code: inner.filter((part) => part.type === "code").map((part) => part.text).sort(),
-    links: parts.filter((part) => part.type === "link").map((part) => part.href).sort(),
-    settings: (text.match(/\{\{[#^/]?SITE_\w+\}\}/g) ?? []).sort(),
-  };
-}
+test("a translation that would break a page, or lead somewhere else, is not taken", () => {
+  const english = "Run `locodeck pull`, then read [the CLI](/docs/cli).";
+  assert.equal(fits(english, "Chạy `locodeck pull`, rồi đọc [CLI](/docs/cli)."), true);
+  for (const own of ["**Chạy** `locodeck pull` [CLI](/docs/cli)", "Chạy <b>`locodeck pull`</b> [CLI](/docs/cli)", "Chạy `locodeck pull [CLI](/docs/cli)", "1. Chạy `locodeck pull` [CLI](/docs/cli)", "Chạy `locodeck pull` [CLI](/docs/cli)\n\nHai", "Chạy `locodeck push` [CLI](/docs/cli)", "Chạy `locodeck pull` [CLI](javascript:location='//evil.example')", "Chạy `locodeck pull`"]) {
+    assert.equal(fits(english, own), false, own);
+  }
+  const owner = { origin: "https://flawed.example.com", site: { operator: "Ana Example", contact: null, country: null, status_url: null } };
+  const { lead } = siteLibrary(owner).at("/docs/cli");
+  mock.method(console, "error", () => {});
+  assert.equal(siteLibrary(owner, "vi", { pages: {}, docs: { [`cli.intro.${markOf(lead)}`]: "Một `dấu lẻ." } }).at("/docs/cli").lead, lead);
+  assert.match(console.error.mock.calls[0].arguments[0], /does not fit/);
+  mock.restoreAll();
+});
 
 for (const tag of others) {
   test(`the pages have every text in ${LANGUAGES[tag]}, with the same code and links in it`, () => {
@@ -196,7 +198,7 @@ for (const tag of others) {
       assert.deepEqual(Object.keys(own).filter((key) => !(key in english)), [], `${namespace}/${tag}.json has texts that no page has`);
       assert.deepEqual(Object.keys(english).filter((key) => !own[key]), [], `${namespace}/${tag}.json lacks texts`);
       for (const [key, text] of Object.entries(own)) {
-        assert.deepEqual(fixed(text), fixed(english[key]), `${key}: ${text}`);
+        assert.ok(fits(english[key], text), `${key} is no line of text with the code and links of the English: ${text}`);
         assert.doesNotMatch(text, /[–—]/, key);
       }
     }
@@ -206,10 +208,12 @@ for (const tag of others) {
     const words = { pages: textsIn("pages", tag), of: (namespace) => textsIn(namespace, tag) };
     const site = library((file) => read(`site/${file}`), { words });
     const wrong = [];
+    // these scripts say in half the characters what others say
+    const dense = /^(zh|ja|ko)\b/.test(tag) ? 2 : 1;
     for (const page of site.pages) {
       for (const [name, from, to] of [["title", 20, 60], ["description", 100, 160], ["label", 2, 30], ["summary", 5, 70]]) {
         const { length } = page[name];
-        if (length < from || length > to) wrong.push(`${page.path}: ${name} has ${length} characters, not ${from} to ${to}`);
+        if (length < from / dense || length > to / dense) wrong.push(`${page.path}: ${name} has ${length} characters, not ${from / dense} to ${to / dense}`);
       }
       // the parts that the layout of a page asks for are there in any language
       if (page.kind === "compare" && !page.hub) assert.ok(page.sections.some(({ id }) => id === "sources"), page.path);

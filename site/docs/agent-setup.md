@@ -4,7 +4,7 @@ description: Copy one prompt into Claude Code, Cursor or Codex. The agent instal
 heading: One prompt, and your repository is in.
 label: Agent setup
 summary: One prompt sets up an existing repository.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/mcp, /docs/github-actions, /blog/translate-flutter-app-claude-code
 ---
 

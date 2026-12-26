@@ -27,9 +27,9 @@ jobs:
     env:
       LOCODECK_BASE_URL: https://locodeck.app
       LOCODECK_PROJECT: loco-deck
-      LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
+      HAS_KEY: ${{ secrets.LOCODECK_API_KEY != '' }}
     steps:
-      - if: ${{ !env.LOCODECK_API_KEY }}
+      - if: env.HAS_KEY != 'true'
         run: echo "::notice::There is no secret LOCODECK_API_KEY, so nothing is synced."
 
       - uses: actions/checkout@v6
@@ -37,37 +37,60 @@ jobs:
           # the newest files, also when an old run is started again
           ref: main
 
+      # refs/locodeck/synced is what the last run left: a commit with the texts of the project, on top of the main
+      # that it read. It tells what changed here since then, however many runs were skipped or failed.
       - name: Sync
-        if: env.LOCODECK_API_KEY
+        if: env.HAS_KEY == 'true'
         env:
-          # what main was before this push; empty for the other runs
-          BEFORE: ${{ github.event.before }}
+          LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
         run: |
           locodeck() { node cli/bin/locodeck.mjs "$@"; }
-          if [ -n "$BEFORE" ] && git fetch --depth=1 origin "$BEFORE"; then node scripts/push-changed-texts.mjs "$BEFORE"; fi
           # each folder is a namespace
           for folder in public/locales/*/; do
             name=$(basename "$folder")
             locodeck push --file "public/locales/$name/en.json" --lang en --namespace "$name" --format flat-json
+          done
+          if git fetch --depth=2 origin +refs/locodeck/synced:refs/locodeck/synced; then node scripts/push-changed-texts.mjs refs/locodeck/synced; fi
+          for folder in public/locales/*/; do
+            name=$(basename "$folder")
             locodeck push --missing --prune --dir "public/locales/$name" --namespace "$name" --format flat-json
             locodeck pull --dir "public/locales/$name" --namespace "$name" --format flat-json
           done
+          node scripts/site-texts.mjs
+          git add public/locales
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --allow-empty --message "Update translations"
+          git push --quiet --force origin HEAD:refs/locodeck/synced
 
       - name: Open a pull request
+        if: env.HAS_KEY == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git add public/locales
-          if git diff --cached --quiet; then exit 0; fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit --message "Update translations"
+          # a branch of a fork can have the same name
+          open=$(gh pr list --head locodeck-translations --state open --json number,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .number')
+          if git diff --quiet HEAD^ HEAD; then
+            # both sides agree, so what an open one proposes is out of date
+            if [ -n "$open" ]; then gh pr close "$open" --comment "Both sides have the same texts now."; fi
+            exit 0
+          fi
           git push --force origin HEAD:refs/heads/locodeck-translations
-          if [ -z "$(gh pr list --head locodeck-translations --state open --json number --jq '.[].number')" ]; then
+          if [ -z "$open" ]; then
             gh pr create --base main --head locodeck-translations --title "Update translations" --body "Translations from locodeck."
           fi
 
       # a mistake in a translation turns the run red, with the pull request open
+      - uses: actions/setup-node@v6
+        if: env.HAS_KEY == 'true'
+        with:
+          node-version: 24
+          package-manager-cache: false
       - name: Check
-        if: env.LOCODECK_API_KEY
-        run: node cli/bin/locodeck.mjs qa
+        if: env.HAS_KEY == 'true'
+        env:
+          LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
+        run: |
+          node cli/bin/locodeck.mjs qa
+          npm ci
+          node --test test/texts.test.mjs test/error-texts.test.mjs test/page-languages.test.mjs

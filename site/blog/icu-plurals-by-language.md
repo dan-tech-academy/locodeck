@@ -5,7 +5,7 @@ heading: How many ways can you say three files?
 label: ICU plurals by language
 summary: 22 languages, every form, with numbers.
 published: 2026-12-23
-updated: 2026-12-24
+updated: 2026-12-26
 next: /blog/android-plurals-strings-xml, /docs/ai-translation, /features/qa-checks
 ---
 

@@ -1,10 +1,10 @@
 // The texts of the pages in site/, as the files other languages are made from (worker/pages/words.ts):
 // public/locales/<pages, docs, formats, features, compare, blog>/en.json. Run it after a page changed; a test
 // compares the files with the pages and says so. In the other languages it takes out what no page has any
-// more, and says how many texts each still lacks.
+// more, and says how many texts each still lacks. It puts the texts of every file in the order of their keys.
 //
 //   node scripts/site-texts.mjs
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { LANGUAGES, BASE } from "../public/js/languages.js";
 import { KIND_IDS, PATHS } from "../worker/pages/library.ts";
 import { namespaceOf, textsOfPage } from "../worker/pages/words.ts";
@@ -37,4 +37,16 @@ function write() {
   }
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) write();
+// The texts of the app and the emails are written in their files. A pull puts a text that is new behind the others.
+function order() {
+  const folder = new URL("public/locales/", ROOT);
+  for (const name of readdirSync(folder, { recursive: true }).filter((name) => name.endsWith(".json"))) {
+    const file = new URL(name, folder);
+    writeFileSync(file, `${JSON.stringify(sorted(JSON.parse(readFileSync(file, "utf8"))), null, 2)}\n`);
+  }
+}
+
+if (process.argv[1] === new URL(import.meta.url).pathname) {
+  write();
+  order();
+}

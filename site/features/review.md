@@ -4,7 +4,7 @@ description: Review translations next to their source, approve them with one sho
 heading: Read it. Approve it. Next.
 label: Review
 summary: See what a person has read.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/review-and-qa, /features/qa-checks, /docs/teams
 art: rows
 ---
