@@ -110,7 +110,7 @@ async function redirectOf(path, query, route) {
 const pageLanguage = document.documentElement.lang;
 let spoken = "";
 
-async function speak(path) {
+async function speak(path, route) {
   const wanted = path === page ? pageLanguage : readerLanguage();
   if (wanted !== spoken) {
     await startLanguage(wanted);
@@ -118,8 +118,7 @@ async function speak(path) {
     shell?.unmount();
     shell = null;
   }
-  // the pages in front of the app bring their own
-  if (path !== page) await loadTexts("app");
+  await loadTexts(route?.site ? "site" : "app");
 }
 
 // Kept in this browser and with the account, and the page is drawn again in it.
@@ -165,7 +164,7 @@ async function render() {
     return;
   }
   try {
-    await speak(path);
+    await speak(path, route);
   } catch (e) {
     console.warn(e);
     // without its texts a page has no words of its own
