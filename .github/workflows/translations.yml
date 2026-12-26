@@ -1,0 +1,73 @@
+# Keeps public/locales/ and the project of locodeck on locodeck.app the same, as site/docs/github-actions.md
+# describes it for everyone (docs/translations.md says what the files are). English comes from here,
+# translations come from there: what changed on main goes up, and every weekday the translations that are
+# new come back as a pull request. Without the secret LOCODECK_API_KEY it does nothing.
+name: Translations
+
+on:
+  push:
+    branches: [main]
+    paths: ["public/locales/**"]
+  schedule:
+    - cron: "41 2 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# one run at a time
+concurrency: translations
+
+jobs:
+  sync:
+    if: github.repository == 'dan-tech-academy/locodeck'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LOCODECK_BASE_URL: https://locodeck.app
+      LOCODECK_PROJECT: loco-deck
+      LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
+    steps:
+      - if: ${{ !env.LOCODECK_API_KEY }}
+        run: echo "::notice::There is no secret LOCODECK_API_KEY, so nothing is synced."
+
+      - uses: actions/checkout@v6
+        with:
+          # the newest files, also when an old run is started again
+          ref: main
+
+      - name: Sync
+        if: env.LOCODECK_API_KEY
+        env:
+          # what main was before this push; empty for the other runs
+          BEFORE: ${{ github.event.before }}
+        run: |
+          locodeck() { node cli/bin/locodeck.mjs "$@"; }
+          if [ -n "$BEFORE" ] && git fetch --depth=1 origin "$BEFORE"; then node scripts/push-changed-texts.mjs "$BEFORE"; fi
+          # each folder is a namespace
+          for folder in public/locales/*/; do
+            name=$(basename "$folder")
+            locodeck push --file "public/locales/$name/en.json" --lang en --namespace "$name" --format flat-json
+            locodeck push --missing --prune --dir "public/locales/$name" --namespace "$name" --format flat-json
+            locodeck pull --dir "public/locales/$name" --namespace "$name" --format flat-json
+          done
+
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add public/locales
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --message "Update translations"
+          git push --force origin HEAD:refs/heads/locodeck-translations
+          if [ -z "$(gh pr list --head locodeck-translations --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head locodeck-translations --title "Update translations" --body "Translations from locodeck."
+          fi
+
+      # a mistake in a translation turns the run red, with the pull request open
+      - name: Check
+        if: env.LOCODECK_API_KEY
+        run: node cli/bin/locodeck.mjs qa

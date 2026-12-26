@@ -10,6 +10,7 @@ import { readCode } from "./hardcoded.mjs";
 import { BASE, LANGUAGES, pickFromHeader, pickLanguage } from "../public/js/languages.js";
 import { hasText, language, listOf, messageParts, rich, speak, t } from "../public/js/i18n.js";
 import { html } from "../public/js/ui/dom.js";
+import { toSend } from "../scripts/push-changed-texts.mjs";
 
 const ROOT = new URL("../", import.meta.url);
 const files = (folder, kinds) =>
@@ -221,4 +222,11 @@ test("the first language somebody asks for that locodeck speaks", () => {
   assert.equal(pickFromHeader("fr, en;q=0.5, vi;q=0.8"), "vi");
   assert.equal(pickFromHeader("vi;q=0, *"), null);
   assert.equal(pickFromHeader(undefined), null);
+});
+
+test("a translation that changed here goes to locodeck, but not over what somebody wrote there", () => {
+  const before = { same: "a", changed: "b", both: "c", gone: "d" };
+  const now = { same: "a", changed: "b2", both: "c2", added: "e" };
+  assert.deepEqual(toSend(before, now, { same: "a", changed: "b", both: "c3", gone: "d" }), { changed: "b2" });
+  assert.deepEqual(toSend(before, now, { changed: "b2" }), {}, "it is there already");
 });

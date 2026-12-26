@@ -45,6 +45,15 @@ The English of these pages is written in `site/`, not in `public/locales/`. Afte
 - `node scripts/share-images.mjs vi` draws the images that a chat app shows beside a link.
 - The terms and the privacy policy say in every other language that the English text is the one that counts.
 
+## In step with locodeck
+
+These texts are a project on locodeck.app, where translators work on them. [One workflow](../.github/workflows/translations.yml) keeps both the same: each folder here is a namespace there.
+
+- English comes from this repository. When it changes on `main`, it goes to the project, and an English text that was edited there is overwritten.
+- Translations come from the project, every weekday in a pull request. One that it lacks is taken from here.
+- A translation that changes here on `main` replaces the one there. If somebody changed it there in the meantime, theirs stays and comes back.
+- Keys come from the English files. Any other key goes to the trash of the project.
+
 ## A new language
 
 1. Add a line to `LANGUAGES` in `public/js/languages.js`.
