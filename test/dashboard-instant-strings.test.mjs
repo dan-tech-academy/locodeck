@@ -1693,9 +1693,12 @@ test("a text that is put back over one whose answer was lost waits until the ser
   const { page } = s;
   await s.row("a.buy").waitFor();
   let how = "";
+  // what the page reads waits for this
+  let reads = null;
   await page.route(/\/translations(\/matrix.*)?$/, async (route) => {
     const isWrite = route.request().method() === "PUT";
     if (how === "lost" && isWrite) return route.fetch().then(() => route.abort());
+    if (!isWrite) await reads;
     if (how === "broken") return route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } });
     return route.fallback();
   });
@@ -1752,13 +1755,17 @@ test("a text that is put back over one whose answer was lost waits until the ser
   // somebody else's does, and what is typed meanwhile does not go over it
   await until(() => cellOf(s, "b.pay").locator(".unsaved").count(), (n) => n === 0);
   await putBack("b.pay", "Trả sai", "Trả tiền");
+  // the page reads a string once more after it was stored: the cell would show the new text before anything is typed over it
+  let go;
+  reads = new Promise((ok) => (go = ok));
   await world.write({ "b.pay": { vi: "Trả của Bo" } });
   await s.write("b.pay", "vi");
   await typed(s).fill("Trả của Ana");
+  go();
   await heard();
   await page.locator(".search input").click();
-  await cellOf(s, "b.pay").getByText("Trả của Bo").waitFor();
   await s.message("The text has changed");
+  await cellOf(s, "b.pay").getByText("Trả của Bo").waitFor();
   assert.equal((await world.texts("vi"))["b.pay"], "Trả của Bo");
 
   // what was given up is what somebody wants after all, once the page knows that it is there
@@ -2030,9 +2037,9 @@ test("a text waits for whoever typed it, and is not sent for somebody else who s
   await cellOf(s, "a.buy").waitFor();
   assert.deepEqual(await lostIn(s), [], "nobody else sees it");
 
-  // she is back on this page, and another tab signs in as somebody else
-  await signIn(again);
+  // she is back, on a page without texts since leaving one with them would send it, and another tab signs in as somebody else
   await goTo(s, world.slug, "/trash");
+  await signIn(again);
   await goTo(s, world.slug, "/translations?langs=vi");
   await until(() => lostIn(s), (all) => all.length === 1);
   const inOtherTab = (token) => page.evaluate((token) => localStorage.setItem("locodeck_token", token), token);
