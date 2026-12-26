@@ -1055,8 +1055,8 @@ test("what could not be stored is there again after the tab was loaded anew, unt
   await until(() => world.texts("vi"), (now) => now["c.late"] === "Trễ");
   await page.locator('.srow__form button[type="submit"]').click();
   await until(() => inTab(page), (all) => !all.length);
-  const { data } = await world.project.ok("GET", "/translations/matrix?languages=vi&limit=200");
-  assert.equal(data.find((row) => row.key === "d.seat").description, "In the bus");
+  const noted = async () => (await world.project.ok("GET", "/translations/matrix?languages=vi&limit=200")).data.find((row) => row.key === "d.seat").description;
+  assert.equal(await until(noted, (now) => now === "In the bus"), "In the bus");
 
   // one that somebody gives up does not come back
   texts.answer = broken;
