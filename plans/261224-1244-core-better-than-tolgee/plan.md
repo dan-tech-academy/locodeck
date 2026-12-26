@@ -1,4 +1,4 @@
-# The core, better than Tolgee: 0.8.0 to 0.12.0
+# The core, better than Tolgee: 0.8.0 to 0.13.0
 
 Status: in progress. 0.8.0 to 0.12.0 are live. Open: the AI measure in point 2 below, with a stronger model ([release-0.13.0.md](release-0.13.0.md))
 
@@ -7,7 +7,7 @@ Objective: ten features that a small app team uses daily, each better than Tolge
 ## Done means
 
 1. The ten features run on https://locodeck.app, on every plan, and work from the dashboard, the REST API, the CLI and the MCP server (the React package stands outside those four). Each reaches the last column of the table below.
-2. AI context: on at least 60 ambiguous strings and 4 languages, a blind AI judge picks the new version in at least 70% of the pairs that differ. The older set, 40 strings in 8 languages, is still stored in full with no placeholder lost. Not reached: 60.3% on 2026-12-24, and 61.1% on 2026-12-25 with a version that is not released, since it is hardly better than what is live ([release-0.9.0.md](release-0.9.0.md#measuring)). The older set is.
+2. AI context: on at least 60 ambiguous strings and 4 languages, a blind AI judge picks the new version in at least 70% of the pairs that differ. The older set, 40 strings in 8 languages, is still stored in full with no placeholder lost. Not reached: 60.3% on 2026-12-24, and 61.1% on 2026-12-25 with a version that is not released, since it is hardly better than what is live ([release-0.9.0.md](release-0.9.0.md#measuring)). With a frontier model for the last word it is 68.7% on a new closed set, by three judges, still short of the 70% ([release-0.13.0.md](release-0.13.0.md#measured-with-the-real-models-2026-12-25)). The older set is.
 3. CDN: an edited string changes at the public link within 60 seconds, and an older version can be brought back, measured on the live site. Measured on 2026-12-25: 20 of 20 changes, the longest 15.3 seconds at the address and 30 in a browser that had the older file; an older version was back after 8.5.
 4. Formats: sample files of each format come back without losing strings, plurals or notes.
 5. React: the package is on npm, smaller than Tolgee's when measured the same way, runs in a Next.js app, and text can be edited on a real production build with sign-in only.
@@ -40,7 +40,7 @@ Constraints: the design rules (Material Expressive, no borders, no hairlines, fe
 | 0.10.0, live | Comments, notifications, formats |
 | 0.11.0, live | CDN, comparison page |
 | 0.12.0, live | React package |
-| 0.13.0 | Claude Sonnet 5.6 for AI translation |
+| 0.13.0 | Frontier models of Anthropic, OpenAI and Google for AI translation |
 
 The npm organization came from the owner on 2026-12-25, so the React package goes out by itself and the CDN did not wait.
 

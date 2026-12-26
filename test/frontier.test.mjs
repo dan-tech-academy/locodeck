@@ -63,7 +63,7 @@ test("each maker is asked in its own format, alone, and nobody keeps the texts",
       instructions: "Translate.",
       input: "[1]",
       text: { format: { type: "json_schema", name: "translations", strict: true, schema: strict } },
-      reasoning: { effort: "low" },
+      reasoning: { effort: "medium" },
       max_output_tokens: 700,
       store: false,
       prompt_cache_options: { mode: "explicit" },
@@ -96,7 +96,7 @@ test("only a call that the connection lost may be paid, and an error about the c
   assert.deepEqual([new Error("Network connection lost."), new Error("internal error; reference = abc"), "connection reset"].map(mayBePaid), [true, true, true]);
   assert.throws(() => JSON.parse('{"content": ['), mayBePaid, "an answer that was cut off on its way");
   const fail = (error) => askFrontier(async () => { throw error; }, "main", ALL[0], { system: "", user: "", schema: () => ({}), maxTokens: 1 });
-  const shut = ["2021: Insufficient balance", "2052: Insufficient balance", "AiGatewayError: 2049: Insufficient balance", "2018: Too many requests", "2045: Spend limit exceeded", "Spending limit exceeded"];
+  const shut = ["2021: Insufficient balance", "2052: Insufficient balance", "AiGatewayError: 2049: Insufficient balance", "2018: Too many requests", "2045: Spend limit exceeded: rule 'daily' (cost limit 5 per 86400s, fixed) for openai openai/gpt-6.2-sol", "2001: Please configure AI Gateway in the Cloudflare dashboard", "Spending limit exceeded"];
   for (const message of shut) await assert.rejects(fail(new Error(message)), GatewayShut, message);
   for (const error of [gateway, policy[1]]) await assert.rejects(fail(error), (e) => e === error);
 });

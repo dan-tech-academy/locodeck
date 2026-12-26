@@ -32,7 +32,8 @@ type Format = {
   parts: (result: Result) => Part[] | undefined;
 };
 
-// All of them think first, for as long as the effort lets them, and that counts as written too.
+// All of them think first, for as long as the effort lets them, and that counts as written too. The efforts are measured:
+// OpenAI's model needs the middle one to write as well as Anthropic's does with the lowest, and still costs less.
 const FORMATS: Record<Maker, Format> = {
   anthropic: {
     provider: "anthropic",
@@ -53,7 +54,7 @@ const FORMATS: Record<Maker, Format> = {
       instructions: system,
       input: user,
       text: { format: { type: "json_schema", name: "translations", strict: true, schema: schema({ additionalProperties: false }) } },
-      reasoning: { effort: "low" },
+      reasoning: { effort: "medium" },
       max_output_tokens: maxTokens,
       // Otherwise it stores the answer. Its cache holds what it read for up to a day, also with Zero Data Retention,
       // and in this mode only what a request marks for it, which is nothing.
@@ -114,9 +115,9 @@ export class NoAnswer extends Error {}
 export class GatewayShut extends Error {}
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
-// By the number that the gateway puts before its reason: no credits (2021, 2049, 2052), too many calls (2018) and a
-// spend limit (2045). A policy, which has taken the place of spend limits, is documented with these words and no number.
-const isShut = (error: unknown) => /^(?:\w+: )?(?:2018|2021|2045|2049|2052): |spend(?:ing)? limit exceeded/i.test(messageOf(error));
+// By the number that the gateway puts before its reason: no such gateway (2001), no credits (2021, 2049, 2052), too many
+// calls (2018) and a spend limit (2045). A policy, which has taken the place of spend limits, is documented with these words and no number.
+const isShut = (error: unknown) => /^(?:\w+: )?(?:2001|2018|2021|2045|2049|2052): |spend(?:ing)? limit exceeded/i.test(messageOf(error));
 
 // What a model says to a question. Throws when it did not get to the end of an answer: one that it refused, or that
 // was cut off, is none. The gateway writes no text down, in its logs or its cache.

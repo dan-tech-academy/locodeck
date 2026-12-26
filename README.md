@@ -12,7 +12,7 @@ Open source translation management for apps. Bring the string files you have, le
 ## What it does
 
 - Files: reads and writes [19 formats](https://locodeck.app/docs/file-formats): JSON, i18next, YAML, Rails, Java .properties, .NET .resx, CSV, Excel, PO, XLIFF, and the files of Android, iOS, Flutter and Compose apps
-- AI: [fills what is missing](https://locodeck.app/docs/ai-translation) once or after every change in the dashboard. It looks at your screenshots and reads the key, your notes and what you say about your app. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP, and on your own instance [a model from Anthropic can have the last word](site/docs/self-hosting.md#give-claude-the-last-word)
+- AI: [fills what is missing](https://locodeck.app/docs/ai-translation) once or after every change in the dashboard. It looks at your screenshots and reads the key, your notes and what you say about your app. On locodeck.app, frontier models from Anthropic, OpenAI and Google have the last word, and [on your own instance they can too](https://locodeck.app/docs/self-hosting#give-a-frontier-model-the-last-word)
 - Memory: [a text you approved once fills the same text in every project](https://locodeck.app/docs/translation-memory), without AI, and TMX files go in and out
 - Glossary: [names that stay as they are, and terms with one translation](https://locodeck.app/docs/glossary)
 - Agents: an [MCP server](https://locodeck.app/docs/mcp) with sign-in for Claude, ChatGPT, Cursor and VS Code, and [one prompt](https://locodeck.app/docs/agent-setup) that sets up an existing repository

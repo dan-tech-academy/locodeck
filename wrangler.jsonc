@@ -96,6 +96,10 @@
     // (SITE_STATUS_URL) and the one its email comes from (EMAIL_FROM) are stored with `wrangler secret
     // put` too: they are not secret, but they name you, and this file is shared
     //
+    // Frontier models (worker/frontier.ts) have the last word on translations once "AI_GATEWAY" names a gateway
+    // with credits, here or stored in the same way; see "Give a frontier model the last word" in
+    // site/docs/self-hosting.md
+    //
     // Google and GitHub (worker/providers.ts) turn on once GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or
     // GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, are stored with `wrangler secret put`; see "Turn on
     // Google and GitHub" in site/docs/self-hosting.md

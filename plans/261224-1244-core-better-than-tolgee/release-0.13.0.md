@@ -1,8 +1,8 @@
 # 0.13.0: a stronger model for AI translation
 
-Status: merged to main on 2026-12-25 at the owner's word, not released. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google. Part of [plan.md](plan.md), point 2.
+Status: being released on 2026-12-26. The owner loaded the credits and asked for the three makers to be turned on. The 70% of [plan.md](plan.md), point 2, was not reached with them (68.7%), and whether to go on tuning is for the owner to decide. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google.
 
-On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account has none, so none of them could be called.
+On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account had none until the evening of that day, so the first table is that of stand-ins.
 
 ## What was measured
 
@@ -52,14 +52,42 @@ Cost of the second look for 1,000 words, reckoned from the tokens of the live ve
 
 The code, the tests and the docs are written. Two isolated reviews found defects, which are fixed: the worst lost translations when Claude was slow, let calls at the same time pass the daily limit, and took an answer that nobody could read for a yes to every draft. In the simulations of the second review as many texts are lost with a slow Claude as without Claude. No call to Claude has gone through yet: the account has no credits, and each one ends with 402. So nothing here says how good, how fast or how dear the real thing is.
 
-The comparison pages were rewritten on 2026-12-25 to win readers for locodeck, and on that occasion every page below `site/` went back to what locodeck.app does: Gemma translates, and Claude is an option of an instance with a gateway. main `61f4cf3` has been live on locodeck.app since 2026-12-25 12:58 UTC as Worker version `3251890b-55b3-4e1b-b391-c83d31ddc767`; the ways back are `736e5113-6f1b-49ad-a1d4-97f60de5c382` (`a2f381d`) and `90a13826-d627-4a5f-a0e4-4224e2310536` (0.12.0). The versions stay at 0.12.0 and `AI_GATEWAY` is not set. A third isolated review ran the code of `55a3440` and `368065a` side by side without the setting: the same daily counts over 4,000 reservations, and the same texts in 596 of 600 runs. The four others were runs of 100 texts with a model that nearly always fails, and lost fewer texts than before.
+The comparison pages were rewritten on 2026-12-25 to win readers for locodeck, and on that occasion every page below `site/` went back to what locodeck.app does: Gemma translates, and Claude is an option of an instance with a gateway. main `61f4cf3` was live on locodeck.app from 2026-12-25 12:58 UTC on, as Worker version `3251890b-55b3-4e1b-b391-c83d31ddc767`; the ways back are `736e5113-6f1b-49ad-a1d4-97f60de5c382` (`a2f381d`) and `90a13826-d627-4a5f-a0e4-4224e2310536` (0.12.0). The versions stay at 0.12.0 and `AI_GATEWAY` is not set. A third isolated review ran the code of `55a3440` and `368065a` side by side without the setting: the same daily counts over 4,000 reservations, and the same texts in 596 of 600 runs. The four others were runs of 100 texts with a model that nearly always fails, and lost fewer texts than before.
+
+The three makers went to main as `8af6cc3` and have been live on locodeck.app since 2026-12-25 as Worker version `6cb4d7df-d436-4f0f-9f9e-e98272dbfdbd`, still without `AI_GATEWAY`. The way back is `3251890b-55b3-4e1b-b391-c83d31ddc767` (`61f4cf3`). A fourth isolated review compared 1,200 runs of the translation code and 160 of its routes without the setting: the same requests, texts and daily counts. With it, 1,500 runs with models that fail lost no text and named no model wrongly. A test account on locodeck.app got its translations from Gemma, and the history says so.
+
+## Measured with the real models, 2026-12-25
+
+The owner loaded 10 USD. Gemma's drafts were the same for all. The two open sets have 80 strings in 4 languages each, so 320 texts. The share is that of the pairs that differ from 0.7.0, and "net" the texts that got better less those that got worse.
+
+| Model, effort | Set 2, GLM 5.3 | Set 2, gpt-oss-120b | Set 3, GLM 5.3 | Set 3, gpt-oss-120b | USD for 1,000 words | Median call | Slowest call |
+|---|---|---|---|---|---|---|---|
+| Gemma alone, live | 60.7%, +45 | 65.0%, +47 | 59.9%, +31 | 62.1%, +28 | | | |
+| Claude Sonnet 5.6, low | 71.6%, +116 | 70.3%, +98 | 75.6%, +97 | 71.7%, +79 | 0.32 to 0.39 | 4.2 to 5.6 s | 8.1 s |
+| GPT-6.2 Sol, medium | 73.3%, +119 | 69.9%, +95 | 72.9%, +96 | 68.7%, +72 | 0.21 | 5.1 s | 7.7 s |
+| GPT-6.2 Sol, low | 71.0%, +104 | 67.4%, +81 | 71.5%, +89 | not judged | 0.16 | 3.0 s | 4.0 s |
+| Gemini 4 Hydrogen, low | 73.8%, +90 | 70.7%, +76 | not run | not run | 0.43 | 7.5 s | 16.0 s |
+
+- Sonnet against GPT at medium, pair by pair: even for GLM (net 7 and 12 for GPT, the second with 29 of 150 pairs left out) and gpt-oss (net 1 for GPT on set 2), while Gemini, the one judge of their class that made neither, picked Sonnet (net 19 and 26). Gemini's own translations lose against Sonnet's for both open judges.
+- So the order stays Anthropic, OpenAI, Google. OpenAI's model gets the effort medium. Google's thinks the most, and is the slowest and the dearest.
+- No text went without its translation. Of 2,240 texts that a model looked at, 6 kept Gemma's draft because its answer could not be used, all with GPT on set 3. So an answer without its placeholder and a plural split over two calls are rare, and both stay as they are.
+- The credits went down by 1.65 USD where the token counts say 1.66.
+- OpenAI and Anthropic reported no cached tokens for the same question of 6,500 words asked three times. Google cached 4,650 of 6,707 tokens, as its documentation says.
+- A call that names an unknown provider ends with "7003: Invalid cf-aig-allowed-providers header", so the header reaches the gateway.
+- At a spend limit the binding throws "2045: Spend limit exceeded: rule ...", which ends the calls for that request, and Gemma did the looks. Limits of the gateway can be set over the API, policies cannot. A gateway that is not there gives 2001.
+
+The closed set decides, by a rule written down before it was opened: 80 strings, 4 languages, translated once with the default models by the code of this release; three judges, none of them made by the maker of the translations (GLM 5.3, gpt-oss-120b, Gemini 4 Hydrogen), each pair asked twice with the places changed. The new version passes if the mean of the three shares is 70% or more.
+
+The result, run once on 2026-12-25: **68.7%, so the 70% is not reached.** The three judges picked the new version in 65.1% (GLM), 69.4% (gpt-oss) and 71.5% (Gemini) of the 186 pairs that differ, and the old one in 22.3%, 28.0% and 12.0%. The rest was "same". Two pairs have no verdict of Gemini, because the budget of the trial ended. Net, 80, 77 and 110 of the 320 texts got better, and every language gained with every judge. All 320 had their last word from Sonnet, none is empty, the median call took 4.3 seconds, the slowest 7.2, and 1,000 words cost 0.37 USD. Gemma alone had 60.3% on its closed set, with other judges. The set is open from now on.
+
+A text on its own costs more: about 0.003 USD for each language, since the instructions go along with every call. So 1,000 strings of one word, saved one by one, would cost about 3 USD. The daily limits count that too.
 
 ## Before the release
 
 1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.
 2. The gateway `default`: Zero Data Retention on, logs off, and at most 5 USD a day as a second bound, by a policy ("Allow until capped" for Everyone), which has taken the place of the spend limits. A request over it is documented as "Spending limit exceeded" without a number, which worker/frontier.ts knows by its words: see what the binding throws, with a cap that is soon reached. See that a call which names an unknown provider fails, or the header does not reach the gateway.
 3. One call to each of the three, since each format is written from the docs alone: that the answer comes in the form that worker/frontier.ts reads, that the count of tokens is that of the bill, and that OpenAI and Google report no cached tokens when they are asked the same twice, with more than 4,096 tokens. From 12 January 2027 Google takes 1.25 times the price for what it writes to its cache, which the daily limits do not count.
-4. Measure each of the three on the open sets, which decides the order: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost.
+4. Measure each of the three on the open sets, which decides the order: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost. Count two kinds of wasted looks as well, both of which end in the draft: an answer that an app cannot show, such as one without its placeholder, does not go to the next model, and a plural that is split over two calls is not improved when two models answered it. If they are many, change that.
 5. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
 6. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
 7. README.md: say that frontier models have the last word on locodeck.app too.

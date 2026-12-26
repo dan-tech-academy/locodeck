@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 
-export const VERSION = "0.12.0";
+export const VERSION = "0.13.0";
 
 // Fields are assigned in the constructor rather than declared as parameter properties, so that
 // Node can load this module by stripping the types, as the tests that run without a server do.

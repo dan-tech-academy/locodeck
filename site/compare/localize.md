@@ -4,7 +4,7 @@ description: locodeck translates the string files of your app for $0, $9 or $29 
 heading: Prices you can read, from $0.
 label: locodeck vs Localize
 summary: Your own string files, for $9 a month.
-updated: 2026-12-25
+updated: 2026-12-26
 rival: Localize
 checked: 2026-12-23
 cost: A year for 5 people on Plus, and a custom plan
@@ -54,7 +54,7 @@ The whole code is open under MIT and runs on your own Cloudflare account. Locali
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | A Translation QA step before publishing |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
 | Glossary | Every plan | Yes |
-| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | Claude, GPT and DeepL, with a quality score |
+| AI translation | On locodeck.app, frontier models from Anthropic, OpenAI and Google on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | Claude, GPT and DeepL, with a quality score |
 | Self-hosting | MIT, on your Cloudflare account | Cloud-based |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://localizestatus.com/) |
 

@@ -1,6 +1,6 @@
 {
   "name": "@locodeck/react",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Shows the strings of a locodeck project in React and Next.js, with ICU plurals, and lets the people of the project change a text where it stands.",
   "keywords": [
     "i18n",
