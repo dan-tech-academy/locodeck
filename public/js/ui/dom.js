@@ -4,9 +4,21 @@ import { html } from "./markup.js";
 
 export { esc, html, raw } from "./markup.js";
 
+// what setNew() drew last in an element
+const drawn = new WeakMap();
 export function setHtml(el, markup) {
+  drawn.delete(el);
   el.innerHTML = String(markup);
   return el;
+}
+
+/** Draws `markup` unless it is what stands in `el` already, so what is read, open or focused there stays. True when it was drawn. */
+export function setNew(el, markup) {
+  const text = String(markup);
+  if (drawn.get(el) === text) return false;
+  setHtml(el, text);
+  drawn.set(el, text);
+  return true;
 }
 
 export function fragment(markup) {

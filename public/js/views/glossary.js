@@ -5,15 +5,18 @@ import { api, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { may, mayWrite, writable } from "../rights.js";
 import { termKey } from "../terms.js";
-import { projectNeeds } from "../session.js";
-import { debounce, el, fmtNumber, fold, html, nextId, setHtml } from "../ui/dom.js";
+import { projectNeeds, takenBack } from "../session.js";
+import { patch, read } from "../store.js";
+import { layered, send } from "../writes.js";
+import { debounce, el, fmtNumber, fold, html, nextId, setHtml, setNew } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
+import { enter, flip as moving } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, emptyState, fieldError, pageBar, setBusy, sure, switchButton } from "../ui/widgets.js";
-import { makerForm, wireMaker } from "./owned.js";
-import { langName, languageName, openProject } from "./shared.js";
+import { makerForm, sayBack, sayLost, wireMaker } from "./owned.js";
+import { isSameProject, langName, languageName, openProject } from "./shared.js";
 
 // from this many words on, there is a search
 const MANY = 12;
@@ -37,6 +40,15 @@ export function wordPatch(entry, now) {
 }
 
 const sameTerm = (a, b) => termKey(a) === termKey(b);
+/** The words in the order of the API. */
+const sorted = (entries) => [...entries].sort((a, b) => a.term.localeCompare(b.term, "en") || (a.id < b.id ? -1 : 1));
+
+/** A word as the API has it after a change with `patch` (worker/routes/glossary.ts), to show it before that. */
+export function patched(entry, { term = entry.term, note = entry.note, keep, translations = {} }) {
+  const texts = Object.fromEntries(Object.entries({ ...entry.translations, ...translations }).filter(([, text]) => text));
+  const keeps = keep ?? (entry.keep && !Object.values(translations).some(Boolean));
+  return { ...entry, term, note, keep: keeps, translations: keeps ? {} : texts };
+}
 
 // The words that match what was typed: by the word itself, its note or any of its translations.
 export function findWords(entries, q) {
@@ -105,6 +117,7 @@ export async function render(ctx) {
   const edits = may(project.access, "edit");
   const mine = writable(project.access, languages);
   const shut = project.languages.filter((l) => !mayWrite(project.access, l));
+  const path = projectPath(slug, "/glossary");
   let entries = data;
   let q = "";
   ctx.setTitle(t("word.glossary"), project.name);
@@ -126,18 +139,15 @@ export async function render(ctx) {
   // the row of each word, by its id; one that is open for editing is left alone until it closes
   const rows = new Map();
   const isOpen = (row) => row.classList.contains("is-open");
-  const drawn = new WeakMap();
   const paintRow = (entry) => {
     let row = rows.get(entry.id);
     if (!row) {
       row = el(html`<li class="word" data-id="${entry.id}"></li>`);
       rows.set(entry.id, row);
     }
-    const shows = JSON.stringify(entry);
-    if (!isOpen(row) && drawn.get(row) !== shows) {
-      setHtml(row, wordRow(entry, languages, { edits }));
-      drawn.set(row, shows);
-    }
+    if (isOpen(row)) return row;
+    const held = row.contains(document.activeElement) && ["data-edit", "data-more"].find((name) => document.activeElement.hasAttribute(name));
+    if (setNew(row, wordRow(entry, languages, { edits })) && held) row.querySelector(`[${held}]`)?.focus({ preventScroll: true });
     return row;
   };
   const paintTop = () => {
@@ -151,7 +161,9 @@ export async function render(ctx) {
     if (focused) top.querySelector("button")?.focus({ preventScroll: true });
   };
   const visible = () => [...list.children].filter((row) => !row.hidden);
-  const paint = () => {
+  // Words come, go and change places where somebody sees it. A search is only another view of them.
+  const paint = () => moving(visible, place);
+  const place = () => {
     const found = new Set(findWords(entries, q));
     const ids = new Set(entries.map((e) => e.id));
     for (const [id, row] of rows) {
@@ -194,125 +206,212 @@ export async function render(ctx) {
 
   // ---------- changes ----------
 
+  // A word is on the list before the server has given it an id. Until then it goes by one of its own.
+  const ids = new Map();
+  let begun = 0;
+  const idOf = (id) => ids.get(id) ?? id;
+  const isNew = (id) => idOf(id).startsWith("new:");
+  const words = layered(entries, () => {
+    entries = words.now;
+    patch(path, (kept) => ({ ...kept, data: entries.filter((e) => !isNew(e.id)) }));
+    if (!signal.aborted) paint();
+  });
   // One request at a time: every answer is the whole glossary, so an older one must not come last.
-  let before = Promise.resolve();
-  const ask = (options) => {
-    const request = before.then(() => api(projectPath(slug, "/glossary"), options));
-    before = request.catch(() => {});
-    return request.then((res) => {
-      entries = res.data;
-    });
+  const change = (of, work) => words.change(of, () => send(["glossary", slug], work));
+  const ask = (body) => api(path, { method: "PATCH", body }).then((res) => res.data);
+  // The server has a word now that went by an id of its own: its row stays the same one.
+  const settleId = (id, real) => {
+    const row = rows.get(id);
+    ids.set(id, real);
+    rows.delete(id);
+    if (!row) return;
+    row.dataset.id = real;
+    rows.set(real, row);
   };
-  const change = (body) => ask({ method: "PATCH", body });
 
-  const read = (form) => ({
+  const typed = (form) => ({
     term: form.elements.term.value.trim(),
     note: form.elements.note.value.trim(),
     keep: form.querySelector("[data-keep]")?.getAttribute("aria-checked") === "true",
     translations: Object.fromEntries(mine.map((l) => [l.tag, form.elements[`in:${l.tag}`].value.trim()])),
   });
-  const store = async (form, entry) => {
-    const now = read(form);
+  const isBlank = (form) => [...form.elements].every((f) => f.localName !== "input" || !f.value.trim());
+  const fill = (form, now) => {
+    for (const [name, text] of Object.entries({ term: now.term, note: now.note, ...Object.fromEntries(mine.map((l) => [`in:${l.tag}`, now.translations[l.tag]])) })) {
+      form.elements[name].value = text;
+      // so that the page knows it as a text that somebody typed
+      form.elements[name].dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    setKeep(form, now.keep);
+  };
+  const takenBy = (now, id) => {
+    const twin = entries.find((e) => e.id !== id && sameTerm(e.term, now.term));
+    return twin && fieldError("term", t("glossary.taken", { term: twin.term }));
+  };
+  // What a form says goes on the list at once and is sent behind it. When that fails, `back(err)` brings the
+  // form back with all that was typed.
+  const store = (form, entry, back) => {
+    const now = typed(form);
     if (!now.term) throw fieldError("term", t("glossary.needsWord"));
-    const taken = () => {
-      const twin = entries.find((e) => e.id !== entry?.id && sameTerm(e.term, now.term));
-      return twin && fieldError("term", t("glossary.taken", { term: twin.term }));
-    };
-    if (taken()) throw taken();
-    const patch = wordPatch(entry, now);
-    if (patch) await change({ set: [patch] }).catch(async (err) => {
-      // someone else changed the glossary meanwhile: the list shows what is there now
-      if (!signal.aborted && (err.status === 409 || err.status === 404)) {
-        await ask({ signal }).catch(() => {});
-        if (!signal.aborted) paint();
-        if (entry && !entries.some((e) => e.id === entry.id)) err = fieldError("term", t("glossary.gone"));
-        else err = taken() || err;
-      }
-      // the form was closed before the answer came
-      if (!form.isConnected && err.status !== 401) toastError(err, t("glossary.notSaved", { term: now.term }));
-      throw err;
-    });
+    const taken = takenBy(now, entry && idOf(entry.id));
+    if (taken) throw taken;
+    if (wordPatch(entry, now)) save(entry, entry?.id ?? `new:${++begun}`, now, back);
     return now;
+  };
+  const save = async (entry, id, now, back) => {
+    const whole = () => wordPatch(null, now);
+    const part = () => (entry ? wordPatch({ ...entry, id: idOf(id) }, now) : whole());
+    const put = (list) => {
+      const old = list.find((e) => e.id === idOf(id));
+      if (old) return sorted([...list.filter((e) => e !== old), patched(old, part())]);
+      return isNew(id) ? sorted([...list, patched({ id, term: "", note: "", keep: false, translations: {} }, whole())]) : list;
+    };
+    const adds = isNew(id);
+    try {
+      await change(put, async () => {
+        const first = isNew(id);
+        const data = await ask({ set: [first ? whole() : part()] });
+        const made = first && data.find((e) => sameTerm(e.term, now.term));
+        if (made) settleId(id, made.id);
+        return data;
+      });
+      if (adds && !signal.aborted) announce(t("glossary.added", { term: now.term }));
+    } catch (err) {
+      await notSaved(err, id, now, back, () => save(entry, id, now, back).then(() => takenBack(slug)));
+    }
+  };
+  const notSaved = async (err, id, now, back, again) => {
+    // someone else changed the glossary meanwhile: the list shows what is there now
+    if (!ctx.isLeft && (err.status === 409 || err.status === 404)) {
+      await reload().catch(() => {});
+      if (!isNew(id) && !entries.some((e) => e.id === idOf(id))) err = fieldError("term", t("glossary.gone"));
+      else err = takenBy(now, idOf(id)) || err;
+    }
+    if (!ctx.isLeft) return back(err);
+    sayLost(err, t("glossary.notSaved", { term: now.term }), { again, typed: [now.note, ...Object.values(now.translations)].filter(Boolean).join(", ") });
+  };
+  const reload = async () => {
+    const { data } = await read(path, { fresh: true, signal });
+    words.take(data);
+  };
+  const say = (form, err) => sayBack(form, err, t("glossary.notSaved", { term: form.elements.term.value.trim() }));
+
+  const setKeep = (form, on) => {
+    form.querySelector("[data-keep]")?.setAttribute("aria-checked", String(on));
+    form.querySelector(".word__langs").hidden = on;
   };
   const wireKeep = (form) => {
     const flip = form.querySelector("[data-keep]");
-    flip?.addEventListener("click", () => {
-      const on = flip.getAttribute("aria-checked") !== "true";
-      flip.setAttribute("aria-checked", String(on));
-      form.querySelector(".word__langs").hidden = on;
-    });
+    flip?.addEventListener("click", () => setKeep(form, flip.getAttribute("aria-checked") !== "true"));
   };
 
   // ---------- a new word ----------
 
   const shutNew = () => {
-    make.hidden = true;
-    make.replaceChildren();
-    paint();
+    moving(visible, () => {
+      make.hidden = true;
+      make.replaceChildren();
+      place();
+    });
     ctx.root.querySelector("[data-new]:not([disabled])")?.focus({ preventScroll: true });
   };
   const openNew = () => {
-    setHtml(make, wordForm(null, mine));
-    make.hidden = false;
-    paint();
+    moving(visible, () => {
+      setHtml(make, wordForm(null, mine));
+      make.hidden = false;
+      place();
+    });
     const form = make.querySelector("form");
+    enter(form, "drop");
+    let cleared = 0;
+    // the second press of a double click finds the form empty again
+    form.addEventListener("submit", (e) => {
+      if (!isBlank(form) || performance.now() - cleared > 500) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    });
     wireKeep(form);
     wireMaker(form, {
       signal,
       busy: t("doing.adding"),
-      send: () => store(form, null),
+      send: () => {
+        const now = typed(form);
+        return store(form, null, (err) => bringBack(now, err));
+      },
       onDone: (sent) => {
-        const { id } = entries.find((e) => sameTerm(e.term, sent.term)) || {};
-        announce(t("glossary.added", { term: sent.term }));
         if (entries.length < limit) {
-          // it stays open for the next word, with what was typed for it meanwhile
+          // it stays open for the next word
           setBusy(form.querySelector('[type="submit"]'), false);
-          const was = { term: sent.term, note: sent.note, ...Object.fromEntries(mine.map((l) => [`in:${l.tag}`, sent.translations[l.tag]])) };
-          for (const [name, text] of Object.entries(was)) if (form.elements[name].value.trim() === text) form.elements[name].value = "";
-          paint();
+          form.reset();
+          setKeep(form, false);
+          cleared = performance.now();
           form.elements.term.focus({ preventScroll: true });
         } else {
           shutNew();
-          focusWord(id);
+          focusWord(entries.find((e) => sameTerm(e.term, sent.term))?.id);
         }
-        rows.get(id)?.classList.add("in");
       },
     });
     form.elements.term.focus({ preventScroll: true });
+  };
+  // A new word that was not added is in the form again. While that is in use for the next one, it gets a form
+  // of its own on the list.
+  const bringBack = (now, err) => {
+    if (make.hidden) openNew();
+    const form = make.querySelector("form");
+    if (!isBlank(form)) return edit({ id: `new:${++begun}`, term: "", note: "", keep: false, translations: {} }, now, err);
+    fill(form, now);
+    say(form, err);
   };
   make.addEventListener("keydown", (e) => e.key === "Escape" && !e.isComposing && shutNew(), { signal });
 
   // ---------- a word that is there ----------
 
-  const focusWord = (id) => (rows.get(id)?.querySelector("[data-edit], input") || ctx.root.querySelector("[data-new]:not([disabled])"))?.focus({ preventScroll: true });
+  const focusWord = (id) => (rows.get(idOf(id))?.querySelector("[data-edit], input") || ctx.root.querySelector("[data-new]:not([disabled])"))?.focus({ preventScroll: true });
   const remove = async (entry) => {
-    const row = rows.get(entry.id);
+    const row = rows.get(idOf(entry.id));
     const near = visible();
     const next = near[near.indexOf(row) + 1] || near[near.indexOf(row) - 1];
-    row.classList.add("is-going");
-    try {
-      await change({ remove: [entry.id] });
-    } catch (err) {
-      row.classList.remove("is-going");
-      throw err;
-    }
-    if (signal.aborted) return;
-    row.classList.remove("is-open");
-    paint();
-    announce(t("glossary.deleted", { term: entry.term }));
+    row?.classList.remove("is-open");
+    const done = change(
+      (list) => list.filter((e) => e.id !== idOf(entry.id)),
+      // one that never got to the server has nothing to take away there
+      async () => (isNew(entry.id) ? undefined : ask({ remove: [idOf(entry.id)] })),
+    );
     focusWord(next?.dataset.id);
+    try {
+      await done;
+      if (!signal.aborted) announce(t("glossary.deleted", { term: entry.term }));
+    } catch (err) {
+      toastError(err, t("glossary.stillThere", { term: entry.term }));
+    }
   };
-  // The form takes the row's place.
-  const edit = (entry) => {
-    const row = rows.get(entry.id);
-    row.classList.add("is-open");
-    setHtml(row, wordForm(entry, mine, { shut }));
-    drawn.delete(row);
+  // The form takes the row's place. `now` is what was typed for a word that could not be added.
+  const edit = (entry, now = null, err = null) => {
+    const isLost = now !== null;
+    if (isLost) rows.set(entry.id, el(html`<li class="word is-open" data-id="${entry.id}"></li>`));
+    const row = rows.get(idOf(entry.id));
+    moving(visible, () => {
+      row.classList.add("is-open");
+      setHtml(row, wordForm(entry, mine, { shut }));
+    });
     const form = row.querySelector("form");
     const close = () => {
-      row.classList.remove("is-open");
-      paint();
+      moving(visible, () => {
+        row.classList.remove("is-open");
+        place();
+      });
       focusWord(entry.id);
+    };
+    // the same form again, with all that was typed in it
+    const back = (err) => {
+      const there = rows.get(idOf(entry.id)) ?? row;
+      rows.set(idOf(entry.id), there);
+      there.classList.add("is-open");
+      setHtml(there, "").append(form);
+      if (!there.isConnected) list.prepend(there);
+      paint();
+      say(form, err);
     };
     wireKeep(form);
     form.querySelector("[data-cancel]").addEventListener("click", close);
@@ -320,18 +419,16 @@ export async function render(ctx) {
       if (e.key === "Escape" && !e.isComposing) close();
     });
     const drop = form.querySelector("[data-drop]");
-    drop.addEventListener("click", async () => {
-      if (!sure(drop, t("glossary.delete", { term: entry.term }))) return;
-      setBusy(drop, true);
-      try {
-        await remove(entry);
-      } catch (err) {
-        if (signal.aborted) return;
-        setBusy(drop, false);
-        toastError(err, t("glossary.stillThere", { term: entry.term }));
-      }
-    });
-    wireMaker(form, { signal, busy: t("doing.saving"), send: () => store(form, entry), onDone: close });
+    drop.addEventListener("click", () => sure(drop, t("glossary.delete", { term: entry.term })) && remove(entry));
+    wireMaker(form, { signal, busy: t("doing.saving"), send: () => store(form, entry, back), onDone: close });
+    if (isLost) {
+      drop.remove();
+      fill(form, now);
+      list.prepend(row);
+      paint();
+      say(form, err);
+      return;
+    }
     form.elements.term.focus({ preventScroll: true });
     row.scrollIntoView({ block: "nearest" });
   };
@@ -341,7 +438,7 @@ export async function render(ctx) {
       label: t("do.moreFor", { name: entry.term }),
       items: [
         { label: t("do.edit"), icon: "pencil", onSelect: () => edit(entry) },
-        { label: t("do.delete"), icon: "trash", danger: true, ask: t("sure.ask"), onSelect: () => remove(entry).catch((err) => signal.aborted || toastError(err, t("glossary.stillThere", { term: entry.term }))) },
+        { label: t("do.delete"), icon: "trash", danger: true, ask: t("sure.ask"), onSelect: () => remove(entry) },
       ],
     });
 
@@ -349,7 +446,7 @@ export async function render(ctx) {
 
   const show = (text) => {
     q = text;
-    paint();
+    place();
     if (q) announce(t("glossary.found", { n: findWords(entries, q).length }));
   };
   const searchSoon = debounce(() => show(search.value.trim()), 120);
@@ -378,5 +475,14 @@ export async function render(ctx) {
     { signal },
   );
 
-  paint();
+  ctx.refresh = reload;
+  ctx.renew = async () => {
+    const now = await openProject(ctx, "/glossary");
+    if (!now) return true;
+    words.take(now[1].data);
+    // a form that is open goes on with the languages it began with
+    return isSameProject(project, now[0]);
+  };
+
+  place();
 }

@@ -87,9 +87,16 @@ function layerIn(host, over) {
   return layer;
 }
 
+// What an element stands in, from the inside out.
+const around = (el) => {
+  const all = [];
+  for (let x = el.parentElement; x && x !== document.body && x !== document.documentElement; x = x.parentElement) all.push(x);
+  return all;
+};
+
 // A picture of `el` where it stood, over the page. The elements around it come along as names only, for the
 // styles that hang on them. Nobody can press it, reach it or have it read out.
-function ghost(el, { at = el.getBoundingClientRect(), up = el.parentElement, display = getComputedStyle(el).display, over = false } = {}) {
+function ghost(el, { at = el.getBoundingClientRect(), up = around(el), display = getComputedStyle(el).display, over = false } = {}) {
   if (!isSeen(at)) return null;
   const copy = el.cloneNode(true);
   const inner = [...el.querySelectorAll("*")];
@@ -115,14 +122,14 @@ function ghost(el, { at = el.getBoundingClientRect(), up = el.parentElement, dis
     animation: "none",
   });
   let whole = copy;
-  for (let x = up; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
+  for (const x of up) {
     const name = x.cloneNode(false);
     name.removeAttribute("id");
     name.style.setProperty("display", "contents", "important");
     name.append(whole);
     whole = name;
   }
-  layerIn(up?.closest("dialog[open]") ?? document.body, over).append(whole);
+  layerIn(up.find((x) => x.matches("dialog[open]")) ?? document.body, over).append(whole);
   // what was scrolled stays where it was
   [...copy.querySelectorAll("*")].forEach((x, i) => {
     if (inner[i].scrollTop) x.scrollTop = inner[i].scrollTop;
@@ -171,14 +178,15 @@ const nearby = (at) => at.bottom > -300 && at.top < innerHeight + 300;
 /**
  * Runs `change`, which adds, takes away or sorts what `all()` lists, and lets each go from where it was to where
  * it is. What is new comes in as `fresh` says and what is gone leaves as `gone` says; "" for neither. An element
- * that was drawn anew is the same one when `key` says so.
+ * that was drawn anew is the same one when `key` says so. What is gone leaves while the element that it stood in
+ * is there: when the list was drawn anew as a whole, `inside` is what that stands in.
  */
-export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) => el.dataset.id || el } = {}) {
+export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) => el.dataset.id || el, inside = null } = {}) {
   if (isStill()) return change();
   const was = new Map();
   for (const el of all()) {
     const at = el.getBoundingClientRect();
-    if (nearby(at)) was.set(key(el), { el, at, up: el.parentElement, display: gone ? getComputedStyle(el).display : "" });
+    if (nearby(at)) was.set(key(el), { el, at, up: around(el), display: gone ? getComputedStyle(el).display : "" });
   }
   const answer = change();
   const now = [...all()];
@@ -195,7 +203,7 @@ export function flip(all, change, { fresh = "rise", gone = "aside", key = (el) =
     const [x, y] = [old.at.left - at.left, old.at.top - at.top];
     if (Math.abs(x) + Math.abs(y) >= 1) play(el, [{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], { time: "move", id: "flip" });
   }
-  if (gone) for (const { el, at, up, display } of was.values()) if (!el.isConnected && up?.isConnected) go(ghost(el, { at, up, display }), gone);
+  if (gone) for (const { el, at, up, display } of was.values()) if (!el.isConnected && (inside ?? up[0])?.isConnected) go(ghost(el, { at, up, display }), gone);
   return answer;
 }
 /** What moves because of `change`, without anything coming or going by itself. */

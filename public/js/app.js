@@ -255,6 +255,9 @@ function showGoing(inRail) {
   };
 }
 
+// the page that goes as soon as the next one can be drawn
+let leaving = null;
+
 // The context a view draws itself with. It ends when the page is left or drawn anew.
 function openContext(root, { path, match, query, since, served = false }) {
   const controller = new AbortController();
@@ -264,7 +267,12 @@ function openContext(root, { path, match, query, since, served = false }) {
     query,
     route: match?.route,
     signal: controller.signal,
-    // what the server said after this was asked for this visit (`follow` in store.js)
+    // Also true while the page still stands and the next one is on its way: a text that comes back to it now
+    // would be gone with it a moment later.
+    get isLeft() {
+      return controller.signal.aborted || leaving === controller;
+    },
+    // what the server said at this time or later was read for this visit (follow() and isSince() in store.js)
     since,
     served,
     setTitle: setTitle(path),
@@ -322,6 +330,7 @@ async function render() {
   if (!firstRender && current && (layout === "shell" || !route.public)) {
     if (layout === "shell" && shell?.mounted) shell.update({ section: route?.section || "", slug });
     const here = showGoing(layout === "shell");
+    leaving = current.controller;
     holdAddress(true);
     const mod = await coming?.catch(() => null);
     if (mySeq === seq) await gather(mod, match, query);
@@ -468,7 +477,8 @@ async function redraw(shown) {
   const root = old.cloneNode(false);
   shown.controller.abort();
   old.replaceWith(root);
-  const next = { ...shown, saves: false, ...openContext(root, shown) };
+  // the page that was left before this one may still be saving its text
+  const next = { ...shown, ...openContext(root, shown) };
   current = next;
   try {
     const drawing = next.mod.render(next.ctx);

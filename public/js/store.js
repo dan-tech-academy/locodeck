@@ -114,6 +114,17 @@ export async function follow(path, draw, { signal, since = Infinity } = {}) {
 }
 
 /**
+ * Keeps `data` as what is at `path`, for what no GET answers: a thing that takes a POST to read, or that a page
+ * worked out from many answers. Such a path has a # in it, and is only read while it is kept.
+ */
+export function keep(path, data) {
+  look(path);
+  const e = entry(path);
+  Object.assign(e, { said: JSON.stringify(data), over: [], at: Date.now(), wrong: false, error: null });
+  lay(e);
+}
+
+/**
  * Changes what is kept, for a change that is on show before the server has said it. With `sent`, the promise of its
  * request, it stays over every answer from before the server had it, and is taken out when that fails. `change`
  * can run again over another answer, so it says how something is now, and not by how much it differs.
@@ -140,7 +151,7 @@ export function patch(path, change, sent = null) {
 }
 
 // a path itself, and what is below it or asks it for a part
-const isUnder = (path, start) => !start || path === start || path.startsWith(`${start}/`) || path.startsWith(`${start}?`);
+const isUnder = (path, start) => !start || path === start || ["/", "?", "#"].some((end) => path.startsWith(start + end));
 
 /** What is under `start`, or only `start` itself, may be out of date, also what is on its way. */
 export function outdate(start = "", { only = false } = {}) {
