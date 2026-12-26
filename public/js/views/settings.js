@@ -552,6 +552,9 @@ export async function render(ctx) {
         if (e.key !== "Escape") return;
         input.value = stored();
         dropText(place);
+        // the same words are a new text when they are typed again
+        lost = null;
+        isRefused = false;
         check();
       },
       { signal },

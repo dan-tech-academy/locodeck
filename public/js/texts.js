@@ -126,6 +126,7 @@ export const letGo = (cell) => {
   if (cell && !cell.running) drop(cell);
 };
 export const forgetTexts = () => cells.clear();
+export const forgetTextsOf = (user, slug) => textsOf(user, slug).forEach(drop);
 
 function go(cell) {
   pageOf(cell)?.sending(cell);
@@ -199,6 +200,8 @@ const run = (cell) =>
       try {
         await sendNow(cell);
       } catch (err) {
+        // it was let go of with its project
+        if (cells.get(idOf(cell)) !== cell) return false;
         // what was typed since can have been typed over a text that is not there any more
         if (cell.wanted !== wanted) {
           cell.wanted = { ...cell.wanted, looks: true };

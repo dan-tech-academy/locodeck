@@ -2053,6 +2053,66 @@ test("a text waits for whoever typed it, and is not sent for somebody else who s
   await s.close();
 });
 
+test("what waits in a project is let go of when whoever typed it leaves the project, and stays for anybody else", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const [bo, linh] = [await world.join("bo", "translate"), await world.join("linh", "translate")];
+  const s = await open(bo, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  // whoever signs in ends the session that the browser had
+  const signedIn = async ({ email }) => (await call(null, "POST", "/v1/auth/login", { email, password: "password123" })).body.token;
+  const [reads, first, again] = [await signedIn(world.owner), await signedIn(world.owner), await signedIn(world.owner)];
+  const stored = async () => (await world.project.ok("GET", "/translations/matrix?languages=vi&limit=200", undefined, reads)).data.find((r) => r.key === "a.buy").translations.vi.text;
+  const signIn = (token) =>
+    page.evaluate(async (token) => {
+      const { getMe, startSession } = await import("/js/session.js");
+      startSession(token);
+      await getMe();
+    }, token);
+  const texts = await refusing(page);
+  const type = async (text) => {
+    texts.answer = "gone";
+    await s.write("a.buy", "vi");
+    await typed(s).fill(text);
+    await page.locator(".search input").click();
+    await until(() => lostIn(s), (all) => all.length === 1);
+  };
+  const leave = async () => {
+    await page.evaluate(() => (location.hash = "#/projects"));
+    await page.locator(`.view:not([inert]) [data-action="more"][data-slug="${world.slug}"]`).click();
+    await page.getByRole("menuitem", { name: "Leave" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Leave" }).click();
+    await until(() => page.locator(`.view:not([inert]) [data-slug="${world.slug}"]`).count(), (n) => n === 0);
+  };
+
+  await type("Lời riêng của Bo");
+  assert.equal(await asksToStay(page), true);
+  await leave();
+  // it was sent once more as its page was left, and nothing is lost with the tab once that is over
+  assert.equal(await until(() => asksToStay(page), (is) => !is), false);
+  texts.answer = null;
+  texts.sent.length = 0;
+  await online(page);
+  await page.waitForTimeout(800);
+  assert.deepEqual(texts.sent, []);
+
+  // what the owner typed in the same tab is still there after somebody else left the project from it
+  await signIn(first);
+  await goTo(s, world.slug, "/translations?langs=vi");
+  await cellOf(s, "a.buy").waitFor();
+  await type("Lời riêng của Ana");
+  await goTo(s, world.slug, "/trash");
+  await s.message("Didn’t save");
+  await signIn(linh.token);
+  await leave();
+  texts.answer = null;
+  await signIn(again);
+  await goTo(s, world.slug, "/translations?langs=vi");
+  assert.equal((await until(() => lostIn(s), (all) => all.length === 1)).length, 1);
+  await page.locator('[data-action="save-again"]').click();
+  assert.equal(await until(stored, (text) => text !== "Mua vé"), "Lời riêng của Ana");
+  await s.close();
+});
+
 test("a text that is stored to be put right stays when that fails, also behind the next page, and is said once", { skip: SKIP, timeout: 90_000 }, async () => {
   const world = await newWorld({ "a.sum": { en: "Total:", vi: "Tổng cộng: " }, "b.pay": { en: "Pay" } });
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });

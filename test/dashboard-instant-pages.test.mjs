@@ -423,6 +423,17 @@ test("a text of the settings that was refused goes over no newer one when the pa
   assert.equal(await back(), "Mine", "it still waits for a press");
   await now(page, "[data-about] button").click();
   await holds(about, (text) => text === "Mine");
+
+  // one that was taken back with Escape is gone, and the same words typed again are a new text
+  refused.push(true);
+  await field.fill("Fourth");
+  await now(page, "[data-about] button").click();
+  await holds(kept, (all) => all !== null);
+  await field.press("Escape");
+  assert.deepEqual([await field.inputValue(), await kept()], ["Mine", null]);
+  await field.fill("Fourth");
+  await leave();
+  assert.equal(await about(), "Fourth");
   await s.close();
 });
 

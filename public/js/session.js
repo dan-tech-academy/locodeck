@@ -3,7 +3,7 @@
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
 import { isUntold, keepLanguage, readerLanguage, t } from "./i18n.js";
 import { forget, isSince, isWrong, outdate, patch, read } from "./store.js";
-import { forgetTexts } from "./texts.js";
+import { forgetTexts, forgetTextsOf } from "./texts.js";
 import { allSent } from "./writes.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
@@ -198,10 +198,12 @@ export function renameProject(slug, name, sent) {
 }
 
 // After a project is deleted or left: drop it from both caches and notify once, so listeners see it as
-// unknown from the project list instead of asking the server for it. What could not be stored in it goes too, or it
-// would be in the fields of another project that gets the same address.
+// unknown from the project list instead of asking the server for it. What whoever is here typed in it and could not
+// store goes too, or it would be in the fields of another project that gets the same address. What somebody else
+// typed in this tab stays theirs.
 export function forgetProject(slug) {
-  for (const [place] of keptTexts()) if (place[1] === slug) dropText(place);
+  forgetTextsOf(writer, slug);
+  for (const [place] of keptTexts()) if (place[0] === writer && place[1] === slug) dropText(place);
   forget(projectPath(slug));
   patch(LIST, (list) => void (list.data = list.data.filter((p) => p.slug !== slug)));
   outdate(LIST, { only: true });
