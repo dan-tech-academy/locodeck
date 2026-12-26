@@ -43,6 +43,9 @@
 .src__say > .flawed { color: var(--on-surface-variant); }
 .src__say > .flawed--error { color: var(--on-error-container); }
 
+/* a new string that came back stands before the next one */
+.newrow + .newrow { margin-top: 20px; }
+
 /* a text that was typed and is not stored, and what went wrong under it */
 .cell.is-unsaved, .unsaved { background: var(--error-container); color: var(--on-error-container); }
 .unsaved { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 4px; padding: 8px 8px 8px 14px; border-radius: 12px; }

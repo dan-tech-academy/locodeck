@@ -6,8 +6,8 @@ import { api, projectPath } from "./api.js";
 import { send } from "./writes.js";
 
 // `user`, `slug`, `key_id` and `tag` name a cell, so nobody else who signs in here comes upon its text. →
-// { …, name, stored, wanted, err, isAgain }: `name()` answers with what the API calls the string, { namespace, key }, once
-// nothing changes that any more, `stored` is the text as the server has it, { text, state, mt, updated_at }, and
+// { …, name, stored, wanted, err, isAgain }: `name()` answers with what the API calls the string by then, { namespace,
+// key }, `stored` is the text as the server has it, { text, state, mt, updated_at }, and
 // `wanted` what it should have, { text, approved }. `approved` is null when that is not decided along with the text.
 // `isAgain` says that it was refused before.
 const cells = new Map();
@@ -71,8 +71,8 @@ async function run(cell) {
   while (!isTaken(cell)) {
     const { wanted } = cell;
     try {
-      await send(["text", idOf(cell)], async () => {
-        const { namespace, key } = await cell.name();
+      await send(["string", slug, cell.key_id], async () => {
+        const { namespace, key } = cell.name();
         const isNew = wanted.text !== (cell.stored.text ?? "");
         if (isNew) {
           await api(projectPath(slug, "/translations"), { method: "PUT", body: { namespace, key, language: tag, text: wanted.text } });

@@ -333,3 +333,260 @@ test("texts that found no network are sent when it is back, and wait until then"
   await until(() => asksToStay(page), (is) => !is);
   await s.close();
 });
+
+// Lets every request to the API that `isIt(method, path)` says fail while there is an answer for it.
+const failing = async (page, isIt) => {
+  const state = { answer: null };
+  await page.route(/\/v1\//, async (route) => {
+    const request = route.request();
+    if (!state.answer || !isIt(request.method(), new URL(request.url()).pathname)) return route.fallback();
+    await new Promise((go) => setTimeout(go, LAG));
+    const { answer } = state;
+    return answer === "gone" ? route.abort() : route.fulfill({ status: answer?.status ?? 500, json: { error: { code: answer?.code ?? "internal", message: answer?.message ?? "Something went wrong" } } });
+  });
+  return state;
+};
+// what is on the page, without the pictures of what just left it
+const really = (s, sel) => s.page.evaluate((sel) => [...document.querySelectorAll(sel)].filter((x) => !x.closest(".ghosts")).map((x) => x.innerText.replace(/\s+/g, " ").trim()), sel);
+const keysOf = (s) => really(s, ".srow[data-id] .src__key");
+const fromMenu = async (s, key, what) => {
+  await s.row(key).locator('[data-action="more"]').click();
+  await s.page.getByRole("menuitem", { name: what }).click();
+};
+
+test("a string leaves the list with the press that deletes it, and is back with the press on Undo", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  let api;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => method === "DELETE" || path.endsWith("/undo")))) });
+  const { page } = s;
+  const counts = () => s.texts('[data-filter="all"], [data-filter="missing"], [data-filter="review"]');
+  assert.deepEqual(await counts(), ["All 4", "Missing 2", "Review 2"]);
+  await fromMenu(s, "b.pay", "Delete");
+  assert.deepEqual(await keysOf(s), ["a.buy", "c.late", "d.seat"]);
+  assert.deepEqual(await counts(), ["All 3", "Missing 2", "Review 1"]);
+  assert.equal(await s.focused(), "More for c.late", "the keyboard goes on with the next one");
+  assert.match(await s.message("In the trash"), /b\.pay Undo/);
+  // pressed before the server has answered
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await keysOf(s), ["a.buy", "b.pay", "c.late", "d.seat"], "it is at its place again");
+  assert.deepEqual(await counts(), ["All 4", "Missing 2", "Review 2"]);
+  assert.equal(await s.focused(), "More for b.pay");
+  await s.message("1 string back");
+  assert.equal((await world.texts("vi"))["b.pay"], "Trả tiền");
+  assert.equal((await world.project.ok("GET", "/trash")).total, 0);
+
+  // what is typed in it goes along, and comes back with it
+  await s.write("c.late", "vi");
+  await typed(s).fill("Muộn");
+  await fromMenu(s, "c.late", "Delete");
+  assert.deepEqual(await keysOf(s), ["a.buy", "b.pay", "d.seat"]);
+  await until(() => world.project.ok("GET", "/trash"), (trash) => trash.total === 1);
+  await s.undo("1 string back");
+  await until(() => world.texts("vi"), (now) => now["c.late"] === "Muộn");
+  assert.match(await cellOf(s, "c.late").innerText(), /Muộn/);
+
+  // a delete that fails, and an undo that does
+  api.answer = { status: 500 };
+  await fromMenu(s, "a.buy", "Delete");
+  assert.deepEqual(await keysOf(s), ["b.pay", "c.late", "d.seat"]);
+  assert.match(await s.message("Didn’t delete"), /Something went wrong/);
+  assert.deepEqual(await keysOf(s), ["a.buy", "b.pay", "c.late", "d.seat"]);
+  assert.equal(await page.locator(".toast:not(.is-leaving)", { hasText: "In the trash" }).count(), 0, "it is not said to be in the trash any more");
+  api.answer = null;
+  await fromMenu(s, "a.buy", "Delete");
+  await until(() => world.project.ok("GET", "/trash"), (trash) => trash.total === 1);
+  api.answer = "gone";
+  await page.locator(".toast:not(.is-leaving) [data-toast-action]").last().click();
+  assert.deepEqual(await keysOf(s), ["a.buy", "b.pay", "c.late", "d.seat"]);
+  await s.message("Didn’t undo");
+  await until(() => keysOf(s), (keys) => keys.length === 3);
+  await s.close();
+});
+
+test("a new string, another key, a note and tags are there at once, and what was typed comes back when they are refused", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  let api;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => /\/keys(\/|$)/.test(path) && method !== "GET"))) });
+  const { page } = s;
+  const input = (name, form = ".srow__form") => page.locator(`${form} [name="${name}"]`);
+  const news = "[data-new] .newrow:last-child";
+  await page.locator('[data-action="new"]').click();
+  await input("text", news).fill("Window seat");
+  await page.keyboard.press("Enter");
+  assert.deepEqual((await keysOf(s)).slice(0, 2), ["window_seat", "a.buy"]);
+  assert.equal(Object.keys(await world.texts("vi")).length, 4, "the server has not answered yet");
+  assert.match(await cellOf(s, "window_seat", "en").innerText(), /Window seat/);
+  // the next one is typed while the first is on its way, and a press on the first waits for it
+  assert.equal(await page.evaluate(() => document.activeElement.name), "text");
+  await page.keyboard.type("Aisle seat");
+  await page.keyboard.press("Enter");
+  await s.row("window_seat").locator('[data-nav="vi"]').click();
+  await typed(s).fill("Ghế cạnh cửa sổ");
+  await page.keyboard.press("Control+Enter");
+  await until(() => world.texts("en"), (now) => now.window_seat === "Window seat" && now.aisle_seat === "Aisle seat");
+  await until(() => world.texts("vi"), (now) => now.window_seat === "Ghế cạnh cửa sổ");
+
+  // one that is refused comes back into its form, before what is typed there by now
+  api.answer = { status: 409, code: "conflict", message: "There is a string with this key" };
+  await input("key", news).fill("a.buy");
+  await input("text", news).fill("Buy it");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("b.next");
+  await page.locator(".newrow .oops:not([hidden])").waitFor();
+  assert.deepEqual(await page.locator('[data-new] [name="key"]').evaluateAll((all) => all.map((x) => x.value)), ["a.buy", "b.next"]);
+  assert.equal(await page.locator('[data-new] [name="text"]').first().inputValue(), "Buy it");
+  assert.equal(await page.evaluate(() => document.activeElement.value), "b.next");
+  assert.equal((await keysOf(s)).filter((key) => key === "a.buy").length, 1);
+  api.answer = null;
+  await input("key", "[data-new] .newrow:first-child").fill("a.again");
+  await page.keyboard.press("Enter");
+  await until(() => world.texts("en"), (now) => now["a.again"] === "Buy it");
+  await page.locator('[data-action="new"]').click();
+
+  // the form of a string
+  await fromMenu(s, "b.pay", "Edit");
+  await input("key").fill("b.paid");
+  await input("description").fill("On the last page");
+  await page.locator(".srow__form .tagfield input").fill("ios");
+  await input("text").fill("Pay now");
+  await input("key").press("Enter");
+  assert.equal(await page.locator(".srow__form").count(), 0);
+  assert.match(await cellOf(s, "b.paid", "en").innerText(), /b\.paid\s+Pay now\s+On the last page\s+ios/);
+  assert.equal(await s.focused(), "More for b.paid");
+  // a text that is typed meanwhile finds the string under its new name
+  await s.write("b.paid", "vi");
+  await typed(s).fill("Trả ngay");
+  await page.keyboard.press("Control+Enter");
+  await until(() => world.texts("vi"), (now) => now["b.paid"] === "Trả ngay");
+  assert.equal((await world.texts("en"))["b.paid"], "Pay now");
+  assert.ok(!("b.pay" in (await world.texts("en"))), "nothing was made anew under the old one");
+  api.answer = { status: 409, code: "conflict", message: "There is a string with this key" };
+  await fromMenu(s, "b.paid", "Edit");
+  await input("key").fill("d.seat");
+  await input("description").fill("Somewhere else");
+  await input("key").press("Enter");
+  assert.equal(await s.row("b.paid").count(), 0);
+  await page.locator(".srow__form .oops:not([hidden])").waitFor();
+  assert.equal(await s.row("b.paid").count(), 1, "it has its name again");
+  assert.deepEqual([await input("key").inputValue(), await input("description").inputValue()], ["d.seat", "Somewhere else"]);
+  assert.equal(await page.evaluate(() => document.activeElement.name), "key");
+  await s.close();
+});
+
+test("comments come, change and go at once, and one that is not sent is in its field again", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  let api;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => /\/comments(\/|$)/.test(path) && method !== "GET"))) });
+  const { page } = s;
+  const stored = async () => (await world.project.ok("GET", "/comments?key=a.buy")).data;
+  const threads = page.locator(".cell--open .thread");
+  const lines = () => really(s, ".cell--open .said [data-text], .cell--open .said__text.muted");
+  const field = page.locator(".cell--open .threads > .say textarea");
+  await s.write("a.buy", "vi");
+  await page.locator(".cell--open .threads__flip").click();
+  await field.waitFor();
+  await field.fill("Is this a button?");
+  await page.keyboard.press("Control+Enter");
+  assert.deepEqual(await lines(), ["Is this a button?"]);
+  assert.equal(await field.inputValue(), "");
+  assert.equal((await stored()).length, 0, "the server has not answered yet");
+  assert.equal(await page.locator(".threads__flip b").innerText(), "1");
+  await until(stored, (all) => all.length === 1);
+  await until(() => threads.first().evaluate((node) => node.inert), (is) => !is);
+
+  await threads.locator(".say textarea").fill("Yes");
+  await page.keyboard.press("Control+Enter");
+  assert.deepEqual(await lines(), ["Is this a button?", "Yes"]);
+  await until(stored, (all) => all[0].comments.length === 2);
+  await until(() => threads.locator(".said").last().evaluate((node) => node.inert), (is) => !is);
+  await threads.locator('[data-talk="edit"]').last().click();
+  await threads.locator(".said textarea").fill("Yes, on the first page");
+  await page.keyboard.press("Control+Enter");
+  assert.deepEqual(await lines(), ["Is this a button?", "Yes, on the first page"]);
+  assert.equal(await s.focused(), "Edit");
+  await until(stored, (all) => all[0].comments[1].text === "Yes, on the first page");
+
+  await threads.locator('[data-talk="resolve"]').click();
+  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 0);
+  assert.equal(await page.locator(".threads__flip b").innerText(), "");
+  await until(stored, (all) => Boolean(all[0].resolved_at));
+  await page.locator('.cell--open [data-talk="settled"]').click();
+  await threads.locator('[data-talk="resolve"]').click();
+  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 1);
+  await until(stored, (all) => !all[0].resolved_at);
+
+  // nothing of this gets through now
+  api.answer = { status: 500 };
+  await threads.locator('[data-talk="resolve"]').click();
+  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 0);
+  await threads.locator(".oops:not([hidden])").first().waitFor();
+  assert.equal(await page.locator(".cell--open [data-open] .thread").count(), 1);
+  await field.fill("One more");
+  await page.keyboard.press("Control+Enter");
+  assert.equal((await lines()).length, 3);
+  await field.pressSequentially("Another");
+  await page.locator(".cell--open .threads > .say .oops:not([hidden])").waitFor();
+  assert.equal(await field.inputValue(), "Another\n\nOne more");
+  assert.equal((await lines()).length, 2);
+  await field.fill("");
+  await threads.locator('[data-talk="delete"]').last().click();
+  await page.waitForTimeout(400);
+  await threads.locator('[data-talk="delete"]').last().click();
+  assert.deepEqual(await lines(), ["Is this a button?"]);
+  await until(lines, (all) => all.length === 2);
+  assert.match(await threads.innerText(), /Something went wrong/);
+  api.answer = null;
+  await threads.locator('[data-talk="delete"]').last().click();
+  await page.waitForTimeout(400);
+  await threads.locator('[data-talk="delete"]').last().click();
+  assert.deepEqual(await lines(), ["Is this a button?"]);
+  await until(stored, (all) => all[0].comments.length === 1);
+  await s.close();
+});
+
+test("what comes back from the trash leaves it at once, and is there again when it did not", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  for (const key of ["a.buy", "b.pay", "c.late"]) await world.project.ok("DELETE", `/keys/${key}?namespace=default`);
+  let api;
+  const s = await open(world.owner, world.slug, "/trash", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => path.endsWith("/trash/restore")))) });
+  const { page } = s;
+  const keys = () => really(s, ".gone[data-id] .src__key");
+  await until(keys, (now) => now.length === 3);
+  assert.deepEqual(await keys(), ["c.late", "b.pay", "a.buy"]);
+  const back = (key) => page.getByRole("button", { name: `Restore ${key}` }).click();
+  await back("b.pay");
+  assert.deepEqual(await keys(), ["c.late", "a.buy"]);
+  assert.equal(await s.focused(), "Restore a.buy");
+  assert.equal(await page.locator(".toast").count(), 0, "nothing is said before the server has done it");
+  await s.message("1 string back");
+  assert.equal((await world.project.ok("GET", "/trash")).total, 2);
+  api.answer = "gone";
+  await back("a.buy");
+  assert.deepEqual(await keys(), ["c.late"]);
+  await until(keys, (now) => now.length === 2);
+  assert.deepEqual(await keys(), ["c.late", "a.buy"]);
+  assert.equal(await page.locator(".toast--error").count(), 1);
+  await s.close();
+});
+
+test("a finding that is ignored goes at once, and is there again when that is refused", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld({ "a.sum": { en: "Pay {sum}", vi: "Trả" } });
+  let api;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, mayFail: true, before: async (page) => (await slowly(page), (api = await failing(page, (method, path) => method !== "GET" && path.includes("/ignore")))) });
+  const { page } = s;
+  const flaw = page.locator(".cell--open [data-flaw]");
+  await s.write("a.sum", "vi");
+  await flaw.first().waitFor();
+  api.answer = { status: 500 };
+  await flaw.locator('[data-do="ignore"]').click();
+  assert.equal(await flaw.count(), 0);
+  await flaw.first().waitFor();
+  assert.match(await page.locator(".cell--open .oops:not([hidden])").first().innerText(), /Something went wrong/);
+  api.answer = null;
+  await flaw.locator('[data-do="ignore"]').click();
+  assert.equal(await flaw.count(), 0);
+  await s.message("Ignored");
+  await page.keyboard.press("Escape");
+  assert.equal(await cellOf(s, "a.sum").locator(".flawed").count(), 0);
+  await s.close();
+});

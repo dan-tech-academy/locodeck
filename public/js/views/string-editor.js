@@ -181,13 +181,12 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
 // "cancel", "leave", "save" or "approve".
 export function stringEditor(options) {
   if (!options.mayWrite) return stringReader(options);
-  const { slug, row, tag, base, name, said, isBase, mayReview, me, signal, typed, kept, store, save, fill, fix, ignore, recall, look, talk, onDone } = options;
+  const { slug, row, tag, base, name, said, isBase, most, mayReview, me, signal, typed, kept, store, save, fill, fix, ignore, recall, look, talk, onDone } = options;
   let { data: held, slips, words } = options;
   let busy = null;
   let over = false;
   const holes = isBase ? [] : placeholdersOf(row.base_text);
   const canFill = Boolean(fill) && Boolean(row.base_text);
-  const most = row.max_length || 0;
   const box = el(html`<form class="cell cell--open ${langClass(tag)}" novalidate tabindex="-1" aria-label="${said}, ${row.key}">
     <div class="cell__head">
       <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate" data-when></span>
@@ -445,16 +444,19 @@ export function stringEditor(options) {
         fail(null);
         // a button that waits lets go of the keyboard, and a cell without it closes
         if (isHere()) area.focus({ preventScroll: true });
-        setBusy(btn, true);
-        ignore(finding).then(
-          // it goes at once, also while the others wait for what is typed
-          () => shownSlips.includes(finding) && showSlips(shownSlips.filter((it) => it !== finding)),
-          (err) => {
-            setBusy(btn, false);
-            if (box.isConnected) fail(err);
-            else toastError(err, t("editor.ignoreFailed"));
-          },
-        );
+        const found = slips;
+        slips = found.filter((it) => it !== finding);
+        const left = slips;
+        // it goes at once, also while the others wait for what is typed
+        showSlips(shownSlips.filter((it) => it !== finding));
+        ignore(finding).catch((err) => {
+          if (!box.isConnected) return toastError(err, t("editor.ignoreFailed"));
+          if (slips === left) {
+            slips = found;
+            showSlips();
+          }
+          fail(err);
+        });
         break;
       }
       case "fill":

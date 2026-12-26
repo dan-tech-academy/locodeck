@@ -6,14 +6,14 @@ import { navigate, setQuery } from "../router.js";
 import { baseLanguage, getMe, invalidateProject, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
 import { isKept, isWrong, patch, read } from "../store.js";
 import { letGo, sendAgain, showTexts, storeText, textAt, textsOf } from "../texts.js";
-import { allSent, writing } from "../writes.js";
+import { allSent, send, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { flip } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, bones, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
+import { announce, bones, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, showErrorBox, showFormError } from "../ui/widgets.js";
 import { isPlanLimit, parseWholeNumber } from "../plans.js";
 import { may, mayWrite, writable } from "../rights.js";
 import { addString, composing, fillAllMarkup, fillAllState, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, patiently, sameAsTag, stringsHref, swapControl, withHoles, wordsIn } from "./shared.js";
@@ -329,6 +329,11 @@ export async function render(ctx) {
     const cell = textAt({ user: me?.id, slug, key_id: row.key_id, tag });
     return cell?.err ? cell : null;
   };
+  // What was changed in the form of a string and is on its way, over what the server has.
+  const edited = new Map();
+  const seen = (row) => (edited.has(row) ? Object.assign({ ...row }, ...edited.get(row)) : row);
+  // writes to one string go one after the other, so each finds it under the name that it has by then (texts.js)
+  const queueOf = (row) => ["string", slug, row.key_id];
   const isOutdone = (cell, row) => (cell.stored.text ?? "") !== textOf(row, cell.tag);
   const unsaved = (row, tag) => {
     const cell = lostText(row, tag);
@@ -547,8 +552,8 @@ export async function render(ctx) {
       const said = talk.at(row, base.tag);
       const lost = unsaved(row, base.tag);
       // the text that was typed stands there, also while it is not stored
-      const shown = lost ? { ...row, base_text: lost.wanted.text } : row;
-      draw(source, [nsLabel(row), row.key, shown.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag), said, lost?.err.message], () => sourceMarkup(shown, picture, editing, words, said, lost));
+      const now = lost ? { ...seen(row), base_text: lost.wanted.text } : seen(row);
+      draw(source, [nsLabel(now), now.key, now.base_text, now.description, picture, q, editing, words, now.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag), said, lost?.err.message], () => sourceMarkup(now, picture, editing, words, said, lost));
     }
     paintPick(row, line);
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
@@ -764,8 +769,15 @@ export async function render(ctx) {
     for (const r of page.data) r.issues = { ...r.issues, [base.tag]: issues.get(`${r.namespace} ${r.key}`) || [] };
     return page;
   };
+  // The strings that were deleted here, each with when the server did that: a list that was asked for before
+  // still has them.
+  const gone = new Map();
+  // of these, the ones that the server still has: a text that is typed in one is on its way before that
+  const going = new Map();
+  const rowNamed = (id) => byId.get(id) ?? going.get(id);
+  // those that somebody took back and that the server does not have yet
+  const returning = new Set();
   // What was changed here goes into what is kept as well, so the page opens again as it was left.
-  const gone = new Set();
   ctx.signal.addEventListener(
     "abort",
     () => {
@@ -897,9 +909,9 @@ export async function render(ctx) {
   };
   // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
   // would be gone without a word. For another list a form in which nothing was typed is let go.
-  const inUse = (how) => rows.filter((row) => open?.row === row || forms.get(row)?.typed() || [base.tag, ...shown].some((tag) => unsaved(row, tag)) || (how !== "new" && forms.has(row)));
+  const inUse = (how) => rows.filter((row) => open?.row === row || row.made || returning.has(row) || forms.get(row)?.typed() || [base.tag, ...shown].some((tag) => unsaved(row, tag)) || (how !== "new" && forms.has(row)));
   const take = (got, how, askedAt) => {
-    const now = got.map((r) => merge(r, askedAt));
+    const now = got.filter((r) => !(gone.get(r.key_id) > askedAt)).map((r) => merge(r, askedAt));
     if (how === "more") {
       const have = new Set(rows);
       rows = [...rows, ...now.filter((r) => !have.has(r))];
@@ -981,14 +993,15 @@ export async function render(ctx) {
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
 
   const refreshStats = async () => {
-    const of = ns;
     try {
-      const before = moves;
+      // they count what is stored
+      if (writing()) await allSent();
+      const [of, before] = [ns, moves];
       const now = await patiently(() => read(projectPath(slug, statsPath()), { signal: ctx.signal, fresh: true }), { going: () => !ctx.signal.aborted });
       // figures of a namespace that is not the one shown any more
       if (ctx.signal.aborted || of !== ns) return;
-      // something was changed since, which they may not know of
-      if (before !== moves || textsOf(me?.id, slug).some((cell) => !cell.err)) refreshStatsSoon();
+      // something was changed since, which they do not know of
+      if (before !== moves || writing()) refreshStatsSoon();
       else takeStats(now);
     } catch {
       // the figures stay as they are
@@ -1081,17 +1094,18 @@ export async function render(ctx) {
 
   // ---------- changes ----------
 
+  // one text more or less in the figures of a language
+  const tally = (l, is, n) => {
+    for (const [field, isIn] of [["translated", is !== "missing" && is !== "loading"], ["reviewed", is === "reviewed"], ["machine", is === "machine"]]) if (isIn) l[field] = Math.max(0, (l[field] || 0) + n);
+  };
   // Moves the figures along at once; the server's own follow a moment later.
   const moveFigures = (row, tag, was) => {
     const l = find(tag);
     const is = stateOf(row, tag);
-    if (ctx.signal.aborted || !l || is === was || !counted(row)) return;
-    const move = (field, hits) => {
-      l[field] = Math.max(0, (l[field] || 0) + hits(is) - hits(was));
-    };
-    move("translated", (s) => s !== "missing");
-    move("reviewed", (s) => s === "reviewed");
-    move("machine", (s) => s === "machine");
+    // one that is on its way out is not among them
+    if (ctx.signal.aborted || !l || is === was || !counted(row) || !byId.has(row.key_id)) return;
+    tally(l, was, -1);
+    tally(l, is, 1);
     moves += 1;
     paintCounts();
   };
@@ -1112,6 +1126,10 @@ export async function render(ctx) {
     if (wanted.text === (stored.text ?? "") && wanted.approved === null) return stored;
     const state = !wanted.text ? "untranslated" : wanted.approved ? "reviewed" : "translated";
     return { text: wanted.text, state, mt: wanted.text === stored.text ? stored.mt : 0, updated_at: new Date().toISOString() };
+  };
+  const isInSight = (node) => {
+    const at = node?.getBoundingClientRect();
+    return Boolean(at) && at.bottom > UNDER_TOOLS && at.top < innerHeight;
   };
   // Shows a text at once and sends it. Resolves to whether it is stored.
   const store = (row, tag, { text, approved = null, held = dataOf(row, tag) }) => {
@@ -1137,7 +1155,7 @@ export async function render(ctx) {
       sending(cell) {
         const { key_id, tag, stored, wanted } = cell;
         if (told.cell === cell) told.dismiss();
-        const row = byId.get(key_id);
+        const row = rowNamed(key_id);
         if (!row) return;
         const was = put(row, tag, asWanted(cell));
         if (wanted.text !== stored.text) {
@@ -1154,7 +1172,7 @@ export async function render(ctx) {
         const { key_id, tag, stored } = cell;
         cell.found = undefined;
         refreshStatsSoon();
-        const row = byId.get(key_id);
+        const row = rowNamed(key_id);
         if (!row) return;
         markStored(row, tag);
         checkSoon(row, tag === base.tag ? [tag, ...shown] : [tag]);
@@ -1162,7 +1180,7 @@ export async function render(ctx) {
       },
       over({ key_id, tag, stored }) {
         refreshStatsSoon();
-        const row = byId.get(key_id);
+        const row = rowNamed(key_id);
         if (!row) return;
         moveFigures(row, tag, put(row, tag, stored));
         markStored(row, tag);
@@ -1171,7 +1189,7 @@ export async function render(ctx) {
       },
       failed(cell) {
         const { key_id, tag, stored, err } = cell;
-        const row = byId.get(key_id);
+        const row = rowNamed(key_id);
         if (!row) return leftBehind(cell);
         const was = put(row, tag, stored);
         if (cell.found) row.issues = { ...row.issues, [tag]: cell.found };
@@ -1189,8 +1207,7 @@ export async function render(ctx) {
         // whoever is still there goes on where it was: in the text, or at the button that sends it once more
         if (isStillThere && cell.isAgain) box.querySelector('[data-nav="again"]').focus({ preventScroll: true });
         else if (isStillThere) return openCell(row, tag);
-        const at = box?.getBoundingClientRect();
-        if (at && at.bottom > UNDER_TOOLS && at.top < innerHeight) return;
+        if (isInSight(box)) return;
         tellOf(cell, notDone(cell), { detail: `${row.key}: ${err.message}`, action: { label: t("do.open"), onClick: () => (ctx.signal.aborted ? leftBehind(cell) : openCell(row, tag, { top: innerHeight / 3 })) } });
       },
     },
@@ -1281,19 +1298,28 @@ export async function render(ctx) {
   };
   const ignoreOne = async (row, tag, finding) => {
     const { text } = dataOf(row, tag);
-    let gone = false;
+    const found = row.issues?.[tag] || [];
+    const showIssues = (now) => {
+      row.issues = { ...row.issues, [tag]: now };
+      markStored(row, tag);
+      if (!ctx.signal.aborted) drawFound(row);
+    };
+    showIssues(found.filter((it) => it.code !== finding.code || it.detail !== finding.detail));
+    let isGone = false;
     try {
-      await ignoreFinding(slug, row, tag, finding);
+      await send(queueOf(row), () => ignoreFinding(slug, row, tag, finding));
     } catch (err) {
       // the server names the check when it does not find that in the text any more
-      if (err?.status !== 404 || !err.details?.code) throw err;
-      gone = true;
+      if (err?.status !== 404 || !err.details?.code) {
+        if (textOf(row, tag) === text) showIssues(found);
+        throw err;
+      }
+      isGone = true;
     }
-    row.issues = { ...row.issues, [tag]: (row.issues?.[tag] || []).filter((it) => it.code !== finding.code || it.detail !== finding.detail) };
     // without this the finding is out of sight all the same
     await loadRow(row, [tag]).catch(() => {});
     if (ctx.signal.aborted) return;
-    if (gone) toast(t("strings.nothingToIgnore"), { type: "info", detail: textOf(row, tag) === text ? "" : t("strings.textChanged") });
+    if (isGone) toast(t("strings.nothingToIgnore"), { type: "info", detail: textOf(row, tag) === text ? "" : t("strings.textChanged") });
     drawFound(row);
     if (open?.row !== row || open.tag !== tag) return;
     open.editor.renew(dataOf(row, tag));
@@ -1410,6 +1436,7 @@ export async function render(ctx) {
       name: langName(find(tag)),
       said: languageName(tag),
       isBase,
+      most: seen(row).max_length || 0,
       data: dataOf(row, tag),
       slips: slipsFor(row, tag),
       words: wordsFor(row, tag),
@@ -1483,19 +1510,19 @@ export async function render(ctx) {
 
   // ---------- a new string, and another key for one ----------
 
-  const formMarkup = (row) => html`<form class="newrow in" novalidate aria-label="${row ? t("strings.edit", { key: row.key }) : t("strings.new")}">
-    <label class="field field--block"><span class="field__label">${t("strings.key")}</span><input class="mono" name="key" value="${row?.key}" placeholder="home.buy" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+  const formMarkup = (row) => html`<form class="newrow in" novalidate aria-label="${row.key_id ? t("strings.edit", { key: row.key }) : t("strings.new")}">
+    <label class="field field--block"><span class="field__label">${t("strings.key")}</span><input class="mono" name="key" value="${row.key}" placeholder="home.buy" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
     ${writesBase ? html`<label class="field field--block"><span class="field__label">${langName(base)}</span><textarea name="text" rows="1" lang="${base.tag}" dir="auto" placeholder="${t("strings.textExample")}" maxlength="100000"></textarea></label>` : ""}
-    <button type="submit" class="btn btn--primary btn--lg">${t(row ? "do.save" : "do.add")}</button>
+    <button type="submit" class="btn btn--primary btn--lg">${t(row.key_id ? "do.save" : "do.add")}</button>
     <div class="newrow__more">
-      <label class="mini-field">${t("word.namespace")}<input name="namespace" value="${row?.namespace || ns || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+      <label class="mini-field">${t("word.namespace")}<input name="namespace" value="${row.namespace || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
       <div data-tags></div>
       <label class="mini-field">${rich("strings.atMost", {
-        input: html`<input name="max_length" value="${row?.max_length ?? ""}" placeholder="${t("strings.anyLength")}" maxlength="9" inputmode="numeric" autocomplete="off" aria-label="${t("strings.maxLength")}" />`,
+        input: html`<input name="max_length" value="${row.max_length ?? ""}" placeholder="${t("strings.anyLength")}" maxlength="9" inputmode="numeric" autocomplete="off" aria-label="${t("strings.maxLength")}" />`,
         unit: (words) => html`<span>${words}</span>`,
       })}</label>
       <label class="mini-field mini-field--text">${t("strings.note")}<textarea name="description" rows="1" placeholder="${t("strings.noteHint")}" maxlength="1000"></textarea></label>
-      ${row ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>${t("do.cancel")}</button>` : ""}
+      ${row.key_id ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>${t("do.cancel")}</button>` : ""}
     </div>
     ${errorBox({ box: true })}
   </form>`;
@@ -1507,26 +1534,23 @@ export async function render(ctx) {
       throw err;
     });
 
-  // `onSave` gets what is in the form and what was in it at first, and answers once it is stored;
-  // `onClose` runs when it is closed without that.
   // a new string gets the tags that the list is held to, or it would not be in it
   const filterTags = () => tagged.filter((f) => !f.not && !f.tag.endsWith("*")).map((f) => f.tag);
-  const stringForm = ({ row = null, onSave, onClose }) => {
+  // `row` is what it begins with; one without a `key_id` is new. `onSave` gets what is in the form and what was in
+  // it at first, and shows that at once. When it is not stored after all the same form comes back, with
+  // `refused(err)`. `onClose` runs when it is closed without that.
+  const stringForm = ({ row, onSave, onClose }) => {
+    const isNew = !row.key_id;
     const form = el(formMarkup(row));
     const { key, namespace, description, max_length } = form.elements;
     // whoever may not write the source language adds strings without a text
     const text = form.elements.text || { value: "" };
-    const field = tagField({ tags: row ? row.tags : filterTags(), known: tags.get, quiet: true });
+    const field = tagField({ tags: row.tags, known: tags.get, quiet: true });
     form.querySelector("[data-tags]").replaceWith(field.el);
-    const submit = form.querySelector('[type="submit"]');
-    const oops = form.querySelector(".oops");
-    text.defaultValue = row?.base_text || "";
-    description.defaultValue = row?.description || "";
+    const oops = form.querySelector(":scope > .oops");
+    text.defaultValue = row.base_text || "";
+    description.defaultValue = row.description || "";
     const read = () => ({ key: key.value.trim(), text: text.value, namespace: namespace.value.trim() || "default", description: description.value.trim(), max_length: max_length.value.trim() ? parseWholeNumber(max_length.value) : null, tags: field.tags });
-    // What is stored is what the fields begin with from then on, so the page can tell what was only typed.
-    form.stored = (...names) => {
-      for (const name of names) if (form.elements[name]) form.elements[name].defaultValue = form.elements[name].value;
-    };
     // A field changes some of what it is given, line breaks above all. So an edit is what differs from
     // what the fields held at first, not from what is stored.
     const was = read();
@@ -1534,15 +1558,24 @@ export async function render(ctx) {
       const now = read();
       return !sameTags(now.tags, was.tags) || ["key", "text", "namespace", "description", "max_length"].some((name) => !Object.is(now[name], was[name]));
     };
-    form.addEventListener("submit", async (e) => {
+    // The keyboard goes to the field that is wrong, unless somebody is somewhere else by now.
+    form.refused = (err, isHere) => {
+      if (isHere) {
+        showFormError(form, oops, err);
+        if (!form.contains(document.activeElement)) key.focus({ preventScroll: true });
+      } else {
+        showErrorBox(oops, err);
+        form.elements[err.details?.field]?.setAttribute("aria-invalid", "true");
+      }
+    };
+    form.addEventListener("submit", (e) => {
       e.preventDefault();
-      if (submit.disabled) return;
       showFormError(form, oops, null);
       if (!field.read()) return;
       const values = read();
       // a new string gets its key from its text; one that has a key does not lose it
-      if (!values.key && (row || !values.text.trim())) {
-        const named = row || !writesBase;
+      if (!values.key && (!isNew || !values.text.trim())) {
+        const named = !isNew || !writesBase;
         showFormError(form, oops, fieldError(named ? "key" : "text", t(named ? "strings.needsKey" : "strings.needsText")));
         return;
       }
@@ -1550,15 +1583,9 @@ export async function render(ctx) {
         showFormError(form, oops, fieldError("max_length", t("strings.wrongLength", { n: MOST_CHARS })));
         return;
       }
-      setBusy(submit, true);
-      try {
-        await onSave(values, was);
-      } catch (err) {
-        if (form.isConnected) showFormError(form, oops, err);
-        else toastError(err, t("oops.save"));
-      } finally {
-        setBusy(submit, false);
-      }
+      // one that comes back comes from there
+      form.classList.remove("in");
+      onSave(values, was);
     });
     form.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
@@ -1570,7 +1597,7 @@ export async function render(ctx) {
         form.requestSubmit();
       }
     });
-    if (!row && writesBase) {
+    if (isNew && writesBase) {
       text.addEventListener("input", () => {
         key.placeholder = text.value.trim() ? keyFor(text.value) : "home.buy";
       });
@@ -1578,15 +1605,15 @@ export async function render(ctx) {
     form.querySelector("[data-cancel]")?.addEventListener("click", onClose);
     return form;
   };
-  const storeSource = async (row, text) => {
-    try {
-      await storeFirst(row, base.tag, text);
-    } catch (err) {
-      throw Object.assign(new Error(t("strings.textNotSaved", { message: err.message })), { code: err.code, told: err.told, details: { ...err.details, field: "text" } });
-    } finally {
-      if (!ctx.signal.aborted) paintRow(row);
-    }
-  };
+  // What was typed in a form whose page is left cannot come back into it, but its text can be taken along.
+  const formLost = (err, { key, text = "" }) =>
+    toast(t("oops.save"), {
+      type: "error",
+      detail: `${key || keyFor(text)}: ${err.message}`,
+      error: err,
+      duration: 15_000,
+      action: text && !isPlanLimit(err) ? { label: t("editor.copyText"), onClick: async () => ((await copyText(text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) } : null,
+    });
 
   const openNew = ({ focus = true } = {}) => {
     const slot = $("[data-new]");
@@ -1599,140 +1626,243 @@ export async function render(ctx) {
       flip.focus();
     };
     if (slot.firstElementChild) return close();
-    // the string whose key is in while its text was refused: trying again must not add it twice
-    let half = null;
-    const form = stringForm({
-      onClose: close,
-      onSave: async ({ key, text, namespace, description, max_length, tags: given }) => {
-        let row = half?.asked === key && half.row.namespace === namespace ? half.row : null;
-        if (!row) {
-          const made = await atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}), ...(max_length ? { max_length } : {}), ...(given.length ? { tags: given } : {}) }));
-          if (given.length) tags.forget();
-          row = { key_id: made.id, namespace: made.namespace, key: made.key, description: made.description || null, max_length: made.max_length ?? null, tags: made.tags || [], base_text: null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
-          half = { asked: key, row };
-          insert(row);
-        }
-        if (text) await storeSource(row, text);
-        half = null;
-        // what was typed for the next one meanwhile stays
-        const sent = Object.entries({ key, text, description }).filter(([name, value]) => (form.elements[name]?.value ?? "").trim() === value.trim());
-        for (const [name] of sent) if (form.elements[name]) form.elements[name].value = "";
-        if (!form.elements.text?.value) form.elements.key.placeholder = "home.buy";
-        // the limit was that of this string
-        if (max_length !== null) form.elements.max_length.value = "";
-        form.stored("namespace", ...sent.map(([name]) => name));
-        // whoever leaves the key to the text goes on with the next text
-        if (sent.length === 3) form.elements[key || !writesBase ? "key" : "text"].focus({ preventScroll: true });
-        announce(t("strings.added", { key: row.key }));
-      },
-    });
+    // The next one begins with the namespace and the tags of the one before.
+    const formFor = (like) => {
+      const form = stringForm({
+        row: like,
+        onClose: () => {
+          if (slot.children.length === 1) return close();
+          form.remove();
+          slot.lastElementChild.elements.key.focus();
+        },
+        onSave: (values) => {
+          const next = formFor({ namespace: values.namespace, tags: values.tags });
+          next.classList.remove("in");
+          form.replaceWith(next);
+          // whoever leaves the key to the text goes on with the next text
+          next.elements[values.key || !writesBase ? "key" : "text"].focus({ preventScroll: true });
+          add(values).catch((err) => {
+            if (ctx.signal.aborted) return formLost(err, values);
+            const isHere = !open && (document.activeElement === document.body || slot.contains(document.activeElement));
+            const last = slot.lastElementChild;
+            inPlace(() => {
+              // it takes the place of one that nothing was typed in
+              if (last && !last.typed()) last.remove();
+              slot.prepend(form);
+            });
+            flip.setAttribute("aria-expanded", "true");
+            form.refused(err, isHere && slot.children.length === 1);
+          });
+        },
+      });
+      return form;
+    };
+    const form = formFor({ namespace: ns, tags: filterTags() });
     slot.replaceChildren(form);
     flip.setAttribute("aria-expanded", "true");
     if (focus) form.elements.key.focus({ preventScroll: true });
     return form;
   };
-  const insert = (row) => {
+  // A new string stands in the list at once. Until the server has made it, it has no id, and whatever is pressed
+  // on it waits for that (`made`).
+  const add = async ({ key, text, namespace, description, max_length, tags: given }) => {
+    const row = { key_id: `new ${moment()}`, namespace, key: key || keyFor(text), description: description || null, max_length, tags: given, base_text: text || null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
+    row.made = send(queueOf(row), () => atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}), ...(max_length ? { max_length } : {}), ...(given.length ? { tags: given } : {}) })));
+    several ||= namespace !== "default";
+    // nothing takes it along with the others yet
+    beside.add(row);
+    putIn(row, 0);
+    let made = null;
+    try {
+      made = await row.made;
+    } finally {
+      row.made = null;
+      beside.delete(row);
+      // a list that came in meanwhile can have it already
+      if (!ctx.signal.aborted && (!made || byId.has(made.id))) takeOut(row);
+    }
+    if (given.length) tags.forget();
+    const it = byId.get(made.id) ?? row;
+    if (it === row) {
+      giveId(row, made.id);
+      Object.assign(row, { namespace: made.namespace, key: made.key, description: made.description || null, max_length: made.max_length ?? null, tags: made.tags || [] });
+    }
+    const isStored = !text || store(it, base.tag, { text, held: { text: "", state: "untranslated", mt: 0 } });
     if (ctx.signal.aborted) return;
+    drawFound(it);
+    if (await isStored) announce(t("strings.added", { key: it.key }));
+  };
+  // The id that a string gets from the server, in the place of the one that it had here until then.
+  const giveId = (row, id) => {
+    const line = lines.get(row.key_id);
+    byId.delete(row.key_id);
+    lines.delete(row.key_id);
+    if (place?.id === row.key_id) place.id = id;
+    row.key_id = id;
+    byId.set(id, row);
+    if (!line) return;
+    line.dataset.id = id;
+    lines.set(id, line);
+  };
+  // Puts a string into the list at once, and takes one out.
+  const putIn = (row, at) => {
     byId.set(row.key_id, row);
-    rows.unshift(row);
+    rows.splice(Math.min(at, rows.length), 0, row);
     recount(row, 1);
-    paint();
-    lines.get(row.key_id).classList.add("in");
+    inMotion(() => inPlace(paint));
+  };
+  const takeOut = (row) => {
+    if (open?.row === row) dropOpen();
+    rows = rows.filter((r) => r !== row);
+    byId.delete(row.key_id);
+    forgetPicture(row);
+    choice.keep();
+    recount(row, -1);
+    inMotion(() => inPlace(paint));
   };
   // a string was added or deleted
   const recount = (row, n) => {
     if (counted(row)) stats.total_keys = Math.max(0, stats.total_keys + n);
-    for (const l of stats.languages) l.total_keys = stats.total_keys;
+    for (const l of stats.languages) {
+      l.total_keys = stats.total_keys;
+      if (counted(row)) tally(l, stateOf(row, l.tag), n);
+    }
+    moves += 1;
     bulk.forget();
     invalidateProject(slug);
     refreshStatsSoon();
     recountChoice();
   };
 
-  const editString = async (row) => {
-    if (!(await settle())) return;
-    const line = lineOf(row);
-    if (!line || line.querySelector(".newrow")) return;
-    const close = () => {
-      cell.remove();
-      forms.delete(row);
-      line.classList.remove("is-editing");
-      focusOn(row, "more");
-    };
-    const form = stringForm({
-      row,
-      onClose: close,
-      onSave: async (now, was) => {
-        const body = Object.fromEntries(["key", "namespace", "description", "max_length"].filter((name) => now[name] !== was[name]).map((name) => [name, now[name]]));
-        if (!sameTags(now.tags, was.tags)) body.tags = now.tags;
-        if (Object.keys(body).length) {
-          const made = await atKey(api(keyPath(row), { method: "PATCH", body }));
-          Object.assign(row, body);
-          if (body.tags) {
-            // as the project spells them
-            row.tags = made.tags || body.tags;
-            tags.forget();
-          }
-          // stored now, so trying again after a text that was refused does not send it twice
-          Object.assign(was, body);
-          form.stored("key", "namespace", "description", "max_length");
-          markStored(row, "key");
-          several ||= row.namespace !== "default";
-          paintRow(row);
-          if (ns && body.namespace) refreshStatsSoon();
-          checkSoon(row, list().checked);
-        }
-        if (now.text !== was.text) await storeSource(row, now.text);
-        close();
-      },
-    });
+  const openForm = (row, form) => {
     // a row of a grid holds nothing but cells
     const cell = el(html`<div class="srow__form" role="gridcell"></div>`);
     cell.append(form);
+    const line = lineOf(row);
     line.classList.add("is-editing");
     line.append(cell);
     forms.set(row, form);
+  };
+  const closeForm = (row) => {
+    forms.get(row).parentElement.remove();
+    forms.delete(row);
+    lines.get(row.key_id).classList.remove("is-editing");
+    focusOn(row, "more");
+  };
+  const editString = async (row) => {
+    if (!(await settle())) return;
+    const line = lineOf(row);
+    if (!line || forms.has(row)) return;
+    const form = stringForm({
+      row: seen(row),
+      onClose: () => closeForm(row),
+      onSave: (now, was) => {
+        const body = Object.fromEntries(["key", "namespace", "description", "max_length"].filter((name) => now[name] !== was[name]).map((name) => [name, now[name]]));
+        if (!sameTags(now.tags, was.tags)) body.tags = now.tags;
+        closeForm(row);
+        if (Object.keys(body).length) {
+          change(row, body).catch((err) => {
+            if (ctx.signal.aborted || !rows.includes(row) || forms.has(row)) return formLost(err, { key: row.key, text: body.description });
+            const isHere = !open && (document.activeElement === document.body || lines.get(row.key_id).contains(document.activeElement));
+            inPlace(() => openForm(row, form));
+            form.refused(err, isHere);
+            if (!isInSight(form)) toastError(err, t("oops.save"));
+          });
+        }
+        // a text goes its own way, and shows in its cell what became of it
+        if (now.text === was.text) return;
+        was.text = now.text;
+        form.elements.text.defaultValue = now.text;
+        store(row, base.tag, { text: now.text });
+      },
+    });
+    openForm(row, form);
     form.elements.key.focus({ preventScroll: true });
     line.scrollIntoView({ block: "nearest" });
   };
+  // Changes what a string has beside its texts, at once and then on the server.
+  const change = async (row, body) => {
+    const before = several;
+    several ||= Boolean(body.namespace) && body.namespace !== "default";
+    edited.set(row, [...(edited.get(row) ?? []), body]);
+    drawFound(row);
+    let made;
+    try {
+      made = await send(queueOf(row), () => atKey(api(keyPath(row), { method: "PATCH", body })));
+      // the tags as the project spells them
+      Object.assign(row, body, body.tags ? { tags: made.tags || body.tags } : {});
+      markStored(row, "key");
+    } catch (err) {
+      several = before;
+      throw err;
+    } finally {
+      const left = edited.get(row).filter((other) => other !== body);
+      if (left.length) edited.set(row, left);
+      else edited.delete(row);
+      if (!ctx.signal.aborted) drawFound(row);
+    }
+    if (body.tags) tags.forget();
+    if (ctx.signal.aborted) return;
+    if (ns && body.namespace) refreshStatsSoon();
+    checkSoon(row, list().checked);
+  };
 
   const deleteString = async (row) => {
-    // what is typed in it goes along, and comes back with it
     if (!(await settle())) return;
-    const line = lines.get(row.key_id);
-    if (!line) return;
-    line.classList.add("is-going");
-    let operation;
-    try {
-      ({ operation } = await api(keyPath(row), { method: "DELETE" }));
-    } catch (err) {
-      line.classList.remove("is-going");
-      if (!ctx.signal.aborted) toastError(err, t("bulk.failed.delete"));
-      return;
-    }
-    if (ctx.signal.aborted) return;
-    if (open?.row === row) dropOpen();
-    const i = rows.indexOf(row);
-    rows = rows.filter((r) => r !== row);
-    byId.delete(row.key_id);
-    gone.add(row.key_id);
-    forgetPicture(row);
-    choice.keep();
-    recount(row, -1);
-    paint();
-    const next = rows[Math.min(i, rows.length - 1)];
+    const at = rows.indexOf(row);
+    if (at < 0) return;
+    const [before] = rows.slice(at - 1, at);
+    takeOut(row);
+    gone.set(row.key_id, Infinity);
+    going.set(row.key_id, row);
+    const next = rows[Math.min(at, rows.length - 1)];
     if (next) focusOn(next, "more");
-    doneMessage(t("strings.inTrash"), {
+    // where it was, also when others came or went meanwhile
+    const putBack = () => {
+      gone.delete(row.key_id);
+      going.delete(row.key_id);
+      if (!ctx.signal.aborted && !byId.has(row.key_id)) putIn(row, rows.includes(before) ? rows.indexOf(before) + 1 : at);
+    };
+    const texts = () => textsOf(me?.id, slug).filter((cell) => cell.key_id === row.key_id);
+    const deleted = (async () => {
+      // what was typed in it goes along, and comes back with it
+      for (const cell of texts()) if (cell.running && !(await cell.running)) throw cell.err;
+      const { operation } = await send(queueOf(row), () => api(keyPath(row), { method: "DELETE" }));
+      texts().forEach(letGo);
+      if (going.delete(row.key_id)) gone.set(row.key_id, moment());
+      return operation;
+    })();
+    const dismiss = doneMessage(t("strings.inTrash"), {
       detail: row.key,
       slug,
       action: "delete",
-      operation,
+      operation: deleted,
       changed: 1,
+      // it is there again with the press; a delete that is still on its way is waited for
+      show: async (_, job) => {
+        returning.add(row);
+        putBack();
+        if (!ctx.signal.aborted) focusOn(row, "more");
+        try {
+          const isDeleted = await deleted.then(Boolean, () => false);
+          return isDeleted ? await send(queueOf(row), () => job({ step() {} })) : null;
+        } finally {
+          returning.delete(row);
+        }
+      },
       onBack: () => {
         if (ctx.signal.aborted) return;
-        const again = rows.find((r) => r.namespace === row.namespace && r.key === row.key);
+        const again = byId.get(row.key_id);
         if (again && document.activeElement === document.body) focusOn(again, "more");
       },
+    });
+    deleted.catch((err) => {
+      dismiss();
+      // whoever took it back has what was wanted
+      if (returning.has(row)) return;
+      putBack();
+      // a text that did not get through says so in its cell
+      if (!texts().some((cell) => cell.err === err)) toastError(err, t("bulk.failed.delete"));
     });
   };
 
@@ -2037,6 +2167,14 @@ export async function render(ctx) {
       const btn = e.target.closest?.("[data-action]");
       if (!btn || btn.getAttribute("aria-disabled") === "true") return;
       const row = rowOf(btn);
+      if (row?.made) {
+        const { nav } = btn.dataset;
+        row.made.then(
+          () => lines.get(row.key_id)?.querySelector(`[data-nav="${CSS.escape(nav)}"]`)?.click(),
+          () => {},
+        );
+        return;
+      }
       switch (btn.dataset.action) {
         case "open":
           openCell(row, btn.closest("[data-tag]").dataset.tag);

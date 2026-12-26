@@ -6,6 +6,7 @@ import { setQuery } from "../router.js";
 import { may } from "../rights.js";
 import { invalidateProject, projectNeeds } from "../session.js";
 import { isKept, isWrong, read } from "../store.js";
+import { send } from "../writes.js";
 import { debounce, el, fmtDay, fmtNumber, html, parseDate, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
@@ -127,6 +128,10 @@ export async function render(ctx) {
     paintChoice();
   };
 
+  // The strings that were restored one by one, each with how many lists had been asked for when the server had
+  // done that: those can still have it.
+  const back = new Map();
+  let reads = 0;
   let listing = null;
   // resolves when the list that was asked for last is on the page
   let loading = Promise.resolve();
@@ -137,7 +142,8 @@ export async function render(ctx) {
     const request = new AbortController();
     listing = request;
     const want = how === "again" ? Math.max(PAGE, items.length) : PAGE;
-    const reads = how === "more" ? path : listPaths();
+    const paths = how === "more" ? path : listPaths();
+    const mine = ++reads;
     const got = [];
     let next = how === "more" ? cursor : "";
     let count = how === "more" ? total : null;
@@ -145,7 +151,7 @@ export async function render(ctx) {
     try {
       let page;
       do {
-        page = await patiently(() => read(reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal, fresh: !kept }), { going: () => !request.signal.aborted });
+        page = await patiently(() => read(paths(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal, fresh: !kept }), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor;
@@ -168,11 +174,12 @@ export async function render(ctx) {
     }
     listing = null;
     $("[data-loading]").hidden = true;
-    total = count;
-    path = reads;
+    const there = got.filter((item) => !(back.get(item.id) >= mine));
+    total = count - (how === "more" ? 0 : got.length - there.length);
+    path = paths;
     // everything was chosen in the list before this one
     if (how === "new" && choice.everything) choice.clear();
-    take(how === "more" ? [...items, ...got] : got, next);
+    take(how === "more" ? [...items, ...there] : there, next);
     if (how === "new") announce(t("strings.count", { n: total }));
   };
   const take = (now, next) => {
@@ -319,30 +326,32 @@ export async function render(ctx) {
     counted.set(btn, ids);
     sure(btn, what, t("trash.ask", { n: ids.length }));
   };
-  const restoreOne = async (btn, item) => {
+  // One that comes back leaves the list at once, and the others stay as they are, chosen or not.
+  const restoreOne = async (item) => {
     const at = items.indexOf(item);
-    setBusy(btn, true);
-    try {
-      const res = await api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids: [item.id] } });
-      saysRestored(res);
-    } catch (err) {
-      setBusy(btn, false);
-      if (!ctx.signal.aborted) toastError(err, t("trash.restoreFailed"));
-      return;
-    }
-    invalidateProject(slug);
-    if (ctx.signal.aborted) return;
-    // the others stay as they are, chosen or not
+    const [before] = items.slice(at - 1, at);
+    back.set(item.id, Infinity);
     items = items.filter((other) => other !== item);
     total = Math.max(0, total - 1);
     if (choice.everything) choice.clear();
     choice.keep();
-    paint();
-    if (document.activeElement === document.body) {
-      const line = list.children[Math.min(at, items.length - 1)];
-      (line?.querySelector("[data-restore]") || $("[data-none] :is(a, button)"))?.focus({ preventScroll: true });
+    flip(() => list.children, paint);
+    const line = list.children[Math.min(at, items.length - 1)];
+    (line?.querySelector("[data-restore]") || $("[data-none] :is(a, button)"))?.focus({ preventScroll: true });
+    try {
+      saysRestored(await send(["trash", slug], () => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids: [item.id] } })));
+      back.set(item.id, reads);
+    } catch (err) {
+      back.delete(item.id);
+      toastError(err, t("trash.restoreFailed"));
+      if (ctx.signal.aborted || items.some((other) => other.id === item.id)) return;
+      items.splice(items.includes(before) ? items.indexOf(before) + 1 : Math.min(at, items.length), 0, item);
+      total += 1;
+      flip(() => list.children, paint);
+      return;
     }
-    if (!items.length && cursor) load("new");
+    invalidateProject(slug);
+    if (!ctx.signal.aborted && !items.length && cursor) load("new");
   };
 
   // ---------- presses and keys ----------
@@ -393,7 +402,7 @@ export async function render(ctx) {
         choice.flipShown();
         paintChoice();
         announce(choice.size ? t("strings.chosen", { n: choice.size }) : t("strings.chosenNone"));
-      } else if ("restore" in btn.dataset) restoreOne(btn, itemOf(btn));
+      } else if ("restore" in btn.dataset) restoreOne(itemOf(btn));
       else if ("next" in btn.dataset) load("more");
       else if ("all" in btn.dataset) {
         search.value = "";
