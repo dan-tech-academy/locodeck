@@ -233,6 +233,8 @@ function unpin(root) {
   if (onTop === root) onTop = null;
   root.inert = false;
   root.removeAttribute("aria-hidden");
+  // a style that nobody has read yet is no attribute in Chromium, and taking that away leaves an empty one
+  root.setAttribute("style", "");
   root.removeAttribute("style");
   for (const a of root.getAnimations()) a.cancel();
 }
