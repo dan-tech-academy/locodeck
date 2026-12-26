@@ -2,12 +2,13 @@
 // its strings, and one press that puts right whatever has one right answer. What somebody ignored stands
 // apart. Spelling and grammar are read by AI, which says before it begins what it costs.
 import { api, enc, projectPath } from "../api.js";
+import { t } from "../i18n.js";
 import { creditsLeft } from "../plans.js";
 import { setQuery } from "../router.js";
 import { may, mayWrite } from "../rights.js";
 import { baseLanguage, getAuthConfig, getBilling } from "../session.js";
 import { isMemberProject } from "../team.js";
-import { el, fmtNumber, html, plural, setHtml } from "../ui/dom.js";
+import { el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -102,14 +103,14 @@ export function together(reports) {
 
 export async function render(ctx) {
   const { slug } = ctx.params;
-  ctx.setTitle("Checks");
-  setHtml(ctx.root, html`${pageBar({ title: "Checks" })}<div class="texts">${bones(4)}</div>`);
+  ctx.setTitle(t("checks.title"));
+  setHtml(ctx.root, html`${pageBar({ title: t("checks.title") })}<div class="texts">${bones(4)}</div>`);
   const loaded = await openProject(ctx, "/stats");
   if (!loaded) return;
   const [project, stats] = loaded;
   const { access } = project;
   const base = baseLanguage(project);
-  ctx.setTitle("Checks", project.name);
+  ctx.setTitle(t("checks.title"), project.name);
 
   // The base text has checks of its own, which are for whoever may change it.
   const languages = stats.languages.filter((l) => l.translated && (!l.is_base || mayWrite(access, base))).sort((a, b) => a.is_base - b.is_base);
@@ -134,9 +135,9 @@ export async function render(ctx) {
   setHtml(
     ctx.root,
     html`${pageBar({
-      title: "Checks",
-      before: html`<div class="bar__ways">${may(access, "manage") ? html`<a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/settings?at=checks" aria-label="Settings of the checks" data-tip="Settings">${icon("settings")}</a>` : ""}</div>`,
-      actions: html`<div class="deck deck--s" data-deck role="group" aria-label="Languages"></div>${readable.length ? html`<button type="button" class="btn btn--primary btn--lg" data-do="read" aria-haspopup="dialog" aria-expanded="false">${icon("spell-check")}<span>Proofread</span></button>` : ""}`,
+      title: t("checks.title"),
+      before: html`<div class="bar__ways">${may(access, "manage") ? html`<a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/settings?at=checks" aria-label="${t("checks.settings")}" data-tip="${t("shell.settings")}">${icon("settings")}</a>` : ""}</div>`,
+      actions: html`<div class="deck deck--s" data-deck role="group" aria-label="${t("word.languages")}"></div>${readable.length ? html`<button type="button" class="btn btn--primary btn--lg" data-do="read" aria-haspopup="dialog" aria-expanded="false">${icon("spell-check")}<span>${t("checks.proofread")}</span></button>` : ""}`,
     })}
     <div class="texts">
       <div data-kinds></div>
@@ -145,13 +146,18 @@ export async function render(ctx) {
     </div>`,
   );
   const $ = (sel) => ctx.root.querySelector(sel);
-  const bar = chosenBar({ acts: "", label: "Progress", signal: ctx.signal, onOver() {} });
+  const bar = chosenBar({ acts: "", label: t("checks.progress"), signal: ctx.signal, onOver() {} });
   $("[data-dock]").replaceWith(bar.el);
+  // what to tell somebody who asks for more while the bar runs
+  let still = "";
   const busy = () => {
-    if (bar.running) toast(`Still ${bar.running.toLowerCase()}`, { type: "info" });
+    if (bar.running) toast(still, { type: "info" });
     return Boolean(bar.running);
   };
-  const run = (how, job) => bar.run(how, job).finally(() => bar.paint({ size: 0, everything: false }));
+  const run = (how, job) => {
+    still = how.still;
+    return bar.run(how, job).finally(() => bar.paint({ size: 0, everything: false }));
+  };
 
   // ---------- the languages ----------
 
@@ -164,7 +170,7 @@ export async function render(ctx) {
       const focused = document.activeElement?.closest?.("[data-deck] .lang")?.dataset.tag;
       setHtml(
         slot,
-        html`${tags.map((tag) => html`<button type="button" class="lang ${langClass(tag)}" data-tag="${tag}" data-tip="${langName(find(tag))}">${langShape(tag, { level: 0, own: false })}</button>`)}${languages.length > DECK ? html`<button type="button" class="lang lang--more" data-do="languages" aria-haspopup="menu" aria-expanded="false" aria-label="Languages" data-tip="Languages"><span class="shape s-cookie12" aria-hidden="true">${icon("chevrons-up-down")}</span></button>` : ""}`,
+        html`${tags.map((tag) => html`<button type="button" class="lang ${langClass(tag)}" data-tag="${tag}" data-tip="${langName(find(tag))}">${langShape(tag, { level: 0, own: false })}</button>`)}${languages.length > DECK ? html`<button type="button" class="lang lang--more" data-do="languages" aria-haspopup="menu" aria-expanded="false" aria-label="${t("word.languages")}" data-tip="${t("word.languages")}"><span class="shape s-cookie12" aria-hidden="true">${icon("chevrons-up-down")}</span></button>` : ""}`,
       );
       if (focused) slot.querySelector(`[data-tag="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
     }
@@ -188,9 +194,9 @@ export async function render(ctx) {
   const languageMenuOf = (btn) =>
     openMenu(btn, {
       align: "end",
-      label: "Languages",
+      label: t("word.languages"),
       search: true,
-      searchPlaceholder: "Name or tag",
+      searchPlaceholder: t("languages.find"),
       items: languages.map((l) => {
         const english = languageName(l.tag);
         return { type: "checkbox", label: langName(l), description: sameAsTag(english, langName(l)) ? "" : english, keywords: l.tag, lead: langShape(l.tag), checked: only.has(l.tag), onSelect: () => (hold(l.tag), true) };
@@ -214,9 +220,9 @@ export async function render(ctx) {
     const shown = kind.languages.length > MARKS ? kind.languages.slice(0, MARKS - 1) : kind.languages;
     return html`<li class="kind kind--${kind.severity}" data-kind="${kind.id}">
       <span class="shape ${kind.severity === "error" ? "s-burst" : "s-cookie12"}"><b class="num" data-size="${kind.texts > 999 ? "s" : ""}">${fmtNumber(kind.texts)}</b></span>
-      <a class="kind__name" href="${linkTo(kind.code, kind.languages.map((it) => it.tag))}">${checkName(kind.code)}<span class="sr-only">, ${plural(kind.texts, "text")}</span></a>
-      ${languages.length > 1 ? html`<span class="kind__in">${shown.map(({ tag, texts }) => html`<a class="kind__lang ${langClass(tag)}" href="${linkTo(kind.code, [tag])}" aria-label="${checkName(kind.code)} in ${languageName(tag)}, ${plural(texts, "text")}"><b>${tag.toUpperCase()}</b> <span class="num">${fmtNumber(texts)}</span></a>`)}${kind.languages.length > shown.length ? html`<button type="button" class="kind__lang l-off" data-do="others" aria-haspopup="menu" aria-expanded="false" aria-label="${checkName(kind.code)} in ${kind.languages.length - shown.length} more languages">+${kind.languages.length - shown.length}</button>` : ""}</span>` : ""}
-      ${n ? html`<button type="button" class="btn" data-do="fix" aria-label="Fix ${plural(n, "text")}: ${checkName(kind.code)}">${icon("wrench")}<span>Fix ${fmtNumber(n)}</span></button>` : ""}
+      <a class="kind__name" href="${linkTo(kind.code, kind.languages.map((it) => it.tag))}">${checkName(kind.code)}<span class="sr-only">, ${t("checks.texts", { n: kind.texts })}</span></a>
+      ${languages.length > 1 ? html`<span class="kind__in">${shown.map(({ tag, texts }) => html`<a class="kind__lang ${langClass(tag)}" href="${linkTo(kind.code, [tag])}" aria-label="${t("checks.kindIn", { check: checkName(kind.code), language: languageName(tag), n: texts })}"><b>${tag.toUpperCase()}</b> <span class="num">${fmtNumber(texts)}</span></a>`)}${kind.languages.length > shown.length ? html`<button type="button" class="kind__lang l-off" data-do="others" aria-haspopup="menu" aria-expanded="false" aria-label="${t("checks.kindInMore", { check: checkName(kind.code), n: kind.languages.length - shown.length })}">+${kind.languages.length - shown.length}</button>` : ""}</span>` : ""}
+      ${n ? html`<button type="button" class="btn" data-do="fix" aria-label="${t("checks.fixKind", { n, check: checkName(kind.code) })}">${icon("wrench")}<span>${t("checks.fix", { n })}</span></button>` : ""}
       <span class="kind__go" aria-hidden="true">${icon("arrow-right")}</span>
     </li>`;
   };
@@ -226,7 +232,7 @@ export async function render(ctx) {
       align: "end",
       label: checkName(kind.code),
       search: kind.languages.length > DECK,
-      searchPlaceholder: "Name or tag",
+      searchPlaceholder: t("languages.find"),
       items: kind.languages.slice(MARKS - 1).map(({ tag, texts }) => {
         const [name, english] = [langName(find(tag)), languageName(tag)];
         return { label: name, description: sameAsTag(english, name) ? "" : english, keywords: tag, lead: langShape(tag), meta: html`<span class="num">${fmtNumber(texts)}</span>`, href: linkTo(kind.code, [tag]) };
@@ -243,7 +249,7 @@ export async function render(ctx) {
   const sameFinding = (a, b) => ["tag", "namespace", "key", "code", "detail"].every((what) => a[what] === b[what]);
   const ignoredRow = (it, i) => html`<li class="kept" data-i="${i}"><i class="may__in ${langClass(it.tag)}" data-tip="${langName(find(it.tag))}">${it.tag}</i>
     <a class="kept__say" href="${stringsHref(slug, { langs: it.tag, q: it.key, open: it.namespace })}"><span class="src__key">${it.namespace === "default" ? "" : html`<span class="src__ns">${it.namespace}</span>`}${it.key}</span><b dir="auto">${it.detail}</b></a>
-    ${mayWrite(access, find(it.tag)) ? html`<button type="button" class="btn" data-do="back" aria-label="Bring back ${it.detail}, ${it.key}">${icon("undo")}<span>Bring back</span></button>` : ""}
+    ${mayWrite(access, find(it.tag)) ? html`<button type="button" class="btn" data-do="back" aria-label="${t("checks.bringBackIt", { detail: it.detail, key: it.key })}">${icon("undo")}<span>${t("checks.bringBack")}</span></button>` : ""}
   </li>`;
   // the row at this place, or the one that is last by now
   const focusIgnored = (at, does = "") => {
@@ -258,8 +264,8 @@ export async function render(ctx) {
     setHtml(
       slot,
       ignored.length
-        ? html`<section class="kinds" aria-label="Ignored"><button type="button" class="btn btn--block btn--lg" data-do="ignored" aria-expanded="${String(showsIgnored)}">${icon("eye-off")}<span>${plural(ignored.length, "ignored", "ignored")}</span>${icon("chevron-down")}</button>
-        ${showsIgnored ? html`<ul>${ignoredShown.map(ignoredRow)}</ul>${ignored.length > ignoredShown.length ? html`<p class="t-sub kinds__more">The first ${fmtNumber(ignoredShown.length)}</p>` : ""}` : ""}</section>`
+        ? html`<section class="kinds" aria-label="${t("findings.ignored")}"><button type="button" class="btn btn--block btn--lg" data-do="ignored" aria-expanded="${String(showsIgnored)}">${icon("eye-off")}<span>${t("checks.ignored", { n: ignored.length })}</span>${icon("chevron-down")}</button>
+        ${showsIgnored ? html`<ul>${ignoredShown.map(ignoredRow)}</ul>${ignored.length > ignoredShown.length ? html`<p class="t-sub kinds__more">${t("checks.first", { n: ignoredShown.length })}</p>` : ""}` : ""}</section>`
         : "",
     );
     if (!focused) return;
@@ -268,9 +274,9 @@ export async function render(ctx) {
     if (was) focusIgnored(now < 0 ? old.indexOf(was) : now, does);
     else ($('[data-do="ignored"]') || $(".kind a, .state a, .state button"))?.focus({ preventScroll: true });
   };
-  const missedOf = (missed) => `Didn’t look through ${missed.length === 1 ? langName(missed[0]) : plural(missed.length, "language")}`;
+  const missedOf = (missed) => (missed.length === 1 ? t("checks.missed", { language: langName(missed[0]) }) : t("checks.missedMany", { n: missed.length }));
   const missedRow = (missed) =>
-    html`<div class="looking looking--off">${icon("alert-triangle")}<p><b>${missedOf(missed)}</b><span>${failed.get(missed[0].tag).message}</span></p><button type="button" class="btn" data-do="again">${icon("refresh-cw")}<span>Try again</span></button></div>`;
+    html`<div class="looking looking--off">${icon("alert-triangle")}<p><b>${missedOf(missed)}</b><span>${failed.get(missed[0].tag).message}</span></p><button type="button" class="btn" data-do="again">${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button></div>`;
   const paint = () => {
     paintDeck();
     const mine = held().flatMap((l) => (reports.has(l.tag) ? [[l.tag, reports.get(l.tag)]] : []));
@@ -280,11 +286,11 @@ export async function render(ctx) {
     const focused = slot.contains(document.activeElement) ? { kind: document.activeElement.closest("[data-kind]")?.dataset.kind, does: document.activeElement.dataset.do } : null;
     const [errors, warnings] = ["error", "warning"].map((severity) => kinds.filter((kind) => kind.severity === severity));
     const missed = held().filter((l) => failed.has(l.tag));
-    if (!languages.length) setHtml(slot, emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: "No texts yet", actions: html`<a class="btn btn--lang btn--lg" href="${stringsHref(slug)}">Strings</a>` }));
-    else if (kinds.length) setHtml(slot, html`${kindsOf("Errors", "error", errors)}${kindsOf("Warnings", "warning", warnings)}${missed.length ? missedRow(missed) : ""}${reading() ? html`<p class="looking" tabindex="-1"><span class="spinner" aria-hidden="true"></span>Looking for more</p>` : ""}`);
+    if (!languages.length) setHtml(slot, emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: t("checks.empty"), actions: html`<a class="btn btn--lang btn--lg" href="${stringsHref(slug)}">${t("word.strings")}</a>` }));
+    else if (kinds.length) setHtml(slot, html`${kindsOf(t("checks.errors"), "error", errors)}${kindsOf(t("checks.warnings"), "warning", warnings)}${missed.length ? missedRow(missed) : ""}${reading() ? html`<p class="looking" tabindex="-1"><span class="spinner" aria-hidden="true"></span>${t("checks.looking")}</p>` : ""}`);
     else if (reading()) setHtml(slot, bones(4));
     else if (missed.length) setHtml(slot, errorState(failed.get(missed[0].tag)));
-    else setHtml(slot, emptyState({ icon: "check-double", shape: "cookie12", palette: "mint", title: "Nothing to fix", actions: html`<a class="btn btn--lang btn--lg" href="${stringsHref(slug)}">Strings</a>` }));
+    else setHtml(slot, emptyState({ icon: "check-double", shape: "cookie12", palette: "mint", title: t("checks.nothing"), actions: html`<a class="btn btn--lang btn--lg" href="${stringsHref(slug)}">${t("word.strings")}</a>` }));
     if (focused) {
       const line = focused.kind && slot.querySelector(`[data-kind="${CSS.escape(focused.kind)}"]`);
       const again = !focused.kind && (slot.querySelector('[data-do="again"]') || slot.querySelector(".looking[tabindex]"));
@@ -342,7 +348,7 @@ export async function render(ctx) {
     );
     if (ctx.signal.aborted || reading()) return;
     const missed = held().filter((l) => failed.has(l.tag));
-    announce(missed.length ? missedOf(missed) : kinds.length ? plural(kinds.length, "kind of finding", "kinds of findings") : "Nothing to fix");
+    announce(missed.length ? missedOf(missed) : kinds.length ? t("checks.kinds", { n: kinds.length }) : t("checks.nothing"));
   };
   // Of languages that are not held to now what is known is old: they are looked through once they are.
   const lookAgain = (tags) => {
@@ -361,7 +367,7 @@ export async function render(ctx) {
     const jobs = fixesOf(kind).flatMap(({ tag, fixable }) => chunks(fixable, MOST_NAMED).map((keys) => ({ tag, keys })));
     const done = { changed: 0, operation: null, stopped: false, error: null };
     const tags = [...new Set(jobs.map((job) => job.tag))];
-    await run({ say: "Fixing", total: sum(jobs, (job) => job.keys.length) }, async ({ going, step, wait }) => {
+    await run({ say: t("bulk.doing.fix"), still: t("bulk.still.fix"), total: sum(jobs, (job) => job.keys.length) }, async ({ going, step, wait }) => {
       let n = 0;
       try {
         for (const { tag, keys } of jobs) {
@@ -385,8 +391,8 @@ export async function render(ctx) {
       slug,
       action: "fix",
       detail: checkName(kind.code),
-      failed: "Didn’t fix",
-      show: ({ total }, job) => (bar.running ? job({ step() {} }) : run({ say: "Taking back", total, stop: false, back: true }, job)),
+      failed: t("bulk.failed.fix"),
+      show: ({ total }, job) => (bar.running ? job({ step() {} }) : run({ say: t("undo.running"), still: t("undo.stillRunning"), total, stop: false, back: true }, job)),
     });
     if (!ctx.signal.aborted) await lookAgain(tags);
   };
@@ -399,7 +405,7 @@ export async function render(ctx) {
       await setIgnored(slug, it, it.tag, it, false);
     } catch (err) {
       setBusy(btn, false);
-      if (!ctx.signal.aborted) toastError(err, "Still ignored");
+      if (!ctx.signal.aborted) toastError(err, t("findings.stillIgnored"));
       return;
     }
     if (ctx.signal.aborted) return;
@@ -418,7 +424,7 @@ export async function render(ctx) {
   // said. A text that the model gave no answer for is asked about once more, and costs nothing until then.
   const readAll = async (jobs) => {
     const read = { texts: 0, flawed: 0, credits: 0, silent: 0, stopped: false, error: null };
-    await run({ say: "Reading", total: sum(jobs, (job) => job.texts) }, async ({ going, step, wait }) => {
+    await run({ say: t("checks.reading"), still: t("checks.stillReading"), total: sum(jobs, (job) => job.texts) }, async ({ going, step, wait }) => {
       let n = 0;
       let left = null;
       const ask = async (body) => {
@@ -438,7 +444,7 @@ export async function render(ctx) {
         if (res.credits && !isMemberProject(project)) left = creditsLeft(res.credits);
         return res;
       };
-      const moved = (by) => step((n += by), left === null ? "" : `${fmtNumber(left)} credits`);
+      const moved = (by) => step((n += by), left === null ? "" : t("checks.creditsLeft", { n: left }));
       try {
         for (const { tag, texts } of jobs) {
           const again = [];
@@ -465,15 +471,15 @@ export async function render(ctx) {
     });
     const early = read.stopped || (read.error && read.texts > 0);
     const says = [
-      early ? "Stopped before the rest" : "",
-      read.texts ? (read.flawed ? `Something to fix in ${plural(read.flawed, "text")}` : "Nothing to fix") : "",
-      read.silent ? `${plural(read.silent, "text")} had no answer` : "",
-      read.credits ? plural(read.credits, "credit") : "",
+      early ? t("undo.stopped") : "",
+      read.texts ? (read.flawed ? t("checks.flawed", { n: read.flawed }) : t("checks.nothing")) : "",
+      read.silent ? t("checks.silent", { n: read.silent }) : "",
+      read.credits ? t("checks.credits", { n: read.credits }) : "",
     ];
-    if (read.texts || !read.error) toast(read.texts ? `${plural(read.texts, "text")} read` : "Nothing read", { type: read.texts ? "success" : "info", detail: says.filter(Boolean).join(". "), duration: 9000 });
+    if (read.texts || !read.error) toast(read.texts ? t("checks.read", { n: read.texts }) : t("checks.readNothing"), { type: read.texts ? "success" : "info", detail: says.filter(Boolean).join(". "), duration: 9000 });
     if (read.error) {
-      const m = mtErrorMessage(read.error, "Didn’t read");
-      toast(m.title, { type: "error", detail: read.texts ? m.detail.replace("Your strings are unchanged.", "The rest is not read.") : m.detail, error: read.error });
+      const m = mtErrorMessage(read.error, t("checks.readFailed"));
+      toast(m.title, { type: "error", detail: read.texts ? m.detail.replace(t("ai.unchanged"), t("checks.restNotRead")) : m.detail, error: read.error });
     }
     if (!ctx.signal.aborted && read.texts) await lookAgain(jobs.map((job) => job.tag));
   };
@@ -482,12 +488,12 @@ export async function render(ctx) {
     if (busy()) return;
     const first = readable.find((l) => held().includes(l)) || readable[0];
     const form = el(html`<form class="asks asks--read" novalidate>
-      <h2 class="t-head">Spelling and grammar</h2>
-      <div class="asks__in"><div class="deck deck--s" role="group" aria-label="Languages">${readable.map((l) => html`<button type="button" class="lang ${langClass(l.tag)}" data-tag="${l.tag}" aria-pressed="${String(l === first)}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`)}</div></div>
-      <div class="asks__do"><span class="chip chip--big" data-cost aria-live="polite" hidden></span><button type="submit" class="btn btn--primary btn--lg" disabled>${icon("spell-check")}<span data-word>Read</span></button></div>
+      <h2 class="t-head">${t("checks.spelling")}</h2>
+      <div class="asks__in"><div class="deck deck--s" role="group" aria-label="${t("word.languages")}">${readable.map((l) => html`<button type="button" class="lang ${langClass(l.tag)}" data-tag="${l.tag}" aria-pressed="${String(l === first)}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`)}</div></div>
+      <div class="asks__do"><span class="chip chip--big" data-cost aria-live="polite" hidden></span><button type="submit" class="btn btn--primary btn--lg" disabled>${icon("spell-check")}<span data-word>${t("checks.doRead")}</span></button></div>
       ${errorBox({ box: true })}
     </form>`);
-    const surface = openSurface(btn, { label: "Spelling and grammar", cls: "reads", signal: ctx.signal, body: form });
+    const surface = openSurface(btn, { label: t("checks.spelling"), cls: "reads", signal: ctx.signal, body: form });
     const [yes, cost, oops] = ["[type=submit]", "[data-cost]", ".oops"].map((sel) => form.querySelector(sel));
     // language → { texts, credits } of what nobody has read yet
     const prices = new Map();
@@ -521,11 +527,11 @@ export async function render(ctx) {
       const texts = sum(jobs, (job) => job.texts);
       const credits = jobs.some((job) => job.credits !== null) ? sum(jobs, (job) => job.credits || 0) : null;
       yes.disabled = !texts;
-      yes.querySelector("[data-word]").textContent = texts ? `Read ${plural(texts, "text")}` : tags.length ? "All of it is read" : "Read";
+      yes.querySelector("[data-word]").textContent = texts ? t("checks.doReadTexts", { n: texts }) : tags.length ? t("checks.allRead") : t("checks.doRead");
       cost.hidden = !texts || credits === null;
       const short = left !== null && credits !== null && credits > left;
       cost.classList.toggle("chip--warn", short);
-      cost.textContent = credits === null ? "" : `${plural(credits, "credit")}${short ? `, ${fmtNumber(left)} left` : ""}`;
+      cost.textContent = credits === null ? "" : short ? t("checks.creditsShort", { n: credits, left }) : t("checks.credits", { n: credits });
       surface.place();
     };
     form.addEventListener("click", (e) => {

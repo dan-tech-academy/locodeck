@@ -1,8 +1,9 @@
 // What each check is worth to a project, an error, a warning or nothing, and over that to one language. A
 // press is stored at once.
 import { api, enc, projectPath } from "../api.js";
+import { t } from "../i18n.js";
 import { invalidateProject } from "../session.js";
-import { html, nextId, plural, setHtml } from "../ui/dom.js";
+import { html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -11,11 +12,14 @@ import { announce } from "../ui/widgets.js";
 import { CHECKS, checkName, severityIcon } from "./findings.js";
 import { langName, languageName, sameAsTag } from "./shared.js";
 
-const LEVELS = [
-  { id: "error", name: "Error", icon: severityIcon("error") },
-  { id: "warning", name: "Warning", icon: severityIcon("warning") },
-  { id: "off", name: "Off", icon: icon("eye-off") },
-];
+const level = (id, name, icon) => ({
+  id,
+  icon,
+  get name() {
+    return t(name);
+  },
+});
+const LEVELS = [level("error", "word.error", severityIcon("error")), level("warning", "word.warning", severityIcon("warning")), level("off", "checkRules.off", icon("eye-off"))];
 // languages that differ from the others, as many as a row has room for
 const MARKS = 3;
 // checks that a phone shows before it is asked for all of them (public/css/strings.css hides the rest)
@@ -31,10 +35,10 @@ const codesOf = (project) => {
 export const hasChecks = (project) => codesOf(project).length > 0;
 
 export const checksTile = (project) =>
-  html`<section class="tile set__checks" data-checks tabindex="-1" aria-label="Checks">
-    <div class="set__head"><h2 class="t-head">Checks</h2><button type="button" class="btn btn--lg" data-scope aria-haspopup="menu" aria-expanded="false"></button></div>
+  html`<section class="tile set__checks" data-checks tabindex="-1" aria-label="${t("checks.title")}">
+    <div class="set__head"><h2 class="t-head">${t("checks.title")}</h2><button type="button" class="btn btn--lg" data-scope aria-haspopup="menu" aria-expanded="false"></button></div>
     <ul class="rules">${codesOf(project).map(ruleMarkup)}</ul>
-    <button type="button" class="btn btn--lg btn--wide rules__all" data-all>All ${codesOf(project).length} checks</button>
+    <button type="button" class="btn btn--lg btn--wide rules__all" data-all>${t("checkRules.all", { n: codesOf(project).length })}</button>
   </section>`;
 
 const ruleMarkup = (code) => {
@@ -54,7 +58,7 @@ export function wireChecks(tile, { project, signal }) {
   const levelOf = (code) => scope?.checks?.[code] ?? project.checks[code];
 
   const paint = () => {
-    setHtml(button, html`${scope ? langShape(scope.tag, { own: false }) : icon("languages")}<span>${scope ? langName(scope) : "All languages"}</span>${icon("chevron-down")}`);
+    setHtml(button, html`${scope ? langShape(scope.tag, { own: false }) : icon("languages")}<span>${scope ? langName(scope) : t("word.allLanguages")}</span>${icon("chevron-down")}`);
     button.className = `btn btn--lg${scope ? ` ${langClass(scope.tag)}` : ""}`;
     for (const rule of rules) {
       const { code } = rule.dataset;
@@ -69,8 +73,8 @@ export function wireChecks(tile, { project, signal }) {
       setHtml(
         slot,
         own
-          ? html`<button type="button" class="btn btn--text btn--icon" data-back aria-label="${checkName(code)} as in all languages" data-tip="As in all languages">${icon("undo")}</button>`
-          : html`${marks.map((l) => html`<i class="may__in ${langClass(l.tag)}" data-tip="${langName(l)}: ${LEVELS.find((it) => it.id === l.checks[code])?.name.toLowerCase()}">${l.tag}</i>`)}${others.length > marks.length ? html`<i class="may__in l-off">+${others.length - marks.length}</i>` : ""}`,
+          ? html`<button type="button" class="btn btn--text btn--icon" data-back aria-label="${t("checkRules.resetIt", { check: checkName(code) })}" data-tip="${t("checkRules.reset")}">${icon("undo")}</button>`
+          : html`${marks.map((l) => html`<i class="may__in ${langClass(l.tag)}" data-tip="${t("checkRules.levelIn", { language: langName(l), level: l.checks[code] })}">${l.tag}</i>`)}${others.length > marks.length ? html`<i class="may__in l-off">+${others.length - marks.length}</i>` : ""}`,
       );
     }
   };
@@ -99,7 +103,7 @@ export function wireChecks(tile, { project, signal }) {
         // what was pressed after this stays
         if (press === last.presses) put(last.level);
         if (signal.aborted && !err.told) return;
-        toastError(err, `${checkName(code)} didn’t change`);
+        toastError(err, t("checkRules.failed", { check: checkName(code) }));
         if (!signal.aborted) paint();
       }
     });
@@ -109,20 +113,20 @@ export function wireChecks(tile, { project, signal }) {
   const show = (language) => {
     scope = language;
     paint();
-    announce(scope ? languageName(scope.tag) : "All languages");
+    announce(scope ? languageName(scope.tag) : t("word.allLanguages"));
   };
   const ownOf = (l) => Object.keys(l.checks || {}).length;
   button.addEventListener("click", () =>
     openMenu(button, {
       align: "end",
-      label: "Languages",
+      label: t("word.languages"),
       search: project.languages.length > 8,
-      searchPlaceholder: "Name or tag",
+      searchPlaceholder: t("languages.find"),
       items: [
-        { label: "All languages", icon: "languages", current: !scope, onSelect: () => show(null) },
+        { label: t("word.allLanguages"), icon: "languages", current: !scope, onSelect: () => show(null) },
         ...project.languages.map((l) => {
           const english = languageName(l.tag);
-          const own = ownOf(l) ? `${plural(ownOf(l), "check")} of its own` : "";
+          const own = ownOf(l) ? t("checkRules.own", { n: ownOf(l) }) : "";
           return { label: langName(l), description: own || (sameAsTag(english, langName(l)) ? "" : english), keywords: `${l.tag} ${english}`, lead: langShape(l.tag), current: scope === l, onSelect: () => show(l) };
         }),
       ],

@@ -1,5 +1,6 @@
 // Pictures of where a string appears, so whoever translates it sees it in its place.
 import { api, apiBlobUrl, apiUpload, enc, projectPath } from "../api.js";
+import { t } from "../i18n.js";
 import { fmtBytes, html, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { openDialog } from "../ui/dialog.js";
 import { icon } from "../ui/icons.js";
@@ -19,11 +20,11 @@ export async function firstPicture(slug, row, signal) {
 }
 
 // What AI saw in it of this text, once it looked: nothing is said of a picture that nobody read yet.
-const seenIn = (p) => (typeof p.seen === "string" ? html`<p class="shot__seen">${icon("sparkle")}<span dir="auto">${p.seen || "This text is not in it"}</span></p>` : "");
+const seenIn = (p) => (typeof p.seen === "string" ? html`<p class="shot__seen">${icon("sparkle")}<span dir="auto">${p.seen || t("pictures.notSeen")}</span></p>` : "");
 
 const picture = (p, edits) => html`<li class="shot" data-id="${p.id}">
-  <div class="shot__frame"><button type="button" class="shot__view" data-view aria-pressed="false" aria-label="${p.filename}, larger"><span class="bone"></span></button>
-    ${edits ? html`<button type="button" class="btn btn--sm shot__drop" data-drop aria-label="Delete ${p.filename}">${icon("trash")}<span></span></button>` : ""}</div>
+  <div class="shot__frame"><button type="button" class="shot__view" data-view aria-pressed="false" aria-label="${t("pictures.larger", { name: p.filename })}"><span class="bone"></span></button>
+    ${edits ? html`<button type="button" class="btn btn--sm shot__drop" data-drop aria-label="${t("pictures.delete", { name: p.filename })}">${icon("trash")}<span></span></button>` : ""}</div>
   <p class="shot__about"><b class="truncate">${p.filename}</b><span class="t-label">${fmtBytes(p.size)}, ${timeAgo(p.created_at)}</span></p>
   ${seenIn(p)}
 </li>`;
@@ -34,14 +35,14 @@ export function picturesDialog({ slug, row, edits = true, onChange = () => {} })
   const urls = new Set();
   let changed = false;
   const d = openDialog({
-    title: "Pictures",
+    title: t("pictures.title"),
     description: row.key,
     size: "lg",
     hideCancel: true,
     initialFocus: edits ? "input" : "[data-dlg-close]",
-    body: html`<ul class="shots" aria-label="Pictures of ${row.key}">
+    body: html`<ul class="shots" aria-label="${t("pictures.of", { key: row.key })}">
       ${edits ? "" : html`<li class="shots__none" data-none>${bones(2)}</li>`}
-      <li class="shot shot--add" ${edits ? "" : raw("hidden")}><label><input type="file" class="sr-only" accept="${TYPES.join(",")}" /><span class="shape s-cookie12" aria-hidden="true">${icon("image")}</span><b class="t-title">Add</b></label></li>
+      <li class="shot shot--add" ${edits ? "" : raw("hidden")}><label><input type="file" class="sr-only" accept="${TYPES.join(",")}" /><span class="shape s-cookie12" aria-hidden="true">${icon("image")}</span><b class="t-title">${t("do.add")}</b></label></li>
     </ul>`,
   });
   const list = d.body.querySelector(".shots");
@@ -55,7 +56,7 @@ export function picturesDialog({ slug, row, edits = true, onChange = () => {} })
     const added = data.filter((p) => !list.querySelector(`[data-id="${CSS.escape(p.id)}"]`));
     const none = list.querySelector("[data-none]");
     if (none && data.length) none.remove();
-    else if (none) setHtml(none, emptyState({ icon: "image", shape: "cookie12", title: "No pictures yet", compact: true }));
+    else if (none) setHtml(none, emptyState({ icon: "image", shape: "cookie12", title: t("pictures.empty"), compact: true }));
     adder.insertAdjacentHTML("beforebegin", String(html`${added.map((p) => picture(p, edits))}`));
     await Promise.all(
       added.map(async (p) => {
@@ -81,11 +82,11 @@ export function picturesDialog({ slug, row, edits = true, onChange = () => {} })
   const add = (file) =>
     edits &&
     guard(async () => {
-      if (!TYPES.includes(file.type)) throw new Error("A picture is a PNG, JPEG, WebP or GIF.");
-      if (file.size > MAX_BYTES) throw new Error(`${fmtBytes(file.size)} is too large. A picture can have 5 MB.`);
+      if (!TYPES.includes(file.type)) throw new Error(t("pictures.wrongType"));
+      if (file.size > MAX_BYTES) throw new Error(t("pictures.tooLarge", { size: fmtBytes(file.size) }));
       input.disabled = true;
       adder.setAttribute("aria-busy", "true");
-      label.textContent = "Adding";
+      label.textContent = t("doing.adding");
       try {
         await apiUpload(listPath(slug, row, `&filename=${enc(file.name)}`), await file.arrayBuffer(), file.type, { signal: d.signal });
         changed = true;
@@ -94,7 +95,7 @@ export function picturesDialog({ slug, row, edits = true, onChange = () => {} })
         input.disabled = false;
         input.value = "";
         adder.removeAttribute("aria-busy");
-        label.textContent = "Add";
+        label.textContent = t("do.add");
       }
     });
 

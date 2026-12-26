@@ -2,45 +2,51 @@
 // can be done about it, to put it right or to see it no more (worker/routes/qa.ts).
 import { api, projectPath } from "../api.js";
 import { takenBack } from "../session.js";
-import { html, plural } from "../ui/dom.js";
+import { hasText, t } from "../i18n.js";
+import { html } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { messageBack } from "./undo.js";
 
 // Every check, in the order of what it looks at. `reads` are those that take AI, which reads a text when
 // somebody asks for it. One that a newer server has is named by its code.
 export const CHECKS = [
-  { code: "missing_placeholder", name: "Missing placeholder" },
-  { code: "extra_placeholder", name: "Extra placeholder" },
-  { code: "malformed_text", name: "Text no app can read" },
-  { code: "brace_mismatch", name: "Braces" },
-  { code: "missing_plural_form", name: "Missing plural form" },
-  { code: "unknown_plural_form", name: "Unknown plural form" },
-  { code: "missing_tag", name: "Missing HTML tag" },
-  { code: "extra_tag", name: "Extra HTML tag" },
-  { code: "broken_tag", name: "Broken HTML tag" },
-  { code: "too_long", name: "Too long" },
-  { code: "empty_target", name: "No text" },
-  { code: "trailing_space_mismatch", name: "Space at the end" },
-  { code: "space_mismatch", name: "Spaces" },
-  { code: "untrimmed", name: "Space around the text" },
-  { code: "line_mismatch", name: "Line breaks" },
-  { code: "case_mismatch", name: "Capital letter" },
-  { code: "missing_number", name: "Missing number" },
-  { code: "punctuation_mismatch", name: "Punctuation" },
-  { code: "bracket_mismatch", name: "Brackets" },
-  { code: "unbalanced_brackets", name: "Open bracket" },
-  { code: "symbol_mismatch", name: "Symbols" },
-  { code: "link_mismatch", name: "Links" },
-  { code: "repeated_word", name: "Word twice" },
-  { code: "length_outlier", name: "Unusual length" },
-  { code: "glossary_term", name: "Glossary" },
-  { code: "spelling", name: "Spelling", reads: true },
-  { code: "grammar", name: "Grammar", reads: true },
-];
-const NAMES = new Map(CHECKS.map((it) => [it.code, it.name]));
+  { code: "missing_placeholder" },
+  { code: "extra_placeholder" },
+  { code: "malformed_text" },
+  { code: "brace_mismatch" },
+  { code: "missing_plural_form" },
+  { code: "unknown_plural_form" },
+  { code: "missing_tag" },
+  { code: "extra_tag" },
+  { code: "broken_tag" },
+  { code: "too_long" },
+  { code: "empty_target" },
+  { code: "trailing_space_mismatch" },
+  { code: "space_mismatch" },
+  { code: "untrimmed" },
+  { code: "line_mismatch" },
+  { code: "case_mismatch" },
+  { code: "missing_number" },
+  { code: "punctuation_mismatch" },
+  { code: "bracket_mismatch" },
+  { code: "unbalanced_brackets" },
+  { code: "symbol_mismatch" },
+  { code: "link_mismatch" },
+  { code: "repeated_word" },
+  { code: "length_outlier" },
+  { code: "glossary_term" },
+  { code: "spelling", reads: true },
+  { code: "grammar", reads: true },
+].map(({ code, reads = false }) => ({
+  code,
+  reads,
+  get name() {
+    return checkName(code);
+  },
+}));
 
 /** "Space at the end" for trailing_space_mismatch. */
-export const checkName = (code) => NAMES.get(code) || String(code).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+export const checkName = (code) => (hasText(`findings.name.${code}`) ? t(`findings.name.${code}`) : String(code).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()));
 
 /** The codes of AI's reading, where a project and its language want to hear of them. */
 export const readingOn = (project, language) =>
@@ -53,22 +59,23 @@ export const openFindings = (issues, code = "") =>
 
 const LOOK = { error: "alert-triangle", warning: "info" };
 export const severityIcon = (severity) => icon(LOOK[severity] || "info");
+const severitySaid = (severity) => t(severity === "error" ? "findings.error" : "findings.warning");
 
 // Under a text in the list: the first thing that was found, and how many more there are.
 export function findingLine(found) {
   if (!found.length) return "";
   const [first, ...rest] = found;
-  return html`<span class="flawed flawed--${first.severity}">${severityIcon(first.severity)}<span class="sr-only">${first.severity === "error" ? "Error" : "Warning"}: </span><span class="flawed__say" dir="auto">${first.detail}</span>${rest.length ? html`<b class="num" aria-label="and ${plural(rest.length, "more", "more")}">+${rest.length}</b>` : ""}</span>`;
+  return html`<span class="flawed flawed--${first.severity}">${severityIcon(first.severity)}<span class="sr-only">${severitySaid(first.severity)} </span><span class="flawed__say" dir="auto">${first.detail}</span>${rest.length ? html`<b class="num" aria-label="${t("findings.andMore", { n: rest.length })}">+${rest.length}</b>` : ""}</span>`;
 }
 
 // Under a text that is open: each finding with Fix, where there is one right answer, and Ignore. A finding
 // that has a place in the text shows it there when it is pressed.
 export function findingList(found, { writes }) {
   return html`${found.map((it, i) => {
-    const say = html`${severityIcon(it.severity)}<span class="sr-only">${it.severity === "error" ? "Error" : "Warning"}: </span><span dir="auto">${it.detail}</span>`;
+    const say = html`${severityIcon(it.severity)}<span class="sr-only">${severitySaid(it.severity)} </span><span dir="auto">${it.detail}</span>`;
     return html`<li class="flaw flaw--${it.severity}" data-flaw="${i}">
       ${writes && it.at ? html`<button type="button" class="flaw__say" data-do="show">${say}</button>` : html`<p class="flaw__say">${say}</p>`}
-      ${writes ? html`<span class="flaw__do">${it.fix === undefined ? "" : html`<button type="button" class="btn btn--block btn--sm" data-do="fix" aria-label="Fix: ${it.detail}">${icon("wrench")}<span>Fix</span></button>`}<button type="button" class="btn btn--text btn--sm" data-do="ignore" aria-label="Ignore: ${it.detail}">Ignore</button></span>` : ""}
+      ${writes ? html`<span class="flaw__do">${it.fix === undefined ? "" : html`<button type="button" class="btn btn--block btn--sm" data-do="fix" aria-label="${t("findings.fixIt", { detail: it.detail })}">${icon("wrench")}<span>${t("do.fix")}</span></button>`}<button type="button" class="btn btn--text btn--sm" data-do="ignore" aria-label="${t("findings.ignoreIt", { detail: it.detail })}">${t("findings.ignore")}</button></span>` : ""}
     </li>`;
   })}`;
 }
@@ -80,9 +87,9 @@ export const setIgnored = (slug, { namespace, key }, language, { code, detail },
 /** Ignores one finding and says so, with a way back that brings the page there is by then up to date. */
 export async function ignoreFinding(slug, row, language, finding) {
   await setIgnored(slug, row, language, finding, true);
-  messageBack("Ignored", {
+  messageBack(t("findings.ignored"), {
     detail: finding.detail,
-    failed: "Still ignored",
+    failed: t("findings.stillIgnored"),
     back: async () => {
       await setIgnored(slug, row, language, finding, false);
       await takenBack(slug);
