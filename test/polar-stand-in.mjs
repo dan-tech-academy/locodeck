@@ -1,5 +1,5 @@
-// What the suites that run against the billing test server share (test/billing.test.mjs,
-// test/seats.test.mjs, test/account-billing.test.mjs): a stand-in for Polar's API, signed webhook
+// What the suites that run against the billing test server share (test/billing.test.mjs, test/seats.test.mjs,
+// test/account-billing.test.mjs, test/public-pages.test.mjs): a stand-in for Polar's API, signed webhook
 // deliveries, Polar's subscription shape, an account's plan set in the server's local database, and what
 // the server logs.
 // test/run.mjs starts that server with Polar's API pointed at LOCODECK_TEST_POLAR_PORT and gives it

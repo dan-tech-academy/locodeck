@@ -26,7 +26,7 @@ const VARS = {
 };
 
 // A second server runs with billing on (account plans, worker/plans.ts), on its own port and state,
-// with vars that configure Polar: its API points at a stand-in the billing and seats suites serve on
+// with vars that configure Polar: its API points at a stand-in that the suites serve on
 // POLAR_PORT (test/polar-stand-in.mjs), with fake products and a fixed webhook secret. Everything before it runs with billing
 // off, exactly as an instance without Polar does.
 const BILLING_PORT = Number(process.env.LOCODECK_TEST_BILLING_PORT || 8789);
@@ -176,7 +176,7 @@ for (const names of runs) {
 // which recounts every account's words; the billing and seats suites change plans and seats through
 // Polar's webhooks, each serving the Polar stand-in on the same port, and so does the suite that
 // deletes accounts that pay. The plan-page suite opens the dashboard in a browser, and the public-pages
-// suite reads the pages that search engines read. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
+// suite reads the pages that search engines read, with the prices that the stand-in has. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
 const billingRuns = chosen([["plans"], ["billing"], ["seats"], ["account-billing"], ["plan-page"], ["public-pages"]]);
 const billing = billingRuns.length ? startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS }) : null;
