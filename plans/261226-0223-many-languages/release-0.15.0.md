@@ -1,0 +1,31 @@
+# 0.15.0: the public pages in Vietnamese
+
+Part of [plan.md](plan.md). How texts are kept and written is in [docs/translations.md](../../docs/translations.md).
+
+## What changes for people
+
+- Every public page has a Vietnamese twin below `/vi`: the landing page, prices, terms, privacy, and all docs, formats, features, comparisons and blog posts. English addresses stay as they were, and nobody is sent from one language to the other.
+- The languages stand in a dropdown at the foot of every public page. What is chosen there holds for the app too.
+- The terms and the privacy policy say in Vietnamese that the English text is the one that counts. The privacy policy names the language as something that is kept with an account.
+
+## What changes in the code
+
+- `placeOf` and `addressIn` in `public/js/languages.js` turn an address into a language and a page, and back. `onPage` in `worker/pages/routes.ts` gives each page its addresses.
+- A page has `lang`, a canonical address, `hreflang` for each language with `x-default`, Markdown, a share image, and a place in the sitemap and in `llms.txt`.
+- `site/` stays the English source. `worker/pages/words.ts` takes a page apart into texts, and `scripts/site-texts.mjs` writes them. The key of a text ends in a hash of the English, so no paragraph stands beside the translation of an older one.
+- A translation that would break its page, or has other links or code than the English, shows in English.
+- `.github/workflows/translations.yml` keeps `public/locales/` and the project `loco-deck` the same. It does nothing until the secret `LOCODECK_API_KEY` is there.
+
+## Checks
+
+- `test/page-languages.test.mjs` opens every page in each language and compares addresses, links, code and texts with the English one.
+- Two reviews by readers who did not write it, one of the pages and one of what was put right after it. Nothing that blocks.
+- The workflow ran against a local server with a folder in place of GitHub: a first run, changes on both sides, a merge after a translator went back, a correction in the pull request, and a run that could not reach GitHub.
+
+## Before the first run of the workflow
+
+Send the Vietnamese files once without `--missing`, so that the project has what stands here. The workflow needs the secret `LOCODECK_API_KEY` (read and write, without translate) and the setting "Allow GitHub Actions to create and approve pull requests".
+
+## The way back
+
+Give the traffic back to the version of 0.14.0 (it begins with `5fcaf54e`). There is no migration.
