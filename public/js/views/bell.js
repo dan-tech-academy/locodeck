@@ -251,7 +251,11 @@ export function createBell() {
         const last = lines.at(-1).id;
         setBusy(pressed, true);
         load(true).then(
-          () => surface?.el.querySelector(`.news[data-id="${CSS.escape(last)}"] + .news .news__go`)?.focus({ preventScroll: true }),
+          () => {
+            // while there are still older ones the button stays where it is
+            setBusy(pressed, false);
+            surface?.el.querySelector(`.news[data-id="${CSS.escape(last)}"] + .news .news__go`)?.focus({ preventScroll: true });
+          },
           (err) => {
             if (!surface) return;
             setBusy(pressed, false);

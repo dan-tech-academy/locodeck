@@ -221,7 +221,8 @@ test("a comment that somebody has on the screen, or answers, is read, and the be
 });
 
 test("older lines come on asking, and a list that did not load is asked for again", { skip: SKIP, timeout: 60_000 }, async () => {
-  const { world, linh } = await told();
+  const { world, linh, name } = await told();
+  await say(world, world.owner, { namespace: "default", key: "trip.late", language: null, text: `@${name} and this`, mentions: [linh.id] });
   let broken = true;
   const s = await open(linh, world.slug, "/translations?langs=vi", {
     before: (page) =>
@@ -233,8 +234,11 @@ test("older lines come on asking, and a list that did not load is asked for agai
   await s.page.locator(".surface").getByText("Something broke.").waitFor();
   broken = false;
   await s.page.getByRole("button", { name: "Try again" }).click();
-  await line(s, "named you").waitFor();
+  await line(s, "and this").waitFor();
   assert.equal(await s.page.locator(".news").count(), 2, "what waits, and the newest");
+  await s.page.getByRole("button", { name: "Older" }).click();
+  await line(s, "one more").waitFor();
+  assert.match(await until(() => s.focused(), (says) => /one more/.test(says)), /one more/);
   await s.page.getByRole("button", { name: "Older" }).click();
   await line(s, "answered").waitFor();
   assert.match(await until(() => s.focused(), (says) => /answered/.test(says)), /answered/);
