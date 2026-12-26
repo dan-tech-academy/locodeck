@@ -1,6 +1,6 @@
 // Thin fetch wrappers for the locodeck REST API (/v1). The token is a user PAT kept in
 // localStorage. Errors carry { status, code, details } from the API error envelope.
-import { t, wantedLanguage } from "./i18n.js";
+import { ownLanguage, t } from "./i18n.js";
 import { inOwnWords } from "./errors.js";
 
 const TOKEN_KEY = "locodeck_token";
@@ -45,9 +45,9 @@ export const isRefused = (err) => err?.status === 403 && Boolean(err.details?.pe
 
 function authHeaders(extra = {}) {
   const token = getToken();
-  // An account gets this language, and so do the emails that a request causes. Where locodeck speaks none of
-  // those the browser asks for, the browser says itself which they are.
-  const language = wantedLanguage();
+  // An account gets this language, and so do the emails that a request causes. Without one the browser says
+  // itself what it asks for.
+  const language = ownLanguage();
   return { ...(language ? { "accept-language": language } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra };
 }
 

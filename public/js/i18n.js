@@ -204,14 +204,16 @@ const kept = {
   },
 };
 
-/** What somebody chose in this browser, else what the browser asks for, or null where locodeck speaks none of it. */
-export function wantedLanguage() {
-  const chosen = kept.get(CHOSEN);
-  return isLanguage(chosen) ? chosen : pickLanguage(navigator.languages ?? [navigator.language]);
-}
+const chosen = () => (isLanguage(kept.get(CHOSEN)) ? kept.get(CHOSEN) : null);
 
-/** The language to talk to whoever reads in, on a page that has none of its own. */
-export const readerLanguage = () => wantedLanguage() ?? BASE;
+/** The language to talk to whoever reads in, on a page that has none of its own: chosen here, else asked for by the browser. */
+export const readerLanguage = () => chosen() ?? pickLanguage(navigator.languages ?? [navigator.language]) ?? BASE;
+
+/**
+ * The one to keep with their account: chosen here, else what the browser asks for first, or null where locodeck
+ * does not speak that one. Somebody who asks for French, and then for English, reads English here for now.
+ */
+export const ownLanguage = () => chosen() ?? pickLanguage([navigator.languages?.[0] ?? navigator.language]);
 
 /** Keeps a choice. `told` is whether the account of whoever is signed in has it already. */
 export function keepLanguage(tag, { told = false } = {}) {

@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { LANGUAGES, isLanguage } from "../../public/js/languages.js";
 import { checkPassword, hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { frontierMakers } from "../frontier.ts";
-import { languageOf } from "../i18n.ts";
+import { ownLanguageOf } from "../i18n.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
 import { codeMailer } from "../login-code.ts";
 import { resetMailer } from "../password-reset.ts";
@@ -55,7 +55,7 @@ authRoutes.post("/signup", async (c) => {
   // transaction as the user. With billing off a sign-up writes what it wrote before plans existed: the
   // plan's row is created when something needs it, and the hourly cron adds missing rows once billing is
   // on (worker/plans.ts).
-  const user = c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash, language) VALUES (?, ?, ?, ?, ?)").bind(id, email, name, pwHash, languageOf(c.req));
+  const user = c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash, language) VALUES (?, ?, ?, ?, ?)").bind(id, email, name, pwHash, ownLanguageOf(c.req));
   await c.env.DB.batch(billingEnabled(c.env) ? [user, ...accountPlanInserts(c.env.DB, id)] : [user]);
 
   const pat = await createPat(c.env.DB, id, "signup", { passwordHash: pwHash });

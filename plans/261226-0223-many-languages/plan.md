@@ -42,9 +42,9 @@ Out of scope: texts of the CLI, the REST API and MCP, the README, the status pag
 
 | | What | State |
 |---|---|---|
-| 1 | Foundation: languages, `i18n.js`, account language, a test that finds texts in the code | |
-| 2 | Texts of the app and the emails, English and Vietnamese | |
-| 3 | 0.14.0 | |
+| 1 | Foundation: languages, `i18n.js`, account language, a test that finds texts in the code | done |
+| 2 | Texts of the app and the emails, English and Vietnamese | done |
+| 3 | [0.14.0](release-0.14.0.md) | in review |
 | 4 | Public pages under `/vi`, dropdown in the footer, share images | |
 | 5 | Translation of the pages | |
 | 6 | 0.15.0 | |
