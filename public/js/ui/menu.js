@@ -8,8 +8,9 @@ import { sure } from "./widgets.js";
 
 let active = null;
 
-export function closeMenu() {
-  active?.close({ restoreFocus: false });
+/** Closes the menu that is open, unless `except` holds what opened it. */
+export function closeMenu({ except = null } = {}) {
+  if (!except?.contains(active?.trigger ?? null)) active?.close({ restoreFocus: false });
 }
 
 // An item is { label, description, icon or lead (markup), meta, href, external, onSelect, current },

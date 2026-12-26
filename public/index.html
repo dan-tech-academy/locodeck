@@ -25,7 +25,12 @@
       if (globalThis.navigation?.activation?.navigationType === "traverse") document.documentElement.dataset.back = "";
       // The page that goes fades over the one that comes (css/base.css). Only the one that goes gets a name: what has
       // one is a picture while they change, and the page that comes can be pressed from its first frame.
-      addEventListener("pageswap", (e) => e.viewTransition && (document.documentElement.style.viewTransitionName = "gone"));
+      addEventListener("pageswap", (e) => {
+        if (!e.viewTransition) return;
+        document.documentElement.style.viewTransitionName = "gone";
+        // nothing comes in on it either, which would move the place that the browser keeps for the way back
+        document.documentElement.dataset.back = "";
+      });
       addEventListener("pagereveal", () => (document.documentElement.style.viewTransitionName = ""));
     </script>
     <!-- stands here since Chrome asks for it before the style sheets have come -->

@@ -486,6 +486,8 @@ export async function render(ctx) {
     let taken = stored();
     // one that was refused while the page was on its way out, and waits for the next visit
     let lost = null;
+    // what was refused is there again on each visit, until it is stored or somebody takes it back
+    let isRefused = false;
     const check = () => {
       const now = input.value.trim();
       const isFocused = document.activeElement === save;
@@ -504,22 +506,24 @@ export async function render(ctx) {
         if (sent === mine) sent = null;
         if (signal.aborted) return;
         input.defaultValue = taken = text;
+        isRefused = false;
         check();
         announce(t("word.saved"));
       } catch (err) {
         if (sent === mine) sent = null;
+        isRefused = true;
         if (ctx.isLeft) keepText(place, { text: (lost = text), over: stored() });
         if (!signal.aborted) check();
         notStored(err, failed, signal);
       }
     };
-    if (leaves) {
-      const keep = () => {
-        const now = input.value.trim();
-        if (now !== (sent ? sent.text : stored()) && now !== lost) put(now);
-      };
-      signal.addEventListener("abort", keep, { once: true });
-    }
+    const keep = () => {
+      const now = input.value.trim();
+      if (now === (sent ? sent.text : stored()) || now === lost) return;
+      if (leaves) put(now);
+      else if (isRefused && now) keepText(place, { text: now, over: stored() });
+    };
+    signal.addEventListener("abort", keep, { once: true });
     input.addEventListener("input", check, { signal });
     input.addEventListener(
       "keydown",
@@ -543,8 +547,10 @@ export async function render(ctx) {
     const left = keptText(place);
     if (left) {
       dropText(place);
+      isRefused = true;
       input.value = left.text;
-      check();
+      // so that the page knows it as a text that somebody typed
+      input.dispatchEvent(new Event("input", { bubbles: true }));
     }
     fields.push(() => {
       if (sent) return;

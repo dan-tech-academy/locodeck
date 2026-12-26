@@ -571,7 +571,7 @@ export async function render(ctx) {
       try {
         if (kind === "app") {
           await api(`${GRANTS}/${enc(id)}`, { method: "DELETE" });
-          patch(GRANTS, (kept) => ({ ...kept, data: kept.data.filter((g) => g.id !== id) }));
+          patch(GRANTS, (kept) => ({ ...kept, data: kept.data.filter((g) => g.id !== id) }), null, ctx);
           signed.grants = signed.grants.filter((g) => g.id !== id);
           if (!signal.aborted) paintSigned();
         } else await tokens.remove(id);

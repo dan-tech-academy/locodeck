@@ -3,6 +3,7 @@
 // page that is there and cannot be seen. The API is slowed down, since over a fast one all of it is over too soon.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { call } from "./strings-api.mjs";
 import { SKIP, newWorld, open, until } from "./browser-dashboard.mjs";
 
 const TRIP = { "a.buy": { en: "Buy a ticket for {name}", vi: "Mua vé", ja: "切符を買う" }, "b.pay": { en: "Pay", vi: "Trả tiền" } };
@@ -89,6 +90,57 @@ test("what the server refuses after its page was left is taken back on the page 
   await s.close();
 });
 
+test("a list that was changed and left at once shows again what the server refused to change", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("PATCH", "/glossary", { set: [{ term: "Ferry", keep: true, new: true }] });
+  await world.project.ok("POST", "/deliveries", { name: "Web" });
+  await world.project.ok("POST", "/sites", { origin: "https://example.com" });
+  const s = await slow(world.owner, world.slug, "/settings");
+  const { page, at, go, whole } = s;
+  const home = `#/p/${world.slug}`;
+  await whole("[data-name] input");
+  // away and back while the server still thinks about it
+  const awayAndBack = async (path, sel) => {
+    await go(`${home}/settings`);
+    await at("[data-name] input").waitFor();
+    await go(`${home}${path}`);
+    await at(sel).first().waitFor();
+  };
+
+  await go(`${home}/glossary`);
+  await whole(".word");
+  s.refuse("PATCH", "/glossary", 5 * LAG);
+  await at(".word [data-more]").click();
+  await menu(page, "Delete").click();
+  await page.waitForTimeout(450);
+  await page.getByRole("menu").getByRole("menuitem").last().click();
+  await holds(() => at(".word").count(), (n) => n === 0);
+  await awayAndBack("/glossary", ".bar");
+  assert.equal(await at(".word").count(), 0, "it is on its way still");
+  await s.message("Something went wrong");
+  await holds(() => at(".word").count(), (n) => n === 1);
+
+  await go(`${home}/delivery`);
+  await whole(".delivery");
+  s.refuse("PATCH", "/deliveries", 5 * LAG);
+  await at('.delivery [data-do="change"]').click();
+  await at('.delivery form input[name="name"]').fill("Renamed");
+  await page.keyboard.press("Enter");
+  await awayAndBack("/delivery", ".delivery");
+  assert.equal(await at(".delivery h2").first().innerText(), "Renamed");
+  await holds(() => at(".delivery h2").first().innerText(), (name) => name === "Web");
+  await page.waitForTimeout(5 * LAG);
+
+  s.refuse("DELETE", "/sites", 5 * LAG);
+  await at("[data-site-off]").click();
+  await page.waitForTimeout(450);
+  if (await at("[data-site-off]").count()) await at("[data-site-off]").click();
+  await holds(() => at("[data-site]").count(), (n) => n === 0);
+  await awayAndBack("/delivery", ".delivery");
+  await holds(() => at("[data-site]").count(), (n) => n === 1);
+  await s.close();
+});
+
 test("news from elsewhere waits for a secret that shows once, and for a form in which something was only chosen", { skip: SKIP, timeout: 120_000 }, async () => {
   const world = await newWorld(TRIP);
   await world.project.ok("POST", "/webhooks", { url: "https://example.com/one", events: ["translation.updated"] });
@@ -153,6 +205,14 @@ test("what was typed is there again when it is refused while the next page is on
   await at("[data-name] input").waitFor();
   assert.equal(await at("[data-name] input").inputValue(), "My long new name");
   assert.ok(await at("[data-name] button").isVisible(), "and can be saved");
+  // news from elsewhere, with which the page would be drawn again, waits for it
+  await go(`${home}/glossary`);
+  await whole("[data-new]");
+  await world.project.ok("POST", "/languages", { tag: "fr" });
+  await go(`${home}/settings`);
+  await at("[data-name] input").waitFor();
+  await page.waitForTimeout(8 * LAG);
+  assert.equal(await at("[data-name] input").inputValue(), "My long new name");
   await at("[data-name] input").press("Escape");
   await page.waitForTimeout(5 * LAG);
 
@@ -205,6 +265,41 @@ test("what was chosen just after a page opened again stays when its news come", 
   await page.waitForTimeout(3 * LAG);
   assert.deepEqual(await pressed(), ["vi"]);
   assert.match(await page.evaluate(() => location.hash), /langs=vi/);
+
+  // which file it is to be stands in no address
+  await go(`${home}/io`);
+  await whole("[data-file]");
+  await go(`${home}/glossary`);
+  await at("[data-new]").first().waitFor();
+  await world.project.ok("POST", "/languages", { tag: "de" });
+  await go(`${home}/io`);
+  await at('.out [data-tag="ja"]').click();
+  await at(".out [data-state]").nth(1).click();
+  const file = () => at('.out [aria-pressed="true"]').evaluateAll((all) => all.map((x) => x.dataset.tag ?? x.dataset.state).filter((x) => x !== undefined));
+  const chosen = await file();
+  assert.ok(chosen.includes("ja"));
+  await page.waitForTimeout(8 * LAG);
+  assert.deepEqual(await file(), chosen);
+  await s.close();
+});
+
+test("the way to connect that was chosen stays when the project at hand is gone", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await call(world.owner.token, "POST", "/v1/projects", { name: "Second", slug: `second-${world.slug}`, base_language: "en" });
+  const s = await slow(world.owner, world.slug, "");
+  const { page, at, go, whole } = s;
+  await whole(".tube");
+  await go("#/developers");
+  await whole("[data-projects]");
+  await go("#/team");
+  await whole(".seat");
+  await world.project.ok("DELETE", "");
+  await go("#/developers");
+  await at('[data-go="cli"]').click();
+  const way = () => at('[data-go][aria-pressed="true"]').getAttribute("data-go");
+  await holds(() => at("[data-projects]").innerText().catch(() => "Second"), (name) => name.includes("Second"));
+  await page.waitForTimeout(3 * LAG);
+  assert.deepEqual([await way(), await page.evaluate(() => location.hash.split("?")[0])], ["cli", "#/developers/cli"]);
   await s.close();
 });
 
@@ -224,6 +319,13 @@ test("a menu or a dialog that was opened while the next page was on its way goes
   await page.locator("dialog[open]").waitFor();
   await page.waitForFunction(() => !document.querySelector(".view:not([inert]) [data-job]"));
   assert.equal(await page.locator("dialog[open]").count(), 0);
+  // the rail stays, and so does what was opened there
+  await whole(".view, h1");
+  await go("#/developers");
+  await page.locator(".rail__me").click();
+  await page.getByRole("menu").waitFor();
+  await whole("[data-go]");
+  assert.equal(await page.getByRole("menu").count(), 1);
   await s.close();
 });
 
@@ -240,5 +342,20 @@ test("the app can be seen again after a page that has the window for itself", { 
     assert.ok(await at(".proj__link").first().evaluate((x) => x.checkVisibility({ opacityProperty: true })), `after ${bare}`);
     assert.equal(await page.locator(".app").evaluate((x) => getComputedStyle(x).opacity), "1");
   }
+  // two of them in a row, the second one while the app still fades
+  await go("#/projects/new");
+  await whole("form");
+  await go("#/invites");
+  await whole("h1");
+  await go("#/team");
+  await whole(".seat");
+  await page.evaluate(() => {
+    history.back();
+    setTimeout(() => history.back(), 110);
+  });
+  await whole("form");
+  await go("#/projects");
+  await whole(".proj__link");
+  assert.equal(await page.locator(".app").evaluate((x) => getComputedStyle(x).opacity), "1");
   await s.close();
 });

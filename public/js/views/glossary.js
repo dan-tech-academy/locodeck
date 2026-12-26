@@ -213,7 +213,7 @@ export async function render(ctx) {
   const isNew = (id) => idOf(id).startsWith("new:");
   const words = layered(entries, () => {
     entries = words.now;
-    patch(path, (kept) => ({ ...kept, data: entries.filter((e) => !isNew(e.id)) }));
+    patch(path, (kept) => ({ ...kept, data: entries.filter((e) => !isNew(e.id)) }), null, ctx);
     if (!signal.aborted) paint();
   });
   // One request at a time: every answer is the whole glossary, so an older one must not come last.

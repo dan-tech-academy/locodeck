@@ -34,13 +34,16 @@ const page = servedData()?.page || "";
 const pageTitle = document.title;
 
 // The code of a page that nobody opened yet comes from the version that is live then, so that is asked with it.
+// Routes that lead to the same page share one.
+const views = new Map();
 const view = (name) => {
   let late = null;
   const load = () => {
     late ??= isOutdated();
     return import(`./views/${name}.js`);
   };
-  return Object.assign(load, { isLate: () => late });
+  if (!views.has(name)) views.set(name, Object.assign(load, { isLate: () => late }));
+  return views.get(name);
 };
 
 // Public pages. `site` ones are there only where the instance names who runs it, `billing` also
@@ -395,9 +398,9 @@ function stock() {
   for (const name of ["projects", "overview", "translations", "io", "settings", "team", "developers"]) view(name)().catch(() => {});
 }
 
-// What is open over a page goes with it.
-function closeAll() {
-  closeMenu();
+// What is open over a page goes with it, but for a menu of what `stays`.
+function closeAll(stays = null) {
+  closeMenu({ except: stays });
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
 }
 
@@ -463,8 +466,8 @@ async function render() {
   const leaves = layout !== "shell" && shell?.mounted ? shell.root : (onTop ?? old);
   const at = leaves?.getBoundingClientRect();
   const places = placesIn(old);
-  // the page could be used until now
-  closeAll();
+  // the page could be used until now, and the rail goes on
+  closeAll(layout === "shell" ? shell?.root.querySelector(".rail") : null);
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
   current?.controller.abort();
@@ -490,7 +493,12 @@ async function render() {
     // The page that is left stays in its place in the document, since what moves there begins its motion again
     // when it is put elsewhere. The new one stands before it, for whoever looks for something on the page.
     if (!foot) partWith(app.querySelector(":scope > .foot--bare"), "fade");
-    for (const x of [...container.childNodes]) if (x !== leaves) x.remove();
+    for (const x of [...container.childNodes]) {
+      if (x === leaves) continue;
+      // the rail can still be fading, and is needed again
+      if (x === shell?.root) unpin(x);
+      x.remove();
+    }
     container.prepend(root, ...(foot ? [foot] : []));
     if (leaves?.isConnected) pin(leaves, at);
   }
@@ -609,11 +617,13 @@ function wayTo(x, root) {
 }
 
 async function redraw(shown) {
-  const { mod, match } = shown;
-  // what was chosen since the page opened stands in the address
-  const here = parseHash();
-  const query = here.path === shown.path ? here.query : shown.query;
-  const from = await needsOf(mod, match, query).catch(() => []);
+  const { mod } = shown;
+  // what was chosen since the page opened stands in the address, also in the path of one that has parts
+  const { path, query } = parseHash();
+  const match = matchRoute(path);
+  const isHere = match?.route.view === shown.match.route.view && match.params.slug === shown.match.params.slug;
+  const now = { ...shown, ...(isHere ? { path, match, query } : {}) };
+  const from = await needsOf(mod, now.match, now.query).catch(() => []);
   if (shown.ctx.isLeft) return;
   const old = shown.ctx.root;
   const focused = old !== document.activeElement && old.contains(document.activeElement) ? document.activeElement : null;
@@ -623,7 +633,7 @@ async function redraw(shown) {
   shown.controller.abort();
   old.replaceWith(root);
   // the page that was left before this one may still be saving its text
-  const next = { ...shown, query, from, ...openContext(root, { ...shown, query }) };
+  const next = { ...now, from, ...openContext(root, now) };
   current = next;
   drawFrom(from);
   try {

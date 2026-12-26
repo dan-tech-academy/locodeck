@@ -418,7 +418,7 @@ function wireSites(tile, { ctx, path, manages, sites }) {
   const all = layered([...sites], () => {
     // the same list as the page has, which goes by it whether the sites are shown
     sites.splice(0, sites.length, ...all.now);
-    patch(path, (kept) => ({ ...kept, data: all.now }));
+    patch(path, (kept) => ({ ...kept, data: all.now }), null, ctx);
     if (!signal.aborted) moving(rows, paint, { key: (li) => li.dataset.site, inside: list });
   });
   const rows = () => list.querySelectorAll("li");
@@ -612,7 +612,7 @@ export async function render(ctx) {
   const show = (next) => {
     const isFirst = !views.size && !$("[data-first]").firstElementChild;
     deliveries = next;
-    patch(path, (kept) => ({ ...kept, data: next }));
+    patch(path, (kept) => ({ ...kept, data: next }), null, ctx);
     if (signal.aborted) return;
     if (isFirst) place(next);
     else moving(blocks, () => place(next), { gone: "fade" });

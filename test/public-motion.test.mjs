@@ -385,8 +385,12 @@ test("back on a page that was scrolled it stands where it was", { skip: SKIP }, 
   const { page } = await open(t, "/docs/cli");
   await page.evaluate(() => scrollTo(0, 1500));
   await page.waitForTimeout(300);
-  for (let i = 0; i < 2; i++) {
-    await page.goto(`${BASE}/pricing`, { waitUntil: "networkidle" });
+  // by a link, which plays the change of page on both sides, and by another address
+  const byLink = () => page.evaluate(() => [...document.querySelectorAll('a[href="/pricing"]')].at(-1).click());
+  for (const leave of [byLink, () => page.goto(`${BASE}/pricing`), byLink]) {
+    await leave();
+    await page.waitForURL("**/pricing");
+    await page.waitForLoadState("networkidle");
     await page.goBack({ waitUntil: "networkidle" });
     await page.waitForTimeout(700);
     assert.equal(await page.evaluate(() => scrollY), 1500);

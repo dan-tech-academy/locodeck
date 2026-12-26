@@ -147,7 +147,7 @@ export function standIn(path, change) {
 }
 
 // Lays one more change over what the server said. Answers with the way to take it out again.
-function put(path, change, how) {
+function put(path, change, how, isLeft = false) {
   const e = kept.get(path);
   const mine = {
     ...how,
@@ -156,7 +156,7 @@ function put(path, change, how) {
       return JSON.stringify(change(data) ?? data);
     },
   };
-  const all = [e, drawn.get(path)].filter((it) => it?.said !== undefined);
+  const all = [e, isLeft ? null : drawn.get(path)].filter((it) => it?.said !== undefined);
   for (const it of all) {
     // what is stored needs no place of its own, or each change would take longer than the one before
     if (!it.asking && it.over.every(({ stored }) => stored)) Object.assign(it, { said: laid(it), over: [] });
@@ -175,11 +175,13 @@ function put(path, change, how) {
 /**
  * Changes what is kept, for a change that is on show before the server has said it. With `sent`, the promise of its
  * request, it stays over every answer from before the server had it, and is taken out when that fails. `change`
- * can run again over another answer, so it says how something is now, and not by how much it differs.
+ * can run again over another answer, so it says how something is now, and not by how much it differs. A page that
+ * was left (`isLeft`) shows nothing any more, so what it still says is news for the page that is on show, and the
+ * next answer of the server knows better.
  */
-export function patch(path, change, sent = null) {
+export function patch(path, change, sent = null, { isLeft = false } = {}) {
   if (!isKept(path)) return;
-  const { mine, takeOut } = put(path, change, { stored: !sent });
+  const { mine, takeOut } = put(path, change, { stored: !sent, isStandIn: isLeft }, isLeft);
   sent?.then(() => (mine.stored = true), takeOut);
 }
 

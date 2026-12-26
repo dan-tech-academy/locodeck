@@ -126,6 +126,8 @@ async function unread(page) {
 async function opened(options = {}) {
   const world = await newWorld(TEXTS);
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { before: (page) => page.clock.install(), ...options });
+  // the first visit tells the account its language, and a write that is on its way keeps a tab from loading itself anew
+  await s.page.waitForLoadState("networkidle");
   await mark(s);
   return { world, s };
 }
@@ -150,6 +152,23 @@ test("a tab from before a deploy is loaded anew when somebody goes to another pa
   await s.page.goBack();
   await s.page.locator('.view a[href^="#/p/"]').first().waitFor();
   assert.equal(await isMarked(s), true);
+  await s.close();
+});
+
+test("a page that was open before opens at once by the address of another part of it, too", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { s } = await opened();
+  await go(s, "#/developers");
+  await s.page.locator('.view:not([inert]) [data-go="cli"]').click();
+  await go(s, "#/projects");
+  await s.page.locator('.view:not([inert]) a[href^="#/p/"]').first().waitFor();
+  await s.page.waitForLoadState("networkidle");
+  // nobody has said for a while which version is live, and the server does not answer
+  await s.page.clock.fastForward("00:31");
+  const asked = [];
+  await s.page.route("**/v1/**", (route) => void asked.push(route.request().url()));
+  await go(s, "#/developers/cli");
+  await s.page.locator('.view:not([inert]) [data-go="cli"][aria-pressed="true"]').waitFor({ timeout: 700 });
+  assert.deepEqual(asked.filter((url) => url.endsWith("/v1/health")), []);
   await s.close();
 });
 

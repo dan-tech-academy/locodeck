@@ -350,7 +350,7 @@ export async function render(ctx) {
       }
     }).catch((err) => (error = err));
     const ids = new Set(gone.map((it) => it.id));
-    for (const start of new Set([path(PAGE), listPath("", PAGE)])) patch(start, (kept) => ({ ...kept, total: kept.total - ids.size, data: kept.data.filter((it) => !ids.has(it.id)) }));
+    for (const start of new Set([path(PAGE), listPath("", PAGE)])) patch(start, (kept) => ({ ...kept, total: kept.total - ids.size, data: kept.data.filter((it) => !ids.has(it.id)) }), null, ctx);
     for (const it of chosen) leaving.delete(it.id);
     items = items.filter((it) => !ids.has(it.id));
     [total, known] = [total - ids.size, known - ids.size];

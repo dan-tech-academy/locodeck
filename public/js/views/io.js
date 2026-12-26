@@ -316,6 +316,8 @@ export async function render(ctx) {
     const query = queryOf(out);
     body.dataset.query = query;
     first ||= query;
+    // what was chosen here would be gone when the page is drawn again
+    $(".out").toggleAttribute("data-mine", query !== first);
     setHtml($("[data-out-held]"), html`${filterChips(out.tagged)}`);
     setHtml($("[data-command]"), copyButton(command(), { label: t("files.copyCommand"), withLabel: true, variant: "text", size: "lg" }));
     showErrorBox(outOops, null);
