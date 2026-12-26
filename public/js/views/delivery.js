@@ -2,6 +2,7 @@
 // what stands there, whether that is what the project has, and what stood there before. Below are the sites
 // whose texts can be changed on their own pages.
 import { api, enc, projectPath } from "../api.js";
+import { said } from "../errors.js";
 import { listOf, rich, t } from "../i18n.js";
 import { may } from "../rights.js";
 import { baseLanguage } from "../session.js";
@@ -130,7 +131,7 @@ const sizePart = (delivery) =>
 const missingPart = ({ missing_strings: count, missing }) =>
   count
     ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${t("delivery.leftOut", { n: count })}</summary><ul tabindex="0" aria-label="${t("fileIn.leftOut")}">${missing.map(
-        (x) => html`<li><b>${x.key}</b><span>${x.language}: ${x.reason}</span></li>`,
+        (x) => html`<li><b>${x.key}</b><span>${x.language}: ${said(x.reason)}</span></li>`,
       )}${count > missing.length ? html`<li>${t("fileIn.more", { n: count - missing.length })}</li>` : ""}</ul></details>`
     : "";
 
@@ -541,7 +542,7 @@ export async function render(ctx) {
     draw(view, "state", statePart(delivery, state));
     draw(view, "act", manages && state.act ? html`<button type="button" class="btn btn--lang btn--lg" data-do="publish">${state.act}</button>` : "");
     draw(view, "size", sizePart(delivery));
-    draw(view, "oops", state.id === "failed" ? errorBox({ box: true, err: delivery.error }) : "");
+    draw(view, "oops", state.id === "failed" ? errorBox({ box: true, err: said(delivery.error) }) : "");
     draw(view, "out", outPart(delivery, project.languages));
     draw(view, "use", usePart(delivery, project, view.use));
     paintPast(view);

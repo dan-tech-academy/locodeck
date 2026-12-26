@@ -3,6 +3,7 @@
 // strings has a field for the first line instead, which is translated in place, and takes a file or
 // what an agent brings. What somebody may not do here is not on the page: they see how far it is.
 import { api, projectPath, enc } from "../api.js";
+import { said } from "../errors.js";
 import { listOf, rich, t } from "../i18n.js";
 import { baseLanguage, getAuthConfig, getBilling, invalidateProject, listProjects } from "../session.js";
 import { el, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
@@ -134,7 +135,7 @@ function checksTile(slug, base, found, more) {
   const own = lang.tag === base.tag;
   return html`<a class="tile tile--warn slip in" href="${href}">
     <h2 class="t-head">${tags.size === 1 && !more ? t("overview.toFixIn", { n, language: langName(lang) }) : t("overview.toFix", { n, languages: tags.size })}</h2>
-    <div class="slip__demo">${own ? "" : html`<p lang="${base.tag}" dir="auto"><span>${withHoles(source)}</span></p>`}<p><span lang="${lang.tag}" dir="auto">${withHoles(own ? source : (row?.translations?.[lang.tag]?.text ?? ""))}</span><span class="chip chip--${issue.severity === "error" ? "bad" : "warn"}">${severityIcon(issue.severity)}<span>${issue.detail}</span></span></p></div>
+    <div class="slip__demo">${own ? "" : html`<p lang="${base.tag}" dir="auto"><span>${withHoles(source)}</span></p>`}<p><span lang="${lang.tag}" dir="auto">${withHoles(own ? source : (row?.translations?.[lang.tag]?.text ?? ""))}</span><span class="chip chip--${issue.severity === "error" ? "bad" : "warn"}">${severityIcon(issue.severity)}<span>${said(issue.detail)}</span></span></p></div>
   </a>`;
 }
 

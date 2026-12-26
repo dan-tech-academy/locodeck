@@ -1,6 +1,7 @@
 // What the checks find in a text: the checks by name, what they found in the words of the server, and what
 // can be done about it, to put it right or to see it no more (worker/routes/qa.ts).
 import { api, projectPath } from "../api.js";
+import { said } from "../errors.js";
 import { takenBack } from "../session.js";
 import { hasText, t } from "../i18n.js";
 import { html } from "../ui/dom.js";
@@ -65,17 +66,17 @@ const severitySaid = (severity) => t(severity === "error" ? "findings.error" : "
 export function findingLine(found) {
   if (!found.length) return "";
   const [first, ...rest] = found;
-  return html`<span class="flawed flawed--${first.severity}">${severityIcon(first.severity)}<span class="sr-only">${severitySaid(first.severity)} </span><span class="flawed__say" dir="auto">${first.detail}</span>${rest.length ? html`<b class="num" aria-label="${t("findings.andMore", { n: rest.length })}">+${rest.length}</b>` : ""}</span>`;
+  return html`<span class="flawed flawed--${first.severity}">${severityIcon(first.severity)}<span class="sr-only">${severitySaid(first.severity)} </span><span class="flawed__say" dir="auto">${said(first.detail)}</span>${rest.length ? html`<b class="num" aria-label="${t("findings.andMore", { n: rest.length })}">+${rest.length}</b>` : ""}</span>`;
 }
 
 // Under a text that is open: each finding with Fix, where there is one right answer, and Ignore. A finding
 // that has a place in the text shows it there when it is pressed.
 export function findingList(found, { writes }) {
   return html`${found.map((it, i) => {
-    const say = html`${severityIcon(it.severity)}<span class="sr-only">${severitySaid(it.severity)} </span><span dir="auto">${it.detail}</span>`;
+    const say = html`${severityIcon(it.severity)}<span class="sr-only">${severitySaid(it.severity)} </span><span dir="auto">${said(it.detail)}</span>`;
     return html`<li class="flaw flaw--${it.severity}" data-flaw="${i}">
       ${writes && it.at ? html`<button type="button" class="flaw__say" data-do="show">${say}</button>` : html`<p class="flaw__say">${say}</p>`}
-      ${writes ? html`<span class="flaw__do">${it.fix === undefined ? "" : html`<button type="button" class="btn btn--block btn--sm" data-do="fix" aria-label="${t("findings.fixIt", { detail: it.detail })}">${icon("wrench")}<span>${t("do.fix")}</span></button>`}<button type="button" class="btn btn--text btn--sm" data-do="ignore" aria-label="${t("findings.ignoreIt", { detail: it.detail })}">${t("findings.ignore")}</button></span>` : ""}
+      ${writes ? html`<span class="flaw__do">${it.fix === undefined ? "" : html`<button type="button" class="btn btn--block btn--sm" data-do="fix" aria-label="${t("findings.fixIt", { detail: said(it.detail) })}">${icon("wrench")}<span>${t("do.fix")}</span></button>`}<button type="button" class="btn btn--text btn--sm" data-do="ignore" aria-label="${t("findings.ignoreIt", { detail: said(it.detail) })}">${t("findings.ignore")}</button></span>` : ""}
     </li>`;
   })}`;
 }
@@ -88,7 +89,7 @@ export const setIgnored = (slug, { namespace, key }, language, { code, detail },
 export async function ignoreFinding(slug, row, language, finding) {
   await setIgnored(slug, row, language, finding, true);
   messageBack(t("findings.ignored"), {
-    detail: finding.detail,
+    detail: said(finding.detail),
     failed: t("findings.stillIgnored"),
     back: async () => {
       await setIgnored(slug, row, language, finding, false);

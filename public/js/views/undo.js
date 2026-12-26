@@ -5,6 +5,7 @@ import { api, enc, isRefused, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
 import { takenBack } from "../session.js";
+import { nameSaid } from "../team.js";
 import { html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, wave } from "../ui/look.js";
@@ -37,7 +38,7 @@ export const saysDone = (action, n) => t(`undo.did.${DID[action] ? action : "oth
 
 /** Who did something, as the API names it. An app names itself, so its name never stands alone. */
 export function byWhom(by, yours = false) {
-  const name = String(by?.name ?? "").trim();
+  const name = nameSaid(by?.name);
   if (by?.type === "user") return yours ? t("word.you") : name || t("word.someone");
   return name ? t("undo.byNamed", { type: by.type, name }) : t("undo.by", { type: by?.type });
 }

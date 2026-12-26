@@ -3,6 +3,7 @@
 // requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
+import { loadSentences } from "./errors.js";
 import { isUntold, keepLanguage, loadTexts, readerLanguage, startLanguage, t, wantedLanguage } from "./i18n.js";
 import { languageFoot, openLanguages } from "./language-list.js";
 import { isLanguage } from "./languages.js";
@@ -119,7 +120,7 @@ async function speak(path) {
     shell = null;
   }
   // the pages in front of the app bring their own
-  if (path !== page) await loadTexts("app");
+  if (path !== page) await Promise.all([loadTexts("app"), loadSentences()]);
 }
 
 // Kept in this browser and with the account, and the page is drawn again in it.

@@ -2,6 +2,7 @@
 // its strings, and one press that puts right whatever has one right answer. What somebody ignored stands
 // apart. Spelling and grammar are read by AI, which says before it begins what it costs.
 import { api, enc, projectPath } from "../api.js";
+import { said } from "../errors.js";
 import { t } from "../i18n.js";
 import { creditsLeft } from "../plans.js";
 import { setQuery } from "../router.js";
@@ -248,8 +249,8 @@ export async function render(ctx) {
   let ignoredShown = [];
   const sameFinding = (a, b) => ["tag", "namespace", "key", "code", "detail"].every((what) => a[what] === b[what]);
   const ignoredRow = (it, i) => html`<li class="kept" data-i="${i}"><i class="may__in ${langClass(it.tag)}" data-tip="${langName(find(it.tag))}">${it.tag}</i>
-    <a class="kept__say" href="${stringsHref(slug, { langs: it.tag, q: it.key, open: it.namespace })}"><span class="src__key">${it.namespace === "default" ? "" : html`<span class="src__ns">${it.namespace}</span>`}${it.key}</span><b dir="auto">${it.detail}</b></a>
-    ${mayWrite(access, find(it.tag)) ? html`<button type="button" class="btn" data-do="back" aria-label="${t("checks.bringBackIt", { detail: it.detail, key: it.key })}">${icon("undo")}<span>${t("checks.bringBack")}</span></button>` : ""}
+    <a class="kept__say" href="${stringsHref(slug, { langs: it.tag, q: it.key, open: it.namespace })}"><span class="src__key">${it.namespace === "default" ? "" : html`<span class="src__ns">${it.namespace}</span>`}${it.key}</span><b dir="auto">${said(it.detail)}</b></a>
+    ${mayWrite(access, find(it.tag)) ? html`<button type="button" class="btn" data-do="back" aria-label="${t("checks.bringBackIt", { detail: said(it.detail), key: it.key })}">${icon("undo")}<span>${t("checks.bringBack")}</span></button>` : ""}
   </li>`;
   // the row at this place, or the one that is last by now
   const focusIgnored = (at, does = "") => {

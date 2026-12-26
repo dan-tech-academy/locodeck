@@ -2,6 +2,7 @@
 // its owner. They come in as TMX files, are found and deleted here, and everything that the memory has goes out
 // as one file. The texts of the projects are in the memory by themselves, and not in this list.
 import { api, apiText, enc } from "../api.js";
+import { said } from "../errors.js";
 import { rich, t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { listProjects, takenBack } from "../session.js";
@@ -336,7 +337,7 @@ export async function render(ctx) {
   const figure = (n, name) => html`<div><dt>${name}</dt><dd class="num">${fmtNumber(n)}</dd></div>`;
   // the server says it of one translation
   const MANY = { is: "are", has: "have", names: "name", stands: "stand" };
-  const says = (n, reason) => (n === 1 ? reason : reason.replace(/^\w+/, (verb) => MANY[verb] || verb));
+  const says = (n, reason) => (n === 1 || said(reason) !== reason ? said(reason) : reason.replace(/^\w+/, (verb) => MANY[verb] || verb));
   const paintResult = (sum, files) => {
     const slot = $("[data-result]");
     const names = files.length === 1 ? files[0].name : t("memory.files", { n: files.length });

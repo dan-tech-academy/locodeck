@@ -4,7 +4,7 @@ description: Read and write translations over HTTPS with a bearer token. How to 
 heading: Every string is one call away.
 label: REST API
 summary: Tokens, errors, paging and all endpoints.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/webhooks, /docs/plans-and-limits, /docs/mcp
 ---
 
@@ -390,6 +390,7 @@ Changing a team or answering an invite needs a personal token, not a project API
 | POST | `/v1/auth/password/reset` | Set a password with the token of the link: `{token, password}`. Every other sign-in ends. |
 | GET, POST | `/v1/auth/tokens` | List your personal tokens, or make one |
 | DELETE | `/v1/auth/tokens/:id` | Revoke one |
+| PATCH | `/v1/me` | Change the language of the dashboard and of your emails: `{language}`, such as `vi` |
 | GET, DELETE | `/v1/me` | Your account, or [delete it](/docs/teams#delete-your-account) with `{password}`, `{request, code}` or `{provider, code, code_verifier}`. 502 when Polar cannot end the subscription, and then nothing is deleted. |
 
 These serve `locodeck login --project` and the page that approves it:

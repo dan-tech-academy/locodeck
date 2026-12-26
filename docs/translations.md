@@ -12,7 +12,7 @@ Whoever changes an English text changes it in the other languages in the same pu
 |---|---|
 | `common` | What every page needs: buttons, words, times, plans, the header and the footer |
 | `app` | The dashboard, and the pages in front of it such as the log-in |
-| `errors` | The sentences the API refuses with. The API itself speaks English, and `public/js/errors.js` finds the text by its English |
+| `errors` | The sentences of the server: what the API refuses, what the checks find, and why a string of a file stays out. The API itself speaks English, and `public/js/errors.js` finds the text by its English |
 | `emails` | Emails, and the page that turns them off |
 
 A key stands in one namespace only, since a page has them all in one object. It begins with the part of the app it is in and says what the text is for: `glossary.empty.title`. Look in `common` first: `do.*` are buttons (`do.save`), `doing.*` the same while they work, `word.*` names of things.

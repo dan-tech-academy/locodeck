@@ -1,6 +1,7 @@
 // A file on its way in: what its name and the server say of it, which stands there and can be changed before
 // anything is written, and then the import, language by language and part by part.
 import { api, projectPath } from "../api.js";
+import { said } from "../errors.js";
 import { listOf, t } from "../i18n.js";
 import { invalidateProject } from "../session.js";
 import { html, setHtml } from "../ui/dom.js";
@@ -228,7 +229,7 @@ export const leftOutNote = (list) =>
   list.length
     ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${t("fileIn.leftOut.n", { n: list.length })}</summary><ul tabindex="0" aria-label="${t("fileIn.leftOut")}">${list
         .slice(0, SHOWN_LEFT_OUT)
-        .map((x) => html`<li><b>${x.key}</b><span>${x.reason}</span></li>`)}${list.length > SHOWN_LEFT_OUT ? html`<li>${t("fileIn.more", { n: list.length - SHOWN_LEFT_OUT })}</li>` : ""}</ul></details>`
+        .map((x) => html`<li><b>${x.key}</b><span>${said(x.reason)}</span></li>`)}${list.length > SHOWN_LEFT_OUT ? html`<li>${t("fileIn.more", { n: list.length - SHOWN_LEFT_OUT })}</li>` : ""}</ul></details>`
     : "";
 
 // Says which languages of a file stay out: the project does not have them, or they are among those that

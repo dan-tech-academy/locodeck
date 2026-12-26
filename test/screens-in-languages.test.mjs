@@ -33,9 +33,10 @@ const others = Object.keys(LANGUAGES).filter((tag) => tag !== "en");
 const APP = NAMESPACES.filter((name) => ["common", "app", "errors"].includes(name));
 const ENGLISH = new Set(APP.flatMap((name) => Object.values(textsOf(name, "en"))).flatMap((text) => literals(messageParts(text)).flatMap(wordsOf)));
 
-// Names, which are the same in every language, and what stands in capitals: JSON, ID, the tag of a language.
-const NAMES = /\b(?:locodeck|Markdown|Flat|Free|Plus|Pro|Laravel|Rails|Flutter|React|Excel|Claude Code|Claude|ChatGPT|Codex|Cursor|VS Code)\b|\b[A-Z]{2,}\b/g;
-// The names that the browser has for the languages of the world, in the language of the page and in their own,
+// Names, also of namespaces and of keys on a keyboard, which are the same in every language, and what stands in
+// capitals: JSON, ID.
+const NAMES = /\b(?:locodeck|Markdown|Flat|Free|Plus|Pro|Laravel|Rails|Flutter|React|Excel|Claude Code|Claude|ChatGPT|Codex|Cursor|VS Code|default|checkout|Ctrl|Shift|Enter)\b|\b[A-Z]{2,}\b/g;
+// The tags of languages, and the names that the browser has for the languages of the world, in the language of the page and in their own,
 // which have no mark either.
 const CODES = "af am ar az be bg bn bs ca cs cy da de el en eo es et eu fa fi fil fr ga gl gu he hi hr hu hy id is it ja ka kk km kn ko ky lo lt lv mk ml mn mr ms my nb ne nl nn no pa pl pt ro ru si sk sl sq sr sv sw ta te th tr uk ur uz vi zh zu".split(" ");
 const namesOfLanguages = (tag) => {
@@ -69,7 +70,7 @@ async function english(page, tag) {
       .replace(NAMES, " ")
       // addresses, keys and other things in code
       .replace(/\S*[@/._:\d-]\S*/g, " ");
-    const words = wordsOf(left).filter((word) => ENGLISH.has(word));
+    const words = wordsOf(left).filter((word) => ENGLISH.has(word) && !CODES.includes(word));
     return words.length ? [`${words.join(" ")}: “${text.replaceAll(BEGIN, "").replaceAll(END, "").replace(/\s+/g, " ").trim().slice(0, 120)}” in ${where}`] : [];
   });
 }
@@ -191,6 +192,36 @@ async function lookAt(who, slug, addresses, tag, more) {
   return left;
 }
 
+// A text that is open to be written, with what is beside it, and the strings that are chosen.
+async function lookAtText(who, slug, tag) {
+  const s = await openMarked(who, slug, "/translations", tag, { mayFail: true });
+  const { page } = s;
+  const left = [];
+  const look = async (where) => {
+    await settled(page);
+    left.push(...(await english(page, tag)).map((line) => [line, where]));
+  };
+  await s.row("zorv.buy").locator('[data-nav="vi"]').click();
+  const box = page.locator(".cell--open");
+  const text = box.locator("textarea").first();
+  await text.waitFor();
+  await look("an open text and its comments");
+  await box.locator('[data-do="history"]').click();
+  await look("the history of a text");
+  // what cannot be stored is refused in a sentence of the server
+  await text.fill("Zorv {n");
+  await look("a text with a mistake");
+  await text.press("Control+Enter");
+  await look("a text that was refused");
+  await text.fill("Zorv {n} tup.");
+  await text.press("Escape");
+  await page.locator('.srow[data-id] [role="checkbox"]').first().click();
+  await look("a chosen string");
+  for await (const door of opened(page)) await look(`a chosen string, ${door}`);
+  await s.close();
+  return left;
+}
+
 // Each text once, with the first places it stands at.
 function told(found) {
   const places = new Map();
@@ -220,5 +251,10 @@ for (const tag of others) {
       ])),
     );
     assert.deepEqual(told(found.flat()), []);
+  });
+
+  test(`a text that is open and strings that are chosen speak ${says}`, { skip: SKIP }, async () => {
+    const w = await world(`plomok-${tag}`);
+    assert.deepEqual(told(await lookAtText(w.owner, w.slug, tag)), []);
   });
 }
