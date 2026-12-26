@@ -133,6 +133,14 @@ test("a language chosen at the log-in page counts, also the one that it is in, a
   await page.locator('[name="email"]').waitFor();
   await pick(page, /English/);
   assert.deepEqual(await kept(page), ["en", "en"]);
+  // a password for a new account is not typed into the form to log in, which the page begins with
+  await page.locator('[data-mode="signup"]').click();
+  await page.locator('[autocomplete="new-password"]').fill("a-new-password");
+  await pick(page, /Tiếng Việt/);
+  await page.locator('html[lang="vi"] [autocomplete="current-password"]').waitFor();
+  assert.equal(await page.locator('[name="password"]').inputValue(), "");
+  await pick(page, /English/);
+  await page.locator('html[lang="en"] .auth').waitFor();
   await page.locator('[name="email"]').fill(email);
   await page.locator('[name="password"]').fill("password123");
   await page.locator('[name="password"]').press("Enter");
@@ -179,6 +187,15 @@ test("somebody whose language is not there is not taken for a reader of English"
   await page.waitForLoadState("networkidle");
   assert.deepEqual(await kept(page), ["en", null]);
   assert.equal(await languageOf(await page.evaluate(() => localStorage.getItem("locodeck_token"))), null);
+  await s.close();
+});
+
+test("the language that somebody else left in a browser is not taken for the choice of an account", { skip: SKIP }, async () => {
+  const { token } = await newAccount("after", "fr");
+  const s = await open({ token }, "", "#/projects", { language: "fr", before: (page) => page.addInitScript(() => localStorage.setItem("locodeck_language", "vi")) });
+  await s.page.locator('html[lang="vi"] .rail').waitFor();
+  await s.page.waitForLoadState("networkidle");
+  assert.equal(await languageOf(token), null);
   await s.close();
 });
 

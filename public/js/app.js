@@ -4,7 +4,7 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
-import { isUntold, keepLanguage, language, ownLanguage, readTexts, readerLanguage, startLanguage, t } from "./i18n.js";
+import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, startLanguage, t } from "./i18n.js";
 import { languageFoot, openLanguages } from "./language-list.js";
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
@@ -133,10 +133,12 @@ async function pickLanguage(tag) {
   const isHere = tag === language() && tag === readerLanguage();
   keepLanguage(tag);
   if (!isHere) {
-    const typed = [...app.querySelectorAll(".auth [name]")].map(({ name, value }) => [name, value]);
+    // not the code of an email, which is sent as soon as it is whole
+    const typed = [...app.querySelectorAll('.auth [name]:not([autocomplete="one-time-code"])')].map(({ name, autocomplete, value }) => ({ name, autocomplete, value }));
     await render();
-    for (const [name, value] of typed) {
-      const field = app.querySelector(`.auth [name="${name}"]`);
+    for (const { name, autocomplete, value } of typed) {
+      // a password to log in with is another field than a new one
+      const field = app.querySelector(`.auth [name="${name}"][autocomplete="${autocomplete}"]`);
       if (!value || !field || field.value) continue;
       field.value = value;
       field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -156,7 +158,9 @@ async function settleLanguage() {
   // the account can be told while it is asked here
   const untold = isUntold();
   const me = await getMe();
-  if (untold || isUntold() || !me.language) return ownLanguage() ? tellLanguage(ownLanguage()) : undefined;
+  if (untold || isUntold()) return tellLanguage(readerLanguage());
+  // what stands here can be what somebody else has left, whose account it was in
+  if (!me.language) return browserLanguage() === readerLanguage() ? tellLanguage(readerLanguage()) : undefined;
   if (!isLanguage(me.language) || me.language === readerLanguage()) return;
   keepLanguage(me.language, { told: true });
   // what somebody has begun by now is worth more: the next page has the language then
