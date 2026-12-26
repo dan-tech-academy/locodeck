@@ -355,6 +355,105 @@ test("what the settings could not store is in its field again after the tab was 
   await s.close();
 });
 
+test("a text of the settings that was refused goes over no newer one when the page is left", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const { owner, slug } = world;
+  const about = async () => (await world.project.ok("GET", "")).about;
+  // the next changes that are refused, one after the other
+  const refused = [];
+  const s = await open(owner, slug, "/settings", {
+    mayFail: true,
+    before: (page) =>
+      page.route(/\/v1\/projects\/[^/]+$/, async (route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        const isRefused = refused.shift();
+        await new Promise((ok) => setTimeout(ok, LAG));
+        return isRefused ? route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } }) : route.continue().catch(() => {});
+      }),
+  });
+  const { page } = s;
+  const field = now(page, "[data-about] textarea");
+  const leave = async () => {
+    await goTo(page, "#/projects");
+    await page.waitForTimeout(3 * LAG);
+  };
+  const back = async () => {
+    await goTo(page, `#/p/${slug}/settings`);
+    return field.inputValue();
+  };
+
+  // the second is typed while the first is on its way, and stored as the page is left
+  refused.push(true);
+  await field.fill("First");
+  await now(page, "[data-about] button").click();
+  await field.fill("First and second");
+  await leave();
+  assert.equal(await about(), "First and second");
+  assert.equal(await back(), "First and second");
+  await leave();
+  assert.equal(await about(), "First and second");
+
+  // the same with both of them saved by a press: nothing waits any more once the second is there
+  await back();
+  const kept = () => page.evaluate(() => sessionStorage.getItem("locodeck_unsaved"));
+  refused.push(true);
+  for (const text of ["Third", "Third and fourth"]) {
+    await field.fill(text);
+    await now(page, "[data-about] button").click();
+  }
+  await holds(about, (text) => text === "Third and fourth");
+  await holds(kept, (all) => all === null);
+  // and the one that was refused then is a text like any other
+  await field.fill("Third");
+  await leave();
+  assert.equal(await about(), "Third");
+  await back();
+
+  // somebody else stores one while it waits, and nobody sees that here
+  refused.push(true);
+  await field.fill("Mine");
+  await now(page, "[data-about] button").click();
+  await s.message("Didn’t save");
+  await does(owner, "PATCH", `/v1/projects/${slug}`, { about: "Of Bo" });
+  await page.reload();
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "Mine");
+  await leave();
+  assert.equal(await about(), "Of Bo");
+  assert.equal(await back(), "Mine", "it still waits for a press");
+  await now(page, "[data-about] button").click();
+  await holds(about, (text) => text === "Mine");
+  await s.close();
+});
+
+test("a note that was refused has its field also in a language without one, and goes with its project", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP, { languages: ["vi", "ja", "de", "fr", "es", "it", "pt", "ko"] });
+  const { owner, slug } = world;
+  const mood = moody();
+  const s = await open(owner, slug, "/settings", { mayFail: true, before: mood.before });
+  const { page } = s;
+  const notes = now(page, "form[data-note]");
+  await now(page, "[data-more-notes]").click();
+  assert.equal(await notes.count(), 0);
+  await page.getByRole("menuitem").first().click();
+  const tag = await notes.getAttribute("data-note");
+  mood.fails = "500";
+  await notes.locator("textarea").fill("Say du");
+  await notes.locator("button").click();
+  await until(() => page.locator(".toast").count(), (n) => n > 0);
+  await page.reload();
+  await notes.waitFor();
+  assert.deepEqual([await notes.getAttribute("data-note"), await notes.locator("textarea").inputValue()], [tag, "Say du"]);
+
+  mood.fails = "";
+  await now(page, "[data-end] [data-open]").click();
+  await now(page, '[data-end] [name="typed"]').fill(slug);
+  await now(page, '[data-end] button[type="submit"]').click();
+  await until(() => page.evaluate(() => location.hash), (hash) => hash === "#/projects");
+  await holds(() => page.evaluate(() => sessionStorage.getItem("locodeck_unsaved")), (all) => all === null);
+  await s.close();
+});
+
 test("a right on the team, a switch of the notifications and a mark at the bell show at once", { skip: SKIP, timeout: 120_000 }, async () => {
   const world = await newWorld(TRIP);
   const linh = await world.join("Linh", "translate", ["vi"]);

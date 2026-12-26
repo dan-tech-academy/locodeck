@@ -484,15 +484,19 @@ export async function render(ctx) {
     // the text that is under way, and the one the field had from the server
     let sent = null;
     let taken = stored();
-    // one that was refused while the page was on its way out, and waits for the next visit
+    // the one that was refused last: only a press sends it once more, since nobody sees here what was stored meanwhile
     let lost = null;
-    // what was refused is there again on each visit, also after the tab was loaded anew, until it is stored or somebody
-    // takes it back
+    // What was refused is there again on each visit, also after the tab was loaded anew, until it or a later one is
+    // stored or somebody takes it back. `at` is when it was typed or sent.
     let isRefused = false;
     const keepRefused = () => {
       const now = input.value.trim();
       if (now === stored() || (needed && !now)) dropText(place);
-      else keepText(place, { text: now, over: stored() });
+      else keepText(place, { text: now, over: stored(), at: Date.now() });
+    };
+    const isLaterKept = ({ text, at }) => {
+      const kept = keptText(place);
+      return kept?.at > at && kept.text !== text;
     };
     const check = () => {
       const now = input.value.trim();
@@ -501,7 +505,7 @@ export async function render(ctx) {
       if (save.hidden && isFocused) input.focus({ preventScroll: true });
     };
     const put = async (text) => {
-      const mine = { text };
+      const mine = { text, at: Date.now() };
       sent = mine;
       check();
       const answer = send([path, name], () => api(path, { method: "PATCH", body: { [name]: text } }));
@@ -510,29 +514,27 @@ export async function render(ctx) {
         await answer;
         Object.assign(of() ?? {}, { [name]: text });
         if (sent === mine) sent = null;
-        // one that was typed after it, and left with the page, is still kept
-        if (!signal.aborted || keptText(place)?.text === text) dropText(place);
+        isRefused = isLaterKept(mine);
+        if (!isRefused) dropText(place);
         if (signal.aborted) return;
         input.defaultValue = taken = text;
-        isRefused = false;
+        lost = null;
         check();
         announce(t("word.saved"));
       } catch (err) {
         if (sent === mine) sent = null;
         isRefused = true;
-        if (ctx.isLeft) keepText(place, { text: (lost = text), over: stored() });
-        else if (!signal.aborted) {
+        lost = text;
+        if (!signal.aborted) {
           keepRefused();
           check();
-        }
+        } else if (!isLaterKept(mine)) keepText(place, { text, over: stored(), at: mine.at });
         notStored(err, failed, signal);
       }
     };
     const keep = () => {
       const now = input.value.trim();
-      if (now === (sent ? sent.text : stored()) || now === lost) return;
-      if (leaves) put(now);
-      else if (isRefused) keepRefused();
+      if (leaves && now !== lost && now !== (sent ? sent.text : stored())) put(now);
     };
     signal.addEventListener("abort", keep, { once: true });
     input.addEventListener(
@@ -564,11 +566,12 @@ export async function render(ctx) {
     );
     // what was typed on a visit before and could not be stored
     const left = keptText(place);
-    if (left) {
-      isRefused = true;
-      input.value = left.text;
+    if (left?.text === stored()) dropText(place);
+    else if (left) {
+      input.value = lost = left.text;
       // so that the page knows it as a text that somebody typed
       input.dispatchEvent(new Event("input", { bubbles: true }));
+      isRefused = true;
     }
     fields.push(() => {
       if (sent) return;
@@ -594,19 +597,30 @@ export async function render(ctx) {
   if (manages) savedField($("[data-about]"), { name: "about", leaves: true, show: inProject((kept, about) => (kept.about = about)), failed: t("oops.save") });
 
   const notes = $("[data-notes]");
+  const notePath = (tag) => projectPath(slug, `/languages/${enc(tag)}`);
+  const addNote = (l) => {
+    const form = el(noteField(l));
+    notes.querySelector(".notes").append(form);
+    wireNote(form);
+    const more = notes.querySelector("[data-more-notes]");
+    if (more) more.hidden = notes.querySelectorAll("[data-note]").length === notable(project).length;
+    return form;
+  };
   const wireNote = (form) => {
     const tag = form.dataset.note;
     const find = (languages) => languages.find((l) => l.tag === tag);
     savedField(form, {
       name: "note",
       of: () => find(project.languages),
-      path: projectPath(slug, `/languages/${enc(tag)}`),
+      path: notePath(tag),
       leaves: true,
       show: inProject((kept, note) => Object.assign(find(kept.languages) ?? {}, { note })),
       failed: t("settings.notes.notSaved", { language: languageName(tag) }),
     });
   };
   for (const form of ctx.root.querySelectorAll("form[data-note]")) wireNote(form);
+  // one that was refused has a field too when its language has no other note
+  if (notes) for (const l of notable(project)) if (keptText([me?.id, slug, notePath(l.tag), "note"]) && !notes.querySelector(`[data-note="${CSS.escape(l.tag)}"]`)) addNote(l);
   notes?.querySelector("[data-more-notes]")?.addEventListener("click", (e) => {
     const btn = e.currentTarget;
     const there = new Set([...notes.querySelectorAll("[data-note]")].map((form) => form.dataset.note));
@@ -625,10 +639,7 @@ export async function render(ctx) {
             keywords: `${languageName(l.tag, "en")} ${l.tag}`,
             lead: langShape(l.tag),
             onSelect: () => {
-              const form = el(noteField(l));
-              notes.querySelector(".notes").append(form);
-              wireNote(form);
-              btn.hidden = notes.querySelectorAll("[data-note]").length === notable(project).length;
+              const form = addNote(l);
               enter(form);
               // the menu gives the focus back to its button first
               setTimeout(() => form.elements.note.focus());
