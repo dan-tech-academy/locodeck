@@ -5,7 +5,7 @@ import { listOf, rich, t } from "../i18n.js";
 import { follow, patch } from "../store.js";
 import { fmtDay, html, setHtml, setNew, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { toastError } from "../ui/toast.js";
+import { toast, toastError } from "../ui/toast.js";
 import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
 import { creatorLabel, nameSaid, pausedReason } from "../team.js";
 
@@ -96,6 +96,30 @@ export function wireMaker(form, { signal, busy, send, onDone }) {
     },
     { signal },
   );
+}
+
+// Says what went wrong in a form that is back on the page after what it sent failed behind it. Whoever types
+// somewhere else by now stays there, and `title` says it where the form cannot be seen.
+export function sayBack(form, err, title) {
+  const at = document.activeElement;
+  const oops = form.querySelector(".oops");
+  setBusy(form.querySelector('[type="submit"]'), false);
+  if (at?.matches("input, textarea") && !form.contains(at)) showErrorBox(oops, err);
+  else {
+    showFormError(form, oops, err);
+    if (!form.contains(document.activeElement)) form.querySelector("input")?.focus({ preventScroll: true });
+  }
+  const { top, bottom } = form.getBoundingClientRect();
+  if (bottom < 0 || top > innerHeight) toastError(err, title);
+}
+
+// What could not be stored once its page is left: with a way to send it again, unless the server would only
+// say the same once more. `typed` is what somebody who may not store it any more can still take along.
+export function sayLost(err, title, { again, typed = "" }) {
+  if (err.status === 401) return;
+  const isRefused = err.status >= 400 && err.status < 500 && err.status !== 429;
+  if (err.told) toast(title, { type: "error", detail: typed });
+  else toast(title, { type: "error", detail: err.message, error: err, action: isRefused ? null : { label: t("do.tryAgain"), onClick: again } });
 }
 
 // Brings a tile to life. `path` is where its things live in the API: GET lists them, POST with what

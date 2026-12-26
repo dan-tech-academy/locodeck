@@ -6,7 +6,8 @@ import { said } from "../errors.js";
 import { rich, t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { listProjects, takenBack } from "../session.js";
-import { isKept, isSince, read } from "../store.js";
+import { isKept, isSince, patch, read } from "../store.js";
+import { send as sendBehind } from "../writes.js";
 import { ownedProjects } from "../team.js";
 import { debounce, downloadText, el, esc, fmtNumber, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -97,10 +98,13 @@ export async function render(ctx) {
   let cursor = null;
   // how many the search finds, and how many there are of how many an account may have
   let total = 0;
-  let all = (whole || first).total;
+  let known = (whole || first).total;
   const { max } = first;
   const lines = new Map();
-  const choice = chooser({ idOf: (it) => it.id, shown: () => items });
+  // the ones that are being deleted: off the page, and there again when that fails
+  const leaving = new Set();
+  const here = () => items.filter((it) => !leaving.has(it.id));
+  const choice = chooser({ idOf: (it) => it.id, shown: here });
 
   setHtml(
     ctx.root,
@@ -127,24 +131,26 @@ export async function render(ctx) {
   // ---------- what is on the page ----------
 
   const paintChoice = () => {
-    for (const it of items) lines.get(it.id).querySelector("[data-pick]").setAttribute("aria-checked", String(choice.has(it)));
-    paintTopBox($('[data-action="pick-shown"]'), choice, items.length);
-    bar.paint({ size: choice.size, everything: choice.everything, total: cursor && choice.state === "all" ? total : 0 });
+    for (const it of here()) lines.get(it.id).querySelector("[data-pick]").setAttribute("aria-checked", String(choice.has(it)));
+    paintTopBox($('[data-action="pick-shown"]'), choice, here().length);
+    bar.paint({ size: choice.size, everything: choice.everything, total: cursor && choice.state === "all" ? total - leaving.size : 0 });
   };
   const paint = () => {
-    const keep = new Set(items.map((it) => it.id));
+    const now = here();
+    const all = known - leaving.size;
+    const keep = new Set(now.map((it) => it.id));
     for (const [id, line] of lines) {
       if (keep.has(id)) continue;
       line.remove();
       lines.delete(id);
     }
-    items.forEach((it, i) => {
+    now.forEach((it, i) => {
       if (!lines.has(it.id)) lines.set(it.id, el(rowMarkup(it)));
       if (list.children[i] !== lines.get(it.id)) list.insertBefore(lines.get(it.id), list.children[i] || null);
     });
-    list.hidden = !items.length;
-    $(".tools").hidden = !items.length && !q;
-    $("[data-hits]").textContent = fmtNumber(total);
+    list.hidden = !now.length;
+    $(".tools").hidden = !now.length && !q;
+    $("[data-hits]").textContent = fmtNumber(total - leaving.size);
     const full = $("[data-full]");
     full.hidden = !all;
     setHtml(full, html`<span class="shape s-cookie12 ${all < max * 0.9 ? "l-mint" : "l-coral"}" aria-hidden="true">${wave(share(all, max), "s")}</span><span>${rich("memory.full", { n: all, max, b: (words) => html`<b class="num">${words}</b>` })}</span>`);
@@ -153,7 +159,7 @@ export async function render(ctx) {
     ending.unobserve(more);
     if (cursor) ending.observe(more);
     const none = $("[data-none]");
-    if (items.length) setHtml(none, "");
+    if (now.length) setHtml(none, "");
     else if (q) setHtml(none, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: t("menu.none"), actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>${t("do.showAll")}</button>` }));
     else setHtml(none, emptyState({ icon: "library", shape: "cookie12", palette: "amber", title: t("memory.empty.title"), text: t("memory.empty.text"), actions: html`<button type="button" class="btn btn--lang btn--lg" data-choose>${icon("upload")}<span>${t("memory.choose")}</span></button>` }));
     paintChoice();
@@ -205,7 +211,7 @@ export async function render(ctx) {
     listing = null;
     $("[data-loading]").hidden = true;
     total = count;
-    if (!q && how !== "more") all = count;
+    if (!q && how !== "more") known = count;
     path = reads;
     // everything was chosen in the list before this one
     if (how === "new" && choice.everything) choice.clear();
@@ -223,7 +229,7 @@ export async function render(ctx) {
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
   const reload = async () => {
-    if (q) all = (await read(COUNT, { signal: ctx.signal, fresh: !isSince(COUNT, ctx.since) }).catch(() => ({ total: all }))).total;
+    if (q) known = (await read(COUNT, { signal: ctx.signal, fresh: !isSince(COUNT, ctx.since) }).catch(() => ({ total: known }))).total;
     if (!ctx.signal.aborted) await load("again");
   };
 
@@ -276,17 +282,18 @@ export async function render(ctx) {
   // The chosen ones are deleted at once and can be taken back. All that a search finds is read first, which
   // makes them the ones whose number was shown.
   const drop = async () => {
+    // what is not on the page has to be read first
+    if (!(choice.everything && cursor)) return dropShown();
     const { turn } = choice;
     const at = Math.max(0, items.findIndex((it) => choice.has(it)));
-    const everything = choice.everything && cursor;
-    const chosen = choice.everything ? [...items] : choice.items;
+    const chosen = [...items];
     const [reads, from, most] = [path, cursor, choice.size];
     const gone = [];
     let error = null;
     let ended = false;
     await run({ say: t("doing.deleting"), still: t("bulk.still.delete"), total: most }, async ({ going, step, wait }) => {
       try {
-        for (let next = everything ? from : null; next && chosen.length < most; ) {
+        for (let next = from; next && chosen.length < most; ) {
           const page = await patiently(() => api(reads(MOST_LISTED, next), { signal: ctx.signal }), { going, onWait: wait });
           if (!page) return;
           chosen.push(...page.data);
@@ -305,6 +312,11 @@ export async function render(ctx) {
         error = err;
       }
     });
+    say(gone, { ended, error });
+    if (ended && choice.turn === turn) choice.clear();
+    await after(at);
+  };
+  const say = (gone, { ended, error }) => {
     if (error && !gone.length) toastError(error, t("oops.delete"));
     else if (gone.length) {
       messageBack(t("memory.deleted", { n: gone.length }), {
@@ -313,14 +325,42 @@ export async function render(ctx) {
         back: () => bringBack(gone),
       });
     }
-    if (ended && choice.turn === turn) choice.clear();
-    await after(at);
+  };
+  // The ones on the page leave it at once, and those that are still there after all come back to their place.
+  const dropShown = async () => {
+    const chosen = here().filter((it) => choice.has(it));
+    const at = here().indexOf(chosen[0]);
+    for (const it of chosen) leaving.add(it.id);
+    choice.clear();
+    paint();
+    focusAt(at);
+    const gone = [];
+    let error = null;
+    await sendBehind("memory", async () => {
+      for (let i = 0; i < chosen.length; i += MOST_DELETED) {
+        const part = chosen.slice(i, i + MOST_DELETED);
+        const res = await patiently(() => api("/v1/memory", { method: "DELETE", body: { ids: part.map((it) => it.id) } }), { going: () => true });
+        if (!res) return;
+        gone.push(...part);
+      }
+    }).catch((err) => (error = err));
+    const ids = new Set(gone.map((it) => it.id));
+    for (const start of new Set([path(PAGE), listPath("", PAGE)])) patch(start, (kept) => ({ ...kept, total: kept.total - ids.size, data: kept.data.filter((it) => !ids.has(it.id)) }));
+    for (const it of chosen) leaving.delete(it.id);
+    items = items.filter((it) => !ids.has(it.id));
+    [total, known] = [total - ids.size, known - ids.size];
+    if (!ctx.signal.aborted) paint();
+    say(gone, { ended: !error, error });
+    if (!ctx.signal.aborted && !leaving.size) await reload();
   };
   const after = async (at) => {
     if (ctx.signal.aborted) return;
     await reload();
-    if (ctx.signal.aborted || document.activeElement !== document.body) return;
-    (list.children[Math.min(at, items.length - 1)]?.querySelector("[data-pick]") || $("[data-none] button") || chooseBtn).focus({ preventScroll: true });
+    if (!ctx.signal.aborted) focusAt(at);
+  };
+  const focusAt = (at) => {
+    if (document.activeElement !== document.body) return;
+    (list.children[Math.min(at, list.children.length - 1)]?.querySelector("[data-pick]") || $("[data-none] button") || chooseBtn).focus({ preventScroll: true });
   };
   // Everything at once cannot be taken back, so it asks. The number is counted for the question and once more
   // on the press: when others came in meanwhile it asks again.
@@ -538,7 +578,7 @@ export async function render(ctx) {
     const [start, whole] = needs(ctx);
     if (start !== path(PAGE) || items.length > PAGE) return reload();
     const now = await read(start, { signal: ctx.signal });
-    all = whole ? (await read(whole, { signal: ctx.signal })).total : now.total;
+    known = whole ? (await read(whole, { signal: ctx.signal })).total : now.total;
     if (listing || bar.running) return;
     total = now.total;
     take(now.data, now.next_cursor);

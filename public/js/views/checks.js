@@ -10,6 +10,7 @@ import { may, mayWrite } from "../rights.js";
 import { baseLanguage, getAuthConfig, getBilling, projectNeeds } from "../session.js";
 import { isKept, isSince, keep, read } from "../store.js";
 import { isMemberProject } from "../team.js";
+import { send } from "../writes.js";
 import { el, fmtNumber, html, setHtml, setNew } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
@@ -283,6 +284,8 @@ export async function render(ctx) {
     kinds.length ? html`<section class="kinds" aria-label="${title}"><h2 class="t-head">${severityIcon(severity)}${title}</h2><ul>${kinds.map(kindRow)}</ul></section>` : "";
   let kinds = [];
   let ignored = [];
+  // the ones that are on their way back
+  const goingBack = [];
   // the ones that are drawn, so the keyboard can stay where it is when others come or go
   let ignoredShown = [];
   const sameFinding = (a, b) => ["tag", "namespace", "key", "code", "detail"].every((what) => a[what] === b[what]);
@@ -320,7 +323,7 @@ export async function render(ctx) {
     paintDeck();
     const mine = held().flatMap((l) => (reports.has(l.tag) ? [[l.tag, reports.get(l.tag)]] : []));
     kinds = together(mine);
-    ignored = mine.flatMap(([tag, report]) => report.ignored.map((it) => ({ ...it, tag })));
+    ignored = mine.flatMap(([tag, report]) => report.ignored.map((it) => ({ ...it, tag }))).filter((it) => !goingBack.some((other) => sameFinding(it, other)));
     const slot = $("[data-kinds]");
     const focused = slot.contains(document.activeElement) ? { kind: document.activeElement.closest("[data-kind]")?.dataset.kind, does: document.activeElement.dataset.do } : null;
     const [errors, warnings] = ["error", "warning"].map((severity) => kinds.filter((kind) => kind.severity === severity));
@@ -459,23 +462,30 @@ export async function render(ctx) {
     if (!ctx.signal.aborted) await lookAgain(tags);
   };
 
+  // It leaves the ignored ones at once. What it counts for is known once its language is looked through again,
+  // when no other one of it is on its way: until then a look would still find that as ignored.
   const bringBack = async (btn) => {
     const at = Number(btn.closest(".kept").dataset.i);
     const it = ignoredShown[at];
-    setBusy(btn, true);
-    try {
-      await setIgnored(slug, it, it.tag, it, false);
-    } catch (err) {
-      setBusy(btn, false);
-      if (!ctx.signal.aborted) toastError(err, t("findings.stillIgnored"));
-      return;
-    }
-    if (ctx.signal.aborted) return;
-    const report = reports.get(it.tag);
-    report.ignored.splice(report.ignored.findIndex((other) => other.namespace === it.namespace && other.key === it.key && other.code === it.code && other.detail === it.detail), 1);
+    const { tag } = it;
+    goingBack.push(it);
+    // a look that is under way does not know of it
+    looks.set(tag, (turns += 1));
     paint();
     focusIgnored(at, "back");
-    await lookAgain([it.tag]);
+    try {
+      await send(["ignored", slug], () => setIgnored(slug, it, tag, it, false));
+      const { ignored: all } = reports.get(tag);
+      all.splice(all.findIndex((other) => sameFinding({ ...other, tag }, it)), 1);
+    } catch (err) {
+      toastError(err, t("findings.stillIgnored"));
+    }
+    goingBack.splice(goingBack.indexOf(it), 1);
+    if (ctx.signal.aborted) return;
+    paint();
+    if (goingBack.some((other) => other.tag === tag)) return;
+    keepReport(tag);
+    await lookAgain([tag], { quietly: true });
     // what it stood on can be gone while the texts are looked through
     if (!ctx.signal.aborted && document.activeElement === document.body) focusIgnored(at, "back");
   };

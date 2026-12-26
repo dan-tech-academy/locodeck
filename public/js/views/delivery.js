@@ -8,6 +8,7 @@ import { may } from "../rights.js";
 import { baseLanguage, projectNeeds } from "../session.js";
 import { origin } from "../snippets.js";
 import { isSince, patch, read } from "../store.js";
+import { layered, send as sendBehind } from "../writes.js";
 import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, setHtml, setNew, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
@@ -15,7 +16,7 @@ import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, codeBlock, copyButton, errorBox, fieldError, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
 import { FORMATS, GROUPS, formatOf } from "./formats.js";
-import { makerForm, wireMaker } from "./owned.js";
+import { makerForm, sayBack, sayLost, wireMaker } from "./owned.js";
 import { isSameProject, langName, openProject } from "./shared.js";
 import { filterChips, openTagFilter, projectTags, readTags, sameTag, writeTags } from "./tags.js";
 import { byWhom, messageBack } from "./undo.js";
@@ -38,6 +39,16 @@ export function stateOf(delivery) {
   if (delivery.automatic) return { id: "going", says: t("delivery.state.going"), palette: "sky", level: 72 };
   return { id: "waiting", says: t("delivery.state.waiting"), icon: "clock", palette: "amber", level: 48, act: t("do.publish") };
 }
+
+// What makes other files of an address, unlike its name and whether it goes out by itself.
+const IN_FILES = ["format", "languages", "namespaces", "tag", "state"];
+/** An address as it is once it has the settings in `body` and before the server has them: other files are not out yet. */
+export const changedTo = (delivery, body) => ({
+  ...delivery,
+  ...body,
+  ...(body.format ? { extension: formatOf(body.format).ext } : {}),
+  ...(IN_FILES.some((name) => name in body) ? { pending: true, waits_until: null, error: null } : {}),
+});
 
 /** Code that loads the texts of an address, for what its format is read by: { id, name, lang, code }, the likeliest first. */
 export function snippetsOf(delivery, project) {
@@ -204,7 +215,7 @@ const namesIn = (text) => [...new Set(text.split(",").map((name) => name.trim())
 
 /**
  * The form of an address in `box`, for a new one, which begins with `name`, or for `delivery`. `send(body)`
- * stores it, where the body of one that exists has only what is another now, and answers with the address.
+ * stores it, and for one that exists `send(body, fields)` gets what is another now. `onDone` has its answer.
  */
 function openForm(box, { project, slug, tags, signal, delivery = null, name = "", send, onDone, onCancel }) {
   const { languages } = project;
@@ -260,8 +271,6 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
     };
   };
   const before = said();
-  // What went out and came back with an error may be saved all the same, so it goes out with every press from then on
-  const unsure = new Set();
 
   form.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
@@ -314,14 +323,7 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
       const body = said();
       if (!body.name) throw fieldError("name", t("delivery.needsName"));
       if (!delivery) return send(body);
-      const other = Object.fromEntries(Object.entries(body).filter(([field, value]) => unsure.has(field) || JSON.stringify(value) !== JSON.stringify(before[field])));
-      if (!Object.keys(other).length) return null;
-      try {
-        return await send(other);
-      } catch (err) {
-        for (const field of Object.keys(other)) unsure.add(field);
-        throw err;
-      }
+      return send(body, Object.keys(body).filter((field) => JSON.stringify(body[field]) !== JSON.stringify(before[field])));
     },
     onDone,
   });
@@ -404,26 +406,27 @@ const siteRow = (site, manages) => html`<li data-site="${site.origin}">
   ${manages ? html`<button type="button" class="btn btn--text" data-site-off aria-label="${t("delivery.site.remove", { site: hostOf(site.origin) })}">${t("do.remove")}</button>` : ""}
 </li>`;
 
-function wireSites(tile, { path, manages, signal, sites }) {
+function wireSites(tile, { ctx, path, manages, sites }) {
+  const { signal } = ctx;
   const make = tile.querySelector("[data-make]");
   const list = tile.querySelector("[data-list]");
   const opener = tile.querySelector("[data-site-new]");
   const paint = () => {
-    sites.sort((a, b) => (a.origin < b.origin ? -1 : 1));
     setNew(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">${t("delivery.site.none")}</p>`);
   };
-  const put = (site) => {
+  const all = layered([...sites], () => {
     // the same list as the page has, which goes by it whether the sites are shown
-    sites.splice(0, sites.length, ...sites.filter((it) => it.origin !== site.origin), site);
+    sites.splice(0, sites.length, ...all.now);
+    patch(path, (kept) => ({ ...kept, data: all.now }));
     if (!signal.aborted) paint();
-  };
-  const add = (origin) => api(path, { method: "POST", body: { origin } });
-  const take = (next) => {
-    sites.splice(0, sites.length, ...next);
-    paint();
-  };
+  });
+  const withOne = (site) => (before) => [...before.filter((it) => it.origin !== site.origin), before.find((it) => it.origin === site.origin) ?? site].sort((a, b) => (a.origin < b.origin ? -1 : 1));
+  const without = (origin) => (before) => before.filter((it) => it.origin !== origin);
+  // one after the other, so that one taken off and brought back is there in the end
+  const change = (of, work) => all.change(of, () => sendBehind(path, work).then(() => undefined));
+  const add = (origin) => change(withOne({ origin, created_at: new Date().toISOString() }), () => api(path, { method: "POST", body: { origin } }));
   paint();
-  if (!manages) return take;
+  if (!manages) return all.take;
 
   const shut = () => {
     shutForm(make);
@@ -431,8 +434,21 @@ function wireSites(tile, { path, manages, signal, sites }) {
     setHtml(opener, html`${icon("plus")}<span>${t("do.add")}</span>`);
     opener.focus({ preventScroll: true });
   };
-  opener.addEventListener("click", () => {
-    if (!make.hidden) return shut();
+  const addBehind = async (origin) => {
+    try {
+      await add(origin);
+      if (!signal.aborted) announce(t("delivery.site.added", { site: hostOf(origin) }));
+    } catch (err) {
+      // back to where it was typed, unless the next one is being typed there
+      if (!ctx.isLeft && make.hidden) openMake();
+      const form = make.querySelector("form");
+      const field = form?.elements.origin;
+      if (ctx.isLeft || (field.value.trim() && field.value !== origin)) return sayLost(err, t("delivery.notSaved", { name: hostOf(origin) }), { again: () => addBehind(origin), typed: origin });
+      field.value = origin;
+      sayBack(form, err, t("delivery.notSaved", { name: hostOf(origin) }));
+    }
+  };
+  const openMake = () => {
     const id = nextId("site");
     setHtml(
       make,
@@ -448,14 +464,17 @@ function wireSites(tile, { path, manages, signal, sites }) {
     wireMaker(form, {
       signal,
       busy: t("doing.adding"),
-      send: async (fd) => add(siteOf(String(fd.get("origin") || ""))),
-      onDone: (site) => {
-        put(site);
+      send: async (fd) => siteOf(String(fd.get("origin") || "")),
+      onDone: (origin) => {
         shut();
-        announce(t("delivery.site.added", { site: hostOf(site.origin) }));
+        addBehind(origin);
       },
     });
-    form.elements.origin.focus();
+  };
+  opener.addEventListener("click", () => {
+    if (!make.hidden) return shut();
+    openMake();
+    make.querySelector("input").focus();
   });
   make.addEventListener("keydown", (e) => e.key === "Escape" && shut());
 
@@ -463,26 +482,22 @@ function wireSites(tile, { path, manages, signal, sites }) {
     const btn = e.target.closest("[data-site-off]");
     if (!btn) return;
     const { site: origin } = btn.closest("[data-site]").dataset;
-    setBusy(btn, true);
-    try {
-      await api(`${path}?origin=${enc(origin)}`, { method: "DELETE" });
-    } catch (err) {
-      if (signal.aborted) return;
-      // somebody else was faster
-      if (err?.status !== 404) {
-        setBusy(btn, false);
-        toastError(err, t("delivery.stillThere", { name: hostOf(origin) }));
-        return;
-      }
-    }
     const at = sites.findIndex((it) => it.origin === origin);
-    sites.splice(0, sites.length, ...sites.filter((it) => it.origin !== origin));
-    messageBack(t("delivery.site.off", { site: hostOf(origin) }), { failed: t("delivery.site.notBack", { site: hostOf(origin) }), back: async () => put(await add(origin)) });
-    if (signal.aborted) return;
-    paint();
+    const done = change(without(origin), () =>
+      api(`${path}?origin=${enc(origin)}`, { method: "DELETE" }).catch((err) => {
+        // somebody else was faster
+        if (err.status !== 404) throw err;
+      }),
+    );
     (list.querySelectorAll("[data-site-off]")[Math.min(at, sites.length - 1)] || opener).focus({ preventScroll: true });
+    try {
+      await done;
+    } catch (err) {
+      return toastError(err, t("delivery.stillThere", { name: hostOf(origin) }));
+    }
+    messageBack(t("delivery.site.off", { site: hostOf(origin) }), { failed: t("delivery.site.notBack", { site: hostOf(origin) }), back: () => add(origin) });
   });
-  return take;
+  return all.take;
 }
 
 // ---------- the page ----------
@@ -527,8 +542,10 @@ export async function render(ctx) {
   const opener = $("[data-new]");
   const another = $("[data-another]");
 
+  const all = layered([], () => show(all.now));
   let deliveries = [];
-  // what is open in each: its element, its versions, the one that was pressed, the code that was chosen
+  // what is open in each: its element, its versions, the one that was pressed, the code that was chosen, and of
+  // its settings those that came back with an error, and how often they were saved
   const views = new Map();
   const drawn = new WeakMap();
 
@@ -582,10 +599,11 @@ export async function render(ctx) {
     paintPast(view);
   };
 
-  // Takes in the addresses as the server has them now.
+  // Draws the addresses as they are now.
   const show = (next) => {
     deliveries = next;
     patch(path, (kept) => ({ ...kept, data: next }));
+    if (signal.aborted) return;
     const list = $("[data-all]");
     let lost = false;
     for (const [id, view] of views) {
@@ -597,7 +615,7 @@ export async function render(ctx) {
     for (const delivery of next) {
       let view = views.get(delivery.id);
       if (!view) {
-        view = { root: shell(delivery, manages), versions: null, all: false, open: null, use: "", failed: null, of: "", asked: 0 };
+        view = { root: shell(delivery, manages), versions: null, all: false, open: null, use: "", failed: null, of: "", asked: 0, unsure: new Set(), saves: 0 };
         views.set(delivery.id, view);
         list.append(view.root);
       }
@@ -619,7 +637,8 @@ export async function render(ctx) {
     if (lost) ((next.length ? opener : $('[data-do="make"]')) || $(".bar a")).focus({ preventScroll: true });
     watch();
   };
-  const put = (delivery) => show(deliveries.some((d) => d.id === delivery.id) ? deliveries.map((d) => (d.id === delivery.id ? delivery : d)) : [...deliveries, delivery]);
+  const withOne = (delivery) => (before) => (before.some((d) => d.id === delivery.id) ? before.map((d) => (d.id === delivery.id ? delivery : d)) : [...before, delivery]);
+  const put = (delivery) => all.take(withOne(delivery));
 
   // ---------- keeping up ----------
 
@@ -631,7 +650,7 @@ export async function render(ctx) {
     const mine = turn;
     // without an answer the page stays as it is
     const res = await read(path, { signal, fresh: true }).catch(() => null);
-    if (res && !signal.aborted && mine === turn) show(res.data);
+    if (res && mine === turn) all.take(res.data);
   };
   function watch() {
     clearTimeout(timer);
@@ -682,7 +701,7 @@ export async function render(ctx) {
       work: () => api(`${path}/${enc(view.delivery.id)}`, { method: "DELETE" }),
       after: () => {
         toast(t("delivery.deleted", { name: view.delivery.name }));
-        show(deliveries.filter((d) => d !== view.delivery));
+        all.take((before) => before.filter((d) => d.id !== view.delivery.id));
       },
     });
   const openMore = (view, btn) =>
@@ -715,29 +734,67 @@ export async function render(ctx) {
     };
     if (!box.hidden) return shut();
     btn.setAttribute("aria-expanded", "true");
+    view.unsure.clear();
     openForm(box, {
       project,
       slug,
       tags,
       signal,
       delivery: view.delivery,
-      send: (body) =>
-        api(`${path}/${enc(view.delivery.id)}`, { method: "PATCH", body }).catch((err) => {
-          // the settings are kept also when nothing could be published with them
-          turn++;
-          reload();
-          throw err;
-        }),
+      send: (body, fields) => ({ form: box.querySelector("form"), body, fields }),
       onCancel: shut,
-      onDone: (changed) => {
-        turn++;
+      onDone: ({ form, body, fields }) => {
         shut();
-        if (!changed) return;
-        put(changed);
-        announce(t("word.saved"));
-        watchClosely();
+        change(view, body, fields, (err) => {
+          // the same form again, with all that was chosen, unless another one is open by now
+          if (box.hidden) {
+            box.replaceChildren(form);
+            box.hidden = false;
+            btn.setAttribute("aria-expanded", "true");
+          }
+          sayBack(box.querySelector("form"), err, t("delivery.notSaved", { name: body.name }));
+        });
       },
     });
+  };
+  // The address has its new settings at once, and they are sent behind it: the `fields` of `body` that are
+  // another now, and with them those that came back with an error, which may be stored all the same.
+  const change = async (view, body, fields, back) => {
+    const { id } = view.delivery;
+    const other = () => Object.fromEntries([...new Set([...fields, ...view.unsure])].map((field) => [field, body[field]]));
+    if (!Object.keys(other()).length) return;
+    const mine = ++view.saves;
+    turn++;
+    try {
+      await all.change(
+        (before) => before.map((d) => (d.id === id ? changedTo(d, other()) : d)),
+        () =>
+          sendBehind(["delivery", id], async () => {
+            const sent = other();
+            try {
+              const done = await api(`${path}/${enc(id)}`, { method: "PATCH", body: sent });
+              for (const field of Object.keys(sent)) view.unsure.delete(field);
+              turn++;
+              return withOne(done);
+            } catch (err) {
+              for (const field of Object.keys(sent)) view.unsure.add(field);
+              // the settings are kept also when nothing could be published with them
+              turn++;
+              await reload();
+              throw err;
+            }
+          }),
+      );
+    } catch (err) {
+      // the next one, which waited for this, takes along what it did not store
+      if (mine !== view.saves) return;
+      if (!ctx.isLeft && views.has(id)) back(err);
+      else sayLost(err, t("delivery.notSaved", { name: body.name }), { again: () => change(view, body, fields, back) });
+      return;
+    }
+    if (signal.aborted) return;
+    announce(t("word.saved"));
+    watchClosely();
   };
 
   // the form of a new address in `box`, and `shut` for when it is done
@@ -838,16 +895,16 @@ export async function render(ctx) {
     next.focus();
   });
 
-  const takeSites = wireSites($(".sites"), { path: projectPath(slug, "/sites"), manages, signal, sites });
+  const takeSites = wireSites($(".sites"), { ctx, path: projectPath(slug, "/sites"), manages, sites });
   ctx.renew = async () => {
     const mine = turn;
     const now = await openProject(ctx, "/deliveries", "/sites");
     if (!now) return true;
     takeSites(now[2].data);
     // what was done here meanwhile is newer
-    if (mine === turn) show(now[1].data);
+    if (mine === turn) all.take(now[1].data);
     for (const view of views.values()) if (!view.asked || isSince(versionsOf(slug, view.delivery.id), view.asked)) loadVersions(view);
     return isSameProject(project, now[0]);
   };
-  show(found);
+  all.take(found);
 }

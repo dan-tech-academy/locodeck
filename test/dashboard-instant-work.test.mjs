@@ -128,3 +128,309 @@ test("a plan opens with what it was and moves to what it is, but not on the way 
   assert.equal(await left(), "5,090", "what was kept is not shown first");
   await s.close();
 });
+
+// ---------- changes ----------
+
+const BROKEN = { status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "Something went wrong" } }) };
+const FEW = 60;
+
+// From a press or a key until the first frame in which `isDone` holds, measured in the page.
+const took = async (page, act, isDone, arg) => {
+  await page.evaluate(
+    ([isDone, arg]) => {
+      const is = new Function("arg", `return (${isDone})(arg)`);
+      window.took = null;
+      const from = (e) => {
+        if (window.took !== null) return;
+        const look = () => (is(arg) ? (window.took = performance.now() - e.timeStamp) : requestAnimationFrame(look));
+        requestAnimationFrame(look);
+      };
+      for (const type of ["keydown", "click"]) addEventListener(type, from, { capture: true, once: true });
+    },
+    [String(isDone), arg],
+  );
+  await act();
+  await page.waitForFunction(() => window.took !== null);
+  return Math.round(await page.evaluate(() => window.took));
+};
+// What the server says to the writes of `path` from now on: what `answer(route)` does with each.
+const writes = (page, path, answer) => page.route((url) => url.pathname.endsWith(path), (route) => (route.request().method() === "GET" ? route.fallback() : answer(route)));
+
+test("a word of the glossary is added, changed and deleted before the server has it", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("PATCH", "/glossary", { set: [{ term: "platform", note: "Where a train stops" }, { term: "ticket", translations: { vi: "vé" } }] });
+  const stored = async () => (await world.project.ok("GET", "/glossary")).data;
+  const s = await open(world.owner, world.slug, "/glossary", { motion: true, before: slowly });
+  const { page } = s;
+  const words = () => page.locator(".word .word__term").allInnerTexts();
+  const has = (term) => [...document.querySelectorAll(".word .word__term")].some((x) => x.textContent === term);
+  await page.locator(".word").first().waitFor();
+
+  await page.locator("[data-new]").click();
+  await page.locator('[data-make] [name="term"]').fill("seat");
+  await page.locator('[data-make] [name="in:vi"]').fill("ghế");
+  assert.ok((await took(page, () => page.keyboard.press("Enter"), has, "seat")) < FEW);
+  assert.deepEqual(await words(), ["platform", "seat", "ticket"], "it stands where it belongs");
+  assert.equal(await page.locator('[data-make] [name="term"]').inputValue(), "", "and the form is there for the next one");
+  assert.equal(await page.evaluate(() => document.activeElement.name), "term");
+  // changed while it is still on its way: it is the same word for the server
+  const row = await page.locator(".word", { hasText: "seat" }).elementHandle();
+  await page.getByRole("button", { name: "Edit seat" }).click();
+  await page.locator('.word [name="note"]').fill("One for each person");
+  const changed = await took(page, () => page.keyboard.press("Enter"), () => [...document.querySelectorAll(".word .t-label")].some((x) => x.textContent === "One for each person"));
+  assert.ok(changed < FEW, `${changed}`);
+  const all = await until(stored, (list) => list.some((e) => e.note === "One for each person"));
+  assert.deepEqual(all.map((e) => [e.term, e.note]), [["platform", "Where a train stops"], ["seat", "One for each person"], ["ticket", ""]]);
+  assert.ok(await row.evaluate((node) => node.isConnected), "its line is the same one all along");
+
+  // never translated, which clears what it was
+  await page.getByRole("button", { name: "Edit ticket" }).click();
+  await page.locator(".word [data-keep]").click();
+  assert.ok((await took(page, () => page.locator('.word [type="submit"]').click(), () => [...document.querySelectorAll(".word:not(.is-open)")].some((x) => /ticket.*Never translated/s.test(x.textContent)))) < FEW);
+
+  await page.getByRole("button", { name: "More for platform" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.waitForTimeout(400);
+  const gone = await took(page, () => page.getByRole("menuitem", { name: "Sure?" }).click(), () => ![...document.querySelectorAll(".word .word__term")].some((x) => x.textContent === "platform"));
+  assert.ok(gone < FEW, `${gone}`);
+  assert.equal(await s.focused(), "Edit seat", "the keyboard is at the next one");
+  assert.deepEqual((await until(stored, (list) => list.length === 2)).map((e) => [e.term, e.keep, e.translations]), [["seat", false, { vi: "ghế" }], ["ticket", true, {}]]);
+  await s.close();
+});
+
+test("a word that was not stored is in its form again with all that was typed, and can be saved from there", { skip: SKIP, timeout: 90_000 }, async () => {
+  for (const [name, fail] of [["the server fails", (route) => route.fulfill(BROKEN)], ["there is no network", (route) => route.abort()]]) {
+    const world = await newWorld(TRIP);
+    await world.project.ok("PATCH", "/glossary", { set: [{ term: "platform", note: "Where a train stops" }] });
+    const stored = async () => (await world.project.ok("GET", "/glossary")).data.map((e) => [e.term, e.note]);
+    const s = await open(world.owner, world.slug, "/glossary", { motion: true, mayFail: true, before: slowly });
+    const { page } = s;
+    let isDown = true;
+    await writes(page, "/glossary", (route) => setTimeout(() => (isDown ? fail(route) : route.continue()), LAG));
+    await page.locator(".word").first().waitFor();
+
+    // a change: the line shows what is stored, and the form is there again
+    await page.getByRole("button", { name: "Edit platform" }).click();
+    await page.locator('.word [name="note"]').fill("Where people wait");
+    await page.keyboard.press("Enter");
+    await page.locator(".word:not(.is-open)", { hasText: "Where people wait" }).waitFor();
+    await page.locator(".word.is-open .oops:not([hidden])").waitFor();
+    assert.equal(await page.locator('.word [name="note"]').inputValue(), "Where people wait", name);
+    assert.deepEqual(await stored(), [["platform", "Where a train stops"]]);
+    isDown = false;
+    await page.locator('.word [type="submit"]').click();
+    assert.deepEqual(await until(stored, ([[, note]]) => note === "Where people wait"), [["platform", "Where people wait"]]);
+
+    // a new one, while the next is being typed: neither is lost
+    isDown = true;
+    await page.locator("[data-new]").click();
+    await page.locator('[data-make] [name="term"]').fill("seat");
+    await page.locator('[data-make] [name="in:vi"]').fill("ghế");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("window");
+    await page.locator(".word.is-open .oops:not([hidden])").waitFor();
+    assert.deepEqual([await page.locator('.word.is-open [name="term"]').inputValue(), await page.locator('.word.is-open [name="in:vi"]').inputValue()], ["seat", "ghế"]);
+    assert.equal(await page.locator('[data-make] [name="term"]').inputValue(), "window");
+    assert.ok(await page.evaluate(() => document.activeElement.closest("[data-make]")), "and nobody is taken away from what they type");
+    isDown = false;
+    await page.locator('.word.is-open [type="submit"]').click();
+    await until(stored, (list) => list.length === 2);
+    // with nothing typed since, it is back in the form it came from
+    isDown = true;
+    await page.locator('[data-make] [name="term"]').press("Enter");
+    await page.locator("[data-make] .oops:not([hidden])").waitFor();
+    assert.equal(await page.locator('[data-make] [name="term"]').inputValue(), "window");
+    assert.deepEqual(await page.locator(".word:not(.is-open) .word__term").allInnerTexts(), ["platform", "seat"]);
+
+    // one that is still there says so
+    await page.locator("[data-new]").click();
+    await page.getByRole("button", { name: "More for seat" }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await page.waitForTimeout(400);
+    await page.getByRole("menuitem", { name: "Sure?" }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".word").length === 1);
+    await s.message("Still there: seat");
+    assert.deepEqual(await page.locator(".word .word__term").allInnerTexts(), ["platform", "seat"]);
+    await s.close();
+  }
+});
+
+test("a word that fails once its page is left is said, and goes out again from there", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("PATCH", "/glossary", { set: [{ term: "platform" }] });
+  const s = await open(world.owner, world.slug, "/glossary", { motion: true, mayFail: true, before: slowly });
+  const { page } = s;
+  let isDown = true;
+  await writes(page, "/glossary", (route) => setTimeout(() => (isDown ? route.abort() : route.continue()), LAG));
+  await page.locator("[data-new]").click();
+  await page.locator('[data-make] [name="term"]').fill("seat");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => (location.hash = "#/memory"));
+  await s.message("Not saved: seat");
+  isDown = false;
+  await page.locator(".toast [data-toast-action]").click();
+  const words = await until(async () => (await world.project.ok("GET", "/glossary")).data, (list) => list.length === 2);
+  assert.deepEqual(words.map((e) => e.term), ["platform", "seat"]);
+  await s.close();
+});
+
+const tmx = (units) => `<tmx version="1.4"><header srclang="en" datatype="plaintext" segtype="sentence" o-tmf="x" adminlang="en" creationtool="t" creationtoolversion="1"/><body>${units.map(([en, vi]) => `<tu><tuv xml:lang="en"><seg>${en}</seg></tuv><tuv xml:lang="vi"><seg>${vi}</seg></tuv></tu>`).join("")}</body></tmx>`;
+
+test("entries of the memory leave at once, are not there when it opens again, and stand in their place when it failed", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await call(world.owner.token, "POST", "/v1/memory/import", { name: "trains.tmx", data: tmx([["Bus", "Xe buýt"], ["Platform", "Sân ga"], ["Seat", "Ghế"], ["Ticket", "Vé"]]) });
+  const stored = async () => (await call(world.owner.token, "GET", "/v1/memory?limit=200")).body.data.map((it) => it.source).sort();
+  const s = await open(world.owner, world.slug, "#/memory", { motion: true, mayFail: true, before: slowly });
+  const { page } = s;
+  let how = null;
+  await writes(page, "/memory", (route) => setTimeout(() => (how ? how(route) : route.continue()), LAG));
+  const lines = () => page.locator(".memo:not([inert])").count();
+  await page.locator(".memo [data-pick]").nth(3).waitFor();
+  const before = await page.locator(".memo:not([inert])").allInnerTexts();
+  const choose = async () => {
+    for (const i of [1, 2]) await page.locator(".memo:not([inert]) [data-pick]").nth(i).click();
+  };
+  const press = () => page.locator('[data-do="drop"]').click();
+  const fewer = () => document.querySelectorAll(".memo:not([inert])").length === 2;
+
+  for (const fail of [(route) => route.fulfill(BROKEN), (route) => route.abort()]) {
+    how = fail;
+    await choose();
+    const ms = await took(page, press, fewer);
+    assert.ok(ms < FEW, `${ms}`);
+    await page.locator('.toast--error [role="alert"], .toast--error').first().waitFor();
+    await until(lines, (n) => n === 4);
+    assert.deepEqual(await page.locator(".memo:not([inert])").allInnerTexts(), before, "each where it was");
+    assert.equal((await stored()).length, 4);
+    await page.locator(".toast [data-toast-close]").first().click();
+  }
+
+  how = null;
+  await choose();
+  assert.ok((await took(page, press, fewer)) < FEW);
+  assert.equal(await page.locator(".toast--success").count(), 0, "nothing says that they are deleted before they are");
+  // the page is left and opened again while they are on their way
+  await page.evaluate(() => (location.hash = "#/"));
+  await s.message("2 translations deleted");
+  await page.evaluate(() => (location.hash = "#/memory"));
+  await page.locator(".memo").first().waitFor();
+  assert.equal(await lines(), 2, "they are not there for a moment either");
+  assert.equal((await stored()).length, 2);
+  await s.close();
+});
+
+test("an ignored finding is brought back at once, and is ignored again when that failed", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const { data } = await world.project.ok("GET", "/qa?language=vi");
+  const all = data.flatMap(({ key, issues }) => issues.filter(({ code }) => code !== "empty_target").map(({ code, detail }) => ({ key, code, detail })));
+  for (const it of all) await world.project.ok("PUT", "/qa/ignored", { ...it, language: "vi", ignored: true });
+  const s = await open(world.owner, world.slug, "/checks", { motion: true, mayFail: true, before: slowly });
+  const { page } = s;
+  let isDown = true;
+  await writes(page, "/qa/ignored", (route) => setTimeout(() => (isDown ? route.fulfill(BROKEN) : route.continue()), LAG));
+  await page.getByRole("button", { name: `${all.length} ignored` }).click();
+  await page.locator(".kept").nth(all.length - 1).waitFor();
+  const one = () => page.locator('.kept:not([inert]) [data-do="back"]').first().click();
+  const fewer = (n) => document.querySelectorAll(".kept:not([inert])").length === n;
+  assert.ok((await took(page, one, fewer, all.length - 1)) < FEW);
+  await s.message("Still ignored");
+  await page.waitForFunction((n) => document.querySelectorAll(".kept:not([inert])").length === n, all.length);
+  isDown = false;
+  assert.ok((await took(page, one, fewer, all.length - 1)) < FEW);
+  const found = await until(async () => (await world.project.ok("GET", "/qa?language=vi")).data.flatMap((it) => it.issues).filter((it) => !it.ignored && it.code !== "empty_target"), (list) => list.length === 1);
+  assert.equal(found.length, 1);
+  await s.close();
+});
+
+test("an address has its new name and settings at once, and its form is there again when they were not stored", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("POST", "/deliveries", {});
+  const stored = async () => (await world.project.ok("GET", "/deliveries")).data[0];
+  const s = await open(world.owner, world.slug, "/delivery", { motion: true, mayFail: true, before: slowly });
+  const { page } = s;
+  let how = null;
+  const bodies = [];
+  await page.route(/\/deliveries\/[^/]+$/, (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    bodies.push(route.request().postDataJSON());
+    setTimeout(() => (how ? how(route) : route.continue()), LAG);
+  });
+  const change = page.locator('[data-do="change"]');
+  const form = page.locator("form.goes");
+  const named = (name) => document.querySelector(".delivery h2").textContent === name && !document.querySelector("form.goes");
+  const name = async () => page.locator(".delivery h2").innerText();
+  const first = await name();
+
+  await change.click();
+  await form.locator('[name="name"]').fill("Phone");
+  const ms = await took(page, () => page.keyboard.press("Enter"), named, "Phone");
+  assert.ok(ms < FEW, `${ms}`);
+  assert.equal(await s.focused(), "Change");
+  assert.equal((await until(stored, (d) => d.name === "Phone")).name, "Phone");
+
+  for (const [tried, fail] of [["Tablet", (route) => route.fulfill(BROKEN)], ["Watch", (route) => route.abort()]]) {
+    how = fail;
+    await change.click();
+    await form.locator('[name="name"]').fill(tried);
+    await form.locator('[data-flip="automatic"]').click();
+    await form.locator('[type="submit"]').click();
+    await page.waitForFunction((name) => document.querySelector(".delivery h2").textContent === name, tried);
+    await form.locator(".oops:not([hidden])").waitFor();
+    assert.equal(await name(), "Phone", "the page says what is stored");
+    assert.equal(await form.locator('[name="name"]').inputValue(), tried);
+    assert.equal(await form.locator('[data-flip="automatic"]').getAttribute("aria-checked"), "false");
+    await page.keyboard.press("Escape");
+  }
+  // the next change goes out while one before it fails, and takes that along
+  let isFirst = true;
+  how = (route) => (isFirst ? ((isFirst = false), route.fulfill(BROKEN)) : route.continue());
+  await change.click();
+  await form.locator('[name="name"]').fill("Watch");
+  await page.keyboard.press("Enter");
+  await change.click();
+  await form.locator('[data-flip="automatic"]').click();
+  await form.locator('[type="submit"]').click();
+  const now = await until(stored, (d) => !d.automatic);
+  assert.deepEqual([now.name, now.automatic], ["Watch", false]);
+  assert.deepEqual(bodies.slice(-2), [{ name: "Watch" }, { automatic: false, name: "Watch" }]);
+  assert.equal(await form.count(), 0);
+  assert.notEqual(first, "Watch");
+  await s.close();
+});
+
+test("a site is on the list and off it at once, and both are taken back when they failed", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("POST", "/deliveries", {});
+  await world.project.ok("POST", "/sites", { origin: "https://shop.example" });
+  const stored = async () => (await world.project.ok("GET", "/sites")).data.map((it) => it.origin);
+  const s = await open(world.owner, world.slug, "/delivery", { motion: true, mayFail: true, before: slowly });
+  const { page } = s;
+  let isDown = false;
+  await writes(page, "/sites", (route) => setTimeout(() => (isDown ? route.abort() : route.continue()), LAG));
+  const shown = () => page.locator("[data-site]:not([inert]) b").allInnerTexts();
+  const has = ([site, is]) => Boolean(document.querySelector(`[data-site="${site}"]:not([inert])`)) === is;
+  await page.locator("[data-site]").waitFor();
+
+  await page.locator("[data-site-new]").click();
+  await page.locator('[name="origin"]').fill("app.example");
+  assert.ok((await took(page, () => page.keyboard.press("Enter"), has, ["https://app.example", true])) < FEW);
+  assert.deepEqual(await until(stored, (list) => list.length === 2), ["https://app.example", "https://shop.example"]);
+  assert.ok((await took(page, () => page.getByRole("button", { name: "Remove app.example" }).click(), has, ["https://app.example", false])) < FEW);
+  assert.equal(await s.focused(), "Remove shop.example");
+  assert.deepEqual(await until(stored, (list) => list.length === 1), ["https://shop.example"]);
+
+  isDown = true;
+  await page.getByRole("button", { name: "Remove shop.example" }).click();
+  await s.message("Still there: shop.example");
+  assert.deepEqual(await shown(), ["https://shop.example"]);
+  await page.locator("[data-site-new]").click();
+  await page.locator('[name="origin"]').fill("other.example");
+  await page.keyboard.press("Enter");
+  await page.locator(".sites .oops:not([hidden])").waitFor();
+  assert.deepEqual(await shown(), ["https://shop.example"]);
+  assert.equal(await page.locator('[name="origin"]').inputValue(), "https://other.example");
+  isDown = false;
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await until(stored, (list) => list.length === 2), ["https://other.example", "https://shop.example"]);
+  await s.close();
+});
