@@ -181,9 +181,9 @@ async function again(btn) {
   const mine = seq;
   if (current.isBroken && !holdsWork()) {
     setBusy(btn, true);
-    const canLoad = await isThere(PRESSED);
     // what is being stored goes on, and a message has its time
-    while (canLoad && mine === seq && (isStoring() || hasMessage())) await new Promise((go) => setTimeout(go, 100));
+    while (mine === seq && (isStoring() || hasMessage())) await new Promise((go) => setTimeout(go, 100));
+    const canLoad = await isThere(PRESSED);
     if (mine !== seq) return;
     if (canLoad && !holdsWork()) return void location.reload();
   }
