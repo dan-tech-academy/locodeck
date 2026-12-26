@@ -4,9 +4,9 @@ import { ApiError, api, enc, projectPath } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { navigate, setQuery } from "../router.js";
 import { baseLanguage, dropText, getMe, invalidateProject, keepText, keptText, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
-import { follow, isKept, isWrong, patch, read, standIn } from "../store.js";
+import { follow, isKept, isWrong, patch, read, saidAt, standIn } from "../store.js";
 import { findString, heardOf, moment, nameOf, queueOf, sendAbout, setName } from "../strings.js";
-import { asKept, isOther, letGo, pageOf, sendAgain, sendUnasked, setInTrash, showTexts, storeText, textAt, textsOf } from "../texts.js";
+import { asKept, isOther, isOutdoneBy, letGo, pageOf, sendAgain, sendUnasked, setInTrash, showTexts, storeText, textAt, textsOf } from "../texts.js";
 import { allSent, quiet, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -261,6 +261,17 @@ export async function render(ctx) {
   const opening = list().first;
   // what the API said there when the page was drawn from it last
   let opened = "";
+  // Whether there is a newer answer by now, which app.js has the page take in as soon as nothing is on its way, and
+  // somebody else's text is in it where the page has `held`.
+  const isBehind = (row, tag, held) => {
+    const said = saidAt(opening);
+    if (!opened || !said || said === opened) return false;
+    const r = JSON.parse(said).data.find(({ key_id }) => key_id === row.key_id);
+    if (!r) return !isWrong(opening);
+    const now = dataOf(r, tag);
+    // what was stored here since is not in it
+    return isOther(held, now) && !((now.updated_at ?? "") < held.updated_at);
+  };
 
   // ---------- strings ----------
 
@@ -341,7 +352,7 @@ export async function render(ctx) {
   // What was changed in the form of a string and is on its way, { body, sent }, over what the server has.
   const edited = new Map();
   const seen = (row) => (edited.has(row) ? Object.assign({ ...row }, ...edited.get(row).map(({ body }) => body)) : row);
-  const isOutdone = (cell, row) => isOther(cell.stored, dataOf(row, cell.tag));
+  const isOutdone = (cell, row) => isOutdoneBy(cell, dataOf(row, cell.tag));
   const unsaved = (row, tag) => {
     const cell = lostText(row, tag);
     return cell && !isOutdone(cell, row) ? cell : null;
@@ -975,6 +986,7 @@ export async function render(ctx) {
       byId.set(r.key_id, r);
       // the page can have been left and opened again while a text is on its way
       for (const tag of [base.tag, ...Object.keys(r.translations)]) if (sentText(r, tag)) put(r, tag, asWanted(sentText(r, tag)));
+      if (!isOld) arrived(r);
       return r;
     }
     const at = stored.get(row) || {};
@@ -990,7 +1002,17 @@ export async function render(ctx) {
     }
     if (!older("talk")) row.comments = { ...row.comments, ...r.comments };
     if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, max_length: r.max_length, tags: r.tags, isAhead: r.isAhead });
+    if (!isOld) arrived(row);
     return row;
+  };
+  // A text that the server has after all, only its answer was lost, does not wait any longer.
+  const arrived = (row) => {
+    for (const tag of [base.tag, ...Object.keys(row.translations)]) {
+      const cell = lostText(row, tag);
+      if (!cell || cell.wanted.approved !== null || cell.wanted.text !== textOf(row, tag)) continue;
+      letGo(cell);
+      if (open?.row === row && open.tag === tag) open.editor.sent(storedAs(dataOf(row, tag)));
+    }
   };
   // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
   // would be gone without a word. For another list a form in which nothing was typed is let go.
@@ -1111,6 +1133,8 @@ export async function render(ctx) {
   // text that somebody types in meanwhile, further down: the page scrolls along, and where it cannot, this
   // waits until that text is closed.
   const toDraw = new Set();
+  // strings that keep their height until then, since the page cannot scroll any further up
+  const propped = new Set();
   // `now` is for what cannot wait: the page gets longer until then.
   const drawFound = (row, { now = false } = {}) => {
     const line = lines.get(row.key_id);
@@ -1126,9 +1150,16 @@ export async function render(ctx) {
     }
     paintRow(row);
     if (typing) window.scrollBy(0, typing.getBoundingClientRect().top - top);
+    const missing = typing ? top - typing.getBoundingClientRect().top : 0;
+    if (missing > 1) {
+      line.style.minHeight = `${line.offsetHeight + missing}px`;
+      propped.add(line);
+    }
     holdTab();
   };
   const drawWaiting = () => {
+    for (const line of propped) line.style.removeProperty("min-height");
+    propped.clear();
     for (const row of toDraw) if (lines.has(row.key_id)) paintRow(row);
     toDraw.clear();
     ctx.root.style.removeProperty("padding-bottom");
@@ -1222,8 +1253,8 @@ export async function render(ctx) {
   const store = (row, tag, { text, approved = null, held = dataOf(row, tag) }) => {
     if (tag === base.tag && text) for (const l of stats.languages) l.stuck = false;
     // A page that is left stores what is typed in it, and nobody pressed anything for that. And while somebody typed, the
-    // page can have heard of another text than the one that the cell showed before.
-    const looks = ctx.signal.aborted || isOther(held, dataOf(row, tag));
+    // page can have heard of another text than the one that the cell showed before, or can be about to.
+    const looks = ctx.signal.aborted || isOther(held, dataOf(row, tag)) || isBehind(row, tag, held);
     return storeText({ user: me?.id, slug, key_id: row.key_id, tag }, { name: () => nameOf(row), stored: storedAs(held), wanted: { text, approved }, looks, left: leftBehind });
   };
   const storedAs = ({ text, state, mt, updated_at }) => ({ text: text || "", state, mt, updated_at });
@@ -1531,10 +1562,16 @@ export async function render(ctx) {
     const { row, tag, editor, typed, offered } = open;
     const done = open;
     const { top } = editor.el.getBoundingClientRect();
-    open = null;
     // it was seen, and left without being stored
-    if (how === "cancel") letGo(typed ?? offered);
-    else if (typed) letGo(unsaved(row, tag));
+    const given = how === "cancel" ? (typed ?? offered) : typed && unsaved(row, tag);
+    // Nobody answered for that text, so the server can have it all the same. Where the one before it was put back that is
+    // sent then, and after Escape the page asks which of the two is there.
+    if (given?.sent !== undefined && how !== "cancel") store(row, tag, { text: textOf(row, tag) });
+    else {
+      letGo(given);
+      if (given?.sent !== undefined) loadRow(row, [tag]).then(() => ctx.signal.aborted || drawFound(row), () => {});
+    }
+    open = null;
     if (ctx.signal.aborted) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
@@ -1709,9 +1746,9 @@ export async function render(ctx) {
     // what the fields held at first, not from what is stored.
     const was = read();
     form.values = read;
-    form.typed = () => {
+    form.typed = (names = ["key", "text", "namespace", "description", "max_length", "tags"]) => {
       const now = read();
-      return !sameTags(now.tags, was.tags) || ["key", "text", "namespace", "description", "max_length"].some((name) => !Object.is(now[name], was[name]));
+      return names.some((name) => (name === "tags" ? !sameTags(now.tags, was.tags) : !Object.is(now[name], was[name])));
     };
     // Puts back what was typed on a visit before, as if it was typed now.
     form.fill = (values) => {
@@ -1774,12 +1811,13 @@ export async function render(ctx) {
     form.querySelector("[data-cancel]")?.addEventListener("click", close);
     return form;
   };
-  // What was typed in a form that is refused is kept until it is stored or the form is closed, as { values, err }: the
-  // page opens with the form again. `row` is the string, null for a new one. Several of those can wait.
+  // What was typed in a form that is refused is kept until it is stored or the form is closed, as { values, over, err }:
+  // the page opens with the form again. `row` is the string, null for a new one, and `over` the source text over which
+  // another one is typed in it, null when none is. Several of those can wait.
   const formPlace = (row) => [me?.id, slug, projectPath(slug, "/keys"), row?.key_id ?? "new"];
   const formsLeft = (row) => keptText(formPlace(row)) ?? [];
   const keepForm = (row, values, err) => {
-    const left = { values, err: asKept(err) };
+    const left = { values, over: null, err: asKept(err) };
     keepText(formPlace(row), [...formsLeft(row), left]);
     return { row, left };
   };
@@ -1799,9 +1837,9 @@ export async function render(ctx) {
   ctx.signal.addEventListener(
     "abort",
     () => {
-      for (const { kept, values } of [...forms.values(), ...$("[data-new]").children]) {
+      for (const { kept, values, over } of [...forms.values(), ...$("[data-new]").children]) {
         if (!kept) continue;
-        kept.left.values = values();
+        Object.assign(kept.left, { values: values(), over: over?.() ?? null });
         keepText(formPlace(kept.row), formsLeft(kept.row));
       }
     },
@@ -1981,6 +2019,8 @@ export async function render(ctx) {
     if (!(await settle())) return;
     const line = lineOf(row);
     if (!line || forms.has(row)) return;
+    // the source text that the form shows, whatever the page hears of while it is open
+    let held = dataOf(row, base.tag);
     const form = stringForm({
       row: seen(row),
       onClose: () => closeForm(row),
@@ -2002,12 +2042,17 @@ export async function render(ctx) {
         if (now.text === was.text) return;
         was.text = now.text;
         form.elements.text.defaultValue = now.text;
-        store(row, base.tag, { text: now.text });
+        store(row, base.tag, { text: now.text, held });
+        held = { ...held, text: now.text };
       },
     });
+    form.over = () => (form.typed(["text"]) ? held.text : null);
     openForm(row, form);
     if (left) {
-      form.fill(left.values);
+      const { values, over } = left;
+      // a text that was sent with it is not typed any more: the form shows what the string has now
+      form.fill(over === null ? { ...values, text: form.values().text } : values);
+      if (over !== null) held = { ...held, text: over };
       refuse(form, { row, left }, false);
       return;
     }

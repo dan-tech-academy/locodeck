@@ -789,12 +789,28 @@ test("nobody waits for a text that does not get through", { skip: SKIP, timeout:
   await s.close();
 });
 
-// Answers about the project come late from here on, so there is time to begin something before they do.
-const lateProject = async (page, slug, ms) => {
+// Holds back what the server says of the project, from hold() until let() is called.
+const holdProject = async (page, slug) => {
+  let held = Promise.resolve();
+  let go = () => {};
+  const waiting = new Set();
   await page.route(new RegExp(`/v1/projects/${slug}$`), async (route) => {
-    if (route.request().method() === "GET") await new Promise((go) => setTimeout(go, ms));
+    const request = route.request();
+    if (request.method() === "GET") {
+      waiting.add(request);
+      await held;
+    }
     await route.fallback().catch(() => {});
   });
+  for (const event of ["requestfinished", "requestfailed"]) page.on(event, (request) => waiting.delete(request));
+  return {
+    // what was asked before that is not held back, and has come
+    async hold() {
+      while (waiting.size) await page.waitForTimeout(50);
+      held = new Promise((done) => (go = done));
+    },
+    let: () => go(),
+  };
 };
 
 test("a page that has to be drawn again waits for what runs on it, and for what somebody is in the middle of", { skip: SKIP, timeout: 120_000 }, async () => {
@@ -804,7 +820,7 @@ test("a page that has to be drawn again waits for what runs on it, and for what 
   const { page } = s;
   const go = (path) => page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
   await cellOf(s, "a.buy").waitFor();
-  await lateProject(page, world.slug, 700);
+  const project = await holdProject(page, world.slug);
   // each call writes one text, and takes its time
   let calls = 0;
   await page.route("**/translate", async (route) => {
@@ -815,6 +831,7 @@ test("a page that has to be drawn again waits for what runs on it, and for what 
     await route.fulfill({ json: { translated: Math.min(1, left.length), failed_keys: [], deferred_keys: [], remaining_missing: Math.max(0, left.length - 1), credits: { spent: 1, plan_left: 1240, purchased: 0 } } }).catch(() => {});
   });
   const comeBack = async (language) => {
+    await project.hold();
     await go("/trash");
     await page.waitForFunction(() => !document.querySelector(".view .srow"));
     await world.project.ok("POST", "/languages", { tag: language });
@@ -823,13 +840,16 @@ test("a page that has to be drawn again waits for what runs on it, and for what 
     await page.evaluate(() => (window.drawn = document.querySelector(".page > .view")));
   };
   const isSame = () => page.evaluate(() => window.drawn.isConnected && document.querySelector(".page > .view") === window.drawn);
+  // the figures bring the language into the page before it is drawn again
+  const isAnother = () => page.waitForFunction(() => !window.drawn.isConnected && document.querySelector(".page > .view"));
 
   await comeBack("de");
   await page.getByRole("button", { name: "Fill 3 missing" }).click();
+  project.let();
   await s.message("3 texts filled");
   assert.deepEqual([calls, Object.values(await world.texts("vi")).filter((text) => !text).length], [3, 0], "all of it was filled");
+  await isAnother();
   await page.locator('[data-deck] [data-tag="de"]').waitFor();
-  assert.equal(await isSame(), false, "and then the page has the new language");
 
   // tags that were only picked are no text that somebody typed
   await comeBack("fr");
@@ -839,12 +859,13 @@ test("a page that has to be drawn again waits for what runs on it, and for what 
   await page.locator("[data-new] .tagfield__offers").getByText("shop").click();
   await page.locator("[data-new] textarea[name=text]").focus();
   await page.evaluate(() => document.activeElement.blur());
-  await page.waitForTimeout(2500);
+  project.let();
+  await page.waitForTimeout(1500);
   assert.equal(await isSame(), true);
   assert.deepEqual(await s.texts("[data-new] [data-held] .chip"), ["shop"]);
   await page.locator('[data-action="new"]').click();
+  await isAnother();
   await page.locator('[data-deck] [data-tag="fr"]').waitFor();
-  assert.equal(await isSame(), false);
   await s.close();
 });
 
@@ -1407,6 +1428,257 @@ test("a text that came to the page while somebody typed is not replaced before i
   await s.close();
 });
 
+const news = (s, world) => s.page.evaluate(async (slug) => void (await import("/js/session.js")).takenBack(slug), world.slug);
+
+test("the second of two texts goes over no other one when the first did not arrive", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  // no other string waits for an approval, or that one would open
+  await world.project.ok("POST", "/translations/review", { namespace: "default", key: "b.pay", language: "vi", action: "approve" });
+  for (const press of ["Control+Enter", "Control+Shift+Enter"]) {
+    await world.write({ "a.buy": { vi: "Mua vé" } });
+    await news(s, world);
+    await cellOf(s, "a.buy").getByText("Mua vé").waitFor();
+    let first;
+    const gone = new Promise((go) => (first = go));
+    let sent = 0;
+    const isText = (url) => /\/translations$/.test(url.pathname);
+    const once = async (route) => {
+      if (route.request().method() !== "PUT" || sent++) return route.fallback();
+      await gone;
+      return route.abort();
+    };
+    await page.route(isText, once);
+    await s.write("a.buy", "vi");
+    await typed(s).fill("Ana một");
+    await page.keyboard.press("Control+Enter");
+    await world.write({ "a.buy": { vi: "Vé của Bo" } });
+    const read = page.waitForResponse((res) => res.url().includes("/translations/matrix"));
+    await news(s, world);
+    await read;
+    await page.waitForTimeout(LAG);
+    await s.write("a.buy", "vi");
+    await typed(s).fill("Ana hai");
+    await page.keyboard.press(press);
+    first();
+    await cellOf(s, "a.buy").getByText("Vé của Bo").waitFor();
+    assert.equal((await world.texts("vi"))["a.buy"], "Vé của Bo", press);
+    await page.unroute(isText, once);
+    await page.keyboard.press("Escape");
+    await s.write("a.buy", "vi");
+    await page.locator(`${OPEN} [data-match]`).getByText("Ana hai").waitFor();
+    await page.keyboard.press("Escape");
+  }
+  await s.close();
+});
+
+test("a text goes over no other one that is here and that the page did not take in yet", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  await page.waitForLoadState("networkidle");
+  // the page opens as it was left and takes all its news in at once, and the figures among them are late
+  await goTo(s, world.slug, "/trash");
+  await world.write({ "a.buy": { vi: "Vé của Bo" } });
+  await page.route(/\/stats$/, (route) => setTimeout(() => route.fallback().catch(() => {}), 6 * LAG));
+  const read = page.waitForResponse((res) => res.url().includes("/translations/matrix"));
+  await goTo(s, world.slug, "/translations?langs=vi");
+  // a text that is stored elsewhere meanwhile makes the whole list out of date
+  await s.write("c.late", "vi");
+  await typed(s).fill("Muộn");
+  await (await read).finished();
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Control+Enter");
+  await s.write("a.buy", "vi");
+  await typed(s).fill("Vé của Ana");
+  await page.keyboard.press("Control+Enter");
+  await cellOf(s, "a.buy").getByText("Vé của Bo").waitFor();
+  const texts = await world.texts("vi");
+  assert.deepEqual([texts["a.buy"], texts["c.late"]], ["Vé của Bo", "Muộn"]);
+  await s.close();
+});
+
+test("one's own text whose answer was lost is not somebody else's, and waits no longer once the page has it", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  let isLost = false;
+  await page.route(/\/translations$/, async (route) => {
+    if (!isLost || route.request().method() !== "PUT") return route.fallback();
+    isLost = false;
+    await route.fetch();
+    return route.abort();
+  });
+  const lost = async (key, text) => {
+    isLost = true;
+    await s.write(key, "vi");
+    await typed(s).fill(text);
+    await page.locator(".search input").click();
+    await cellOf(s, key).locator(".unsaved").waitFor();
+    assert.equal((await world.texts("vi"))[key], text);
+  };
+  for (const leave of [() => page.keyboard.press("Control+Enter"), () => page.locator(".search input").click()]) {
+    await lost("a.buy", "Ana một");
+    await s.write("a.buy", "vi");
+    await typed(s).fill("Ana hai");
+    await leave();
+    assert.equal((await until(() => world.texts("vi"), (now) => now["a.buy"] === "Ana hai"))["a.buy"], "Ana hai");
+    await until(() => page.locator(OPEN).count(), (n) => n === 0);
+    assert.equal(await cellOf(s, "a.buy").locator(".unsaved").count(), 0);
+  }
+
+  // after Escape the page shows which of the two the server has
+  await lost("a.buy", "Ana ba");
+  await s.write("a.buy", "vi");
+  await page.keyboard.press("Escape");
+  await cellOf(s, "a.buy").getByText("Ana ba").waitFor();
+  assert.deepEqual([await cellOf(s, "a.buy").locator(".unsaved").count(), await inTab(page)], [0, []]);
+
+  // the same for an approval
+  const state = async () => (await world.project.ok("GET", "/translations/matrix?languages=vi&limit=200")).data.find((r) => r.key === "b.pay").translations.vi.state;
+  let isApproved = false;
+  const once = async (route) => {
+    if (isApproved) return route.fallback();
+    isApproved = true;
+    await route.fetch();
+    return route.abort();
+  };
+  await page.route(/\/translations\/review$/, once);
+  await s.write("b.pay", "vi");
+  await page.keyboard.press("Control+Shift+Enter");
+  await page.locator(OPEN).getByText("Cannot reach the server").waitFor();
+  assert.equal(await state(), "reviewed");
+  await page.keyboard.press("Control+Shift+Enter");
+  await cellOf(s, "b.pay").getByText("Vietnamese, approved:").waitFor({ state: "attached" });
+  await page.waitForTimeout(2 * LAG);
+  assert.deepEqual([await state(), await cellOf(s, "b.pay").locator(".unsaved").count()], ["reviewed", 0]);
+  await page.keyboard.press("Escape");
+
+  await lost("b.pay", "Ana trả");
+  assert.equal(await asksToStay(page), true);
+  await news(s, world);
+  await until(() => lostIn(s), (all) => all.length === 0);
+  assert.deepEqual([await lostIn(s), await inTab(page), await asksToStay(page)], [[], [], false]);
+  // the same in its open cell
+  await lost("b.pay", "Ana trả tiền");
+  await s.write("b.pay", "vi");
+  await page.locator(OPEN).getByText("Cannot reach the server").waitFor();
+  await news(s, world);
+  await page.locator(OPEN).getByText("Cannot reach the server").waitFor({ state: "hidden" });
+  assert.deepEqual([await typed(s).inputValue(), await inTab(page)], ["Ana trả tiền", []]);
+  await s.close();
+});
+
+test("the form of a string stores no source text over one that the page heard of meanwhile", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  const base = async (key) => (await world.project.ok("GET", "/translations/matrix?languages=en&limit=200")).data.find((r) => r.key === key)?.base_text;
+  const form = page.locator(".view:not([inert]) .srow form.newrow");
+  const field = (name) => form.locator(`[name="${name}"]`);
+  const save = () => form.locator('[type="submit"]').click();
+  const heard = async () => {
+    const read = page.waitForResponse((res) => res.url().includes("/translations/matrix"));
+    await news(s, world);
+    await read;
+    await page.waitForTimeout(LAG);
+  };
+  // while it is open
+  await fromMenu(s, "a.buy", "Edit");
+  await world.write({ "a.buy": { en: "Buy, says Bo" } });
+  await heard();
+  await field("text").fill("Buy, says Ana");
+  await save();
+  await cellOf(s, "a.buy", "en").getByText("Buy, says Bo").waitFor();
+  await s.message("The text has changed");
+  assert.equal(await base("a.buy"), "Buy, says Bo");
+
+  // The new text is stored and the new key is taken: the form comes back with what the string says by then.
+  await fromMenu(s, "b.pay", "Edit");
+  await field("text").fill("Pay, Ana");
+  await field("key").fill("c.late");
+  await save();
+  await form.getByText("already exists").waitFor();
+  assert.equal(await until(() => base("b.pay"), (text) => text === "Pay, Ana"), "Pay, Ana");
+  await goTo(s, world.slug, "/trash");
+  await world.write({ "b.pay": { en: "Pay, Bo" } });
+  await goTo(s, world.slug, "/translations?langs=vi&q=b.pay");
+  await form.waitFor();
+  assert.deepEqual([await field("key").inputValue(), await field("text").inputValue()], ["c.late", "Pay, Bo"]);
+  // what is typed into it after that is not lost, and goes over no other text either
+  await field("text").fill("Pay, Ana again");
+  await goTo(s, world.slug, "/trash");
+  await world.write({ "b.pay": { en: "Pay, Bo again" } });
+  await goTo(s, world.slug, "/translations?langs=vi");
+  await form.waitFor();
+  assert.equal(await field("text").inputValue(), "Pay, Ana again");
+  await field("key").fill("b.paid");
+  await save();
+  await cellOf(s, "b.paid", "en").getByText("Pay, Bo again").waitFor();
+  await page.waitForTimeout(2 * LAG);
+  assert.equal(await base("b.paid"), "Pay, Bo again");
+  await s.close();
+});
+
+test("the text that somebody types in stays where it is when a string above it is sent once more", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  const texts = await refusing(page);
+  texts.answer = "gone";
+  await s.write("a.buy", "vi");
+  await typed(s).fill("Vé");
+  await page.locator(".search input").click();
+  await cellOf(s, "a.buy").locator(".unsaved").waitFor();
+  await s.write("b.pay", "vi");
+  await typed(s).fill("Trả");
+  await page.waitForTimeout(2 * LAG);
+  const top = () => typed(s).evaluate((x) => Math.round(x.getBoundingClientRect().top));
+  const was = await top();
+  // refused once more, and then stored
+  await online(page);
+  await page.waitForTimeout(4 * LAG);
+  assert.equal(await cellOf(s, "a.buy").locator(".unsaved").count(), 1);
+  assert.equal(await top(), was);
+  texts.answer = null;
+  await online(page);
+  await until(() => cellOf(s, "a.buy").locator(".unsaved").count(), (n) => n === 0);
+  await page.waitForTimeout(LAG);
+  assert.deepEqual([await top(), await typed(s).inputValue(), await page.evaluate(() => scrollY)], [was, "Trả", 0]);
+  // the string has its own height again once that text is closed
+  const height = () => s.row("a.buy").evaluate((x) => x.offsetHeight);
+  const propped = await height();
+  await page.keyboard.press("Escape");
+  await until(height, (now) => now < propped);
+  assert.ok((await height()) < propped);
+  await s.close();
+});
+
+test("what the memory writes into a gap does not hold back who typed there meanwhile", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("PATCH", "", { memory_fill: true });
+  await world.project.ok("POST", "/translations/review", { namespace: "default", key: "b.pay", language: "vi", action: "approve" });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("c.late").waitFor();
+  await s.write("c.late", "vi");
+  await typed(s).fill("Ana trả");
+  // the source text is one now that somebody approved a translation of
+  await world.write({ "c.late": { en: "Pay" } });
+  assert.equal((await until(() => world.texts("vi"), (now) => now["c.late"]))["c.late"], "Trả tiền");
+  await news(s, world);
+  await page.waitForTimeout(3 * LAG);
+  await page.keyboard.press("Control+Enter");
+  assert.equal((await until(() => world.texts("vi"), (now) => now["c.late"] === "Ana trả"))["c.late"], "Ana trả");
+  await s.close();
+});
+
 test("what the machine writes into a gap does not hold back who typed there meanwhile", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TRIP);
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
@@ -1422,7 +1694,7 @@ test("what the machine writes into a gap does not hold back who typed there mean
   await s.write("c.late", "vi");
   await typed(s).fill("Muộn");
   await world.write({ "c.late": { vi: "Máy: muộn" } });
-  await page.evaluate(async (slug) => (await import("/js/session.js")).takenBack(slug), world.slug);
+  await news(s, world);
   await page.waitForTimeout(3 * LAG);
   await page.keyboard.press("Control+Enter");
   assert.equal((await until(() => world.texts("vi"), (now) => now["c.late"] === "Muộn"))["c.late"], "Muộn");
@@ -1471,7 +1743,7 @@ test("a text that somebody typed over one that they saw is stored, whatever the 
   };
   await refused("a.buy", "Vé của Ana");
   await world.write({ "a.buy": { vi: "Vé của Bo" } });
-  await page.evaluate(async (slug) => (await import("/js/session.js")).takenBack(slug), world.slug);
+  await news(s, world);
   await cellOf(s, "a.buy").getByText("Vé của Bo").waitFor();
   await s.write("a.buy", "vi");
   assert.equal(await typed(s).inputValue(), "Vé của Bo");
@@ -1573,7 +1845,7 @@ test("the cell of a language that is gone from the project closes, and its text 
   await s.write("a.buy", "ja");
   await typed(s).fill("切符");
   await world.project.ok("DELETE", "/languages/ja");
-  await page.evaluate(async (slug) => (await import("/js/session.js")).takenBack(slug), world.slug);
+  await news(s, world);
   await page.getByRole("button", { name: "Copy text" }).waitFor();
   assert.deepEqual([await page.locator(OPEN).count(), await page.locator(".srow.is-open").count(), errors], [0, 0, []]);
   await s.close();

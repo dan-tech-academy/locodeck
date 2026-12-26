@@ -42,6 +42,8 @@ const look = (path) => {
   return kept.get(path);
 };
 export const isKept = (path) => look(path)?.text !== undefined;
+/** What is kept at `path`, as it was sent. */
+export const saidAt = (path) => look(path)?.text;
 export const isWrong = (path) => look(path)?.wrong === true;
 /** Whether the server said it at `time` or later, and nothing was written since. */
 export const isSince = (path, time) => isKept(path) && !isWrong(path) && kept.get(path).at >= time;

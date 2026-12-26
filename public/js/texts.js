@@ -2,17 +2,18 @@
 // it is sent behind that. What the server does not take stays here, with what went wrong, until it is stored after
 // all or somebody lets go of it: also when other cells were opened meanwhile, its page was left, or the tab was
 // loaded anew (session.js).
-import { ApiError, api, getToken, projectPath } from "./api.js";
+import { ApiError, api, enc, getToken, projectPath } from "./api.js";
 import { hasText, t } from "./i18n.js";
 import { dropText, getMe, keepText, keptTexts } from "./session.js";
 import { findString, nameOf, queueOf } from "./strings.js";
 import { send } from "./writes.js";
 
 // `user`, `slug`, `key_id` and `tag` name a cell, so nobody else who signs in here comes upon its text. →
-// { …, name, stored, wanted, err, isAgain, isGivenUp, isInTrash }: `name()` answers with what the API calls the string
+// { …, name, stored, wanted, sent, err, isAgain, isGivenUp, isInTrash }: `name()` answers with what the API calls the string
 // by then, { namespace, key }, `stored` is the text as the server has it, { text, state, mt, updated_at }, and
 // `wanted` what it should have, { text, approved, looks }. `approved` is null when that is not decided along with the
-// text, and with `looks` it goes over no other text than `stored`. `isAgain` says that it was refused before,
+// text, and with `looks` it goes over no other text than `stored`. `sent` is the text that went out and is not
+// answered: the server can have it all the same, so until a look nobody knows what `stored` is. `isAgain` says that it was refused before,
 // `isGivenUp` that it cannot be stored, and `isInTrash` that its string is there and the text waits with it.
 const cells = new Map();
 const pages = new Set();
@@ -25,20 +26,20 @@ let isRead = false;
 function known() {
   if (isRead) return cells;
   isRead = true;
-  for (const [place, { text, over, approved = null, stored = { text: over }, string, err, isInTrash = false }] of keptTexts()) {
+  for (const [place, { text, over, approved = null, stored = { text: over }, sent, string, err, isInTrash = false }] of keptTexts()) {
     const [user, slug, key_id, tag] = place;
     // what is kept of something else than a string has a path there
     if (key_id.startsWith("/")) continue;
     const name = string ? () => nameOf({ key_id, ...string }) : null;
-    cells.set(JSON.stringify(place), { user, slug, key_id, tag, running: null, name, stored, wanted: { text, approved }, left: () => {}, err: err ?? { message: t("oops.any") }, isInTrash });
+    cells.set(JSON.stringify(place), { user, slug, key_id, tag, running: null, name, stored, sent, wanted: { text, approved }, left: () => {}, err: err ?? { message: t("oops.any") }, isInTrash });
   }
   return cells;
 }
 /** What is worth keeping of an error, which an Error itself would lose. */
 export const asKept = ({ message, status, code, details }) => ({ message, status, code, details });
 function keep(cell, err) {
-  const { stored, wanted, isInTrash } = cell;
-  keepText(placeOf(cell), { text: wanted.text, over: stored.text ?? "", approved: wanted.approved, stored, string: cell.name?.(), err: asKept(err), isInTrash });
+  const { stored, sent, wanted, isInTrash } = cell;
+  keepText(placeOf(cell), { text: wanted.text, over: stored.text ?? "", approved: wanted.approved, stored, sent, string: cell.name?.(), err: asKept(err), isInTrash });
 }
 function drop(cell) {
   if (cells.get(idOf(cell)) !== cell) return;
@@ -75,6 +76,8 @@ const looksFirst = ({ err, running, wanted }) => Boolean(err || (running && want
  * it. What the machine wrote into a gap is none until somebody approved it: whoever typed there meanwhile knows better.
  */
 export const isOther = (before, now) => (now.text || "") !== (before.text || "") && !(now.mt && now.state !== "reviewed" && !before.text);
+/** Whether somebody else stored a text where this one was to go. */
+export const isOutdoneBy = ({ stored, sent, wanted }, now) => ![sent, wanted.text].includes(now.text || "") && isOther(stored, now);
 
 /**
  * Sends what a cell is to hold. Texts of one cell go one after the other, and of several in a row only the last one
@@ -128,37 +131,55 @@ function go(cell) {
   return cell.running;
 }
 
-const isTaken = ({ stored, wanted }) => wanted.text === (stored.text ?? "") && (wanted.approved === null || !wanted.text || wanted.approved === (stored.state === "reviewed"));
+const isTaken = ({ stored, sent, wanted }) => sent === undefined && wanted.text === (stored.text ?? "") && (wanted.approved === null || !wanted.text || wanted.approved === (stored.state === "reviewed"));
 // Whether whoever typed it is who is signed in now, here or by another tab.
 const isTheirs = async ({ user }) => !user || (await getMe()).id === user;
 // a page that is not of the app has fewer texts
 const say = (key) => t(hasText(key) ? key : "oops.any");
 
-// The text that stands there now. It throws when that is neither the one that this was typed over nor this one itself:
-// `now` of the error is what somebody else stored.
-async function lookFirst({ slug, key_id, tag, name, stored, wanted }) {
+// Whether the memory filled the gap that this was typed into. Nothing but its history tells that from a text of somebody.
+async function isFilled({ slug, tag, name, stored }, now) {
+  if (stored.text || !now.text || now.state === "reviewed") return false;
+  const { namespace, key } = name();
+  const { data } = await api(projectPath(slug, `/translations/history?key=${enc(key)}&namespace=${enc(namespace)}&language=${enc(tag)}`));
+  return data[0]?.actor_type === "memory";
+}
+// The text that stands there now. It throws when that is one of somebody else, which is `now` of the error then.
+async function lookFirst(cell) {
+  const { slug, key_id, tag, name } = cell;
   const row = await findString(slug, { languages: [tag], ...name() }, (r) => r.key_id === key_id);
   if (!row) throw new ApiError(say("strings.gone"), { status: 404, code: "not_found" });
   const now = row.translations[tag] ?? { text: "", state: "untranslated", mt: 0 };
-  if (now.text === wanted.text || !isOther(stored, now)) return now;
+  if (!isOutdoneBy(cell, now) || (await isFilled(cell, now))) return now;
   throw Object.assign(new ApiError(say("strings.textChanged"), { status: 409, code: "outdone" }), { now });
+}
+
+// What the server refuses it does not have. Without an answer, or when something broke there, it can have it.
+async function write(cell, path, options) {
+  cell.sent = cell.wanted.text;
+  const answer = await api(projectPath(cell.slug, path), options).catch((err) => {
+    if (err.status >= 400 && err.status < 500) cell.sent = undefined;
+    throw err;
+  });
+  cell.sent = undefined;
+  return answer;
 }
 
 // Sends what is wanted of a cell now, first the text and then whether it is approved.
 async function sendNow(cell) {
-  const { slug, tag, wanted } = cell;
+  const { tag, wanted } = cell;
   if (!(await isTheirs(cell))) throw new ApiError(say("app.sessionEnded"), { status: 401, code: "somebody_else" });
-  if (wanted.looks) cell.stored = await lookFirst(cell);
+  if (wanted.looks || cell.sent !== undefined) Object.assign(cell, { stored: await lookFirst(cell), sent: undefined });
   if (cell.wanted !== wanted || isTaken(cell)) return;
   const { namespace, key } = cell.name();
   if (wanted.text !== (cell.stored.text ?? "")) {
-    await api(projectPath(slug, "/translations"), { method: "PUT", body: { namespace, key, language: tag, text: wanted.text } });
+    await write(cell, "/translations", { method: "PUT", body: { namespace, key, language: tag, text: wanted.text } });
     cell.stored = { text: wanted.text, state: wanted.text ? "translated" : "untranslated", mt: 0, updated_at: new Date().toISOString() };
     pageOf(cell)?.stored(cell);
   }
   // a text that was typed since is what gets approved, or not
   if (cell.wanted !== wanted || isTaken(cell)) return;
-  const { state } = await api(projectPath(slug, "/translations/review"), { method: "POST", body: { namespace, key, language: tag, action: wanted.approved ? "approve" : "reject" } });
+  const { state } = await write(cell, "/translations/review", { method: "POST", body: { namespace, key, language: tag, action: wanted.approved ? "approve" : "reject" } });
   cell.stored = { ...cell.stored, state, updated_at: new Date().toISOString() };
 }
 
@@ -171,7 +192,11 @@ const run = (cell) =>
       try {
         await sendNow(cell);
       } catch (err) {
-        if (cell.wanted !== wanted) continue;
+        // what was typed since can have been typed over a text that is not there any more
+        if (cell.wanted !== wanted) {
+          cell.wanted = { ...cell.wanted, looks: true };
+          continue;
+        }
         cell.err = err;
         keep(cell, err);
         const page = pageOf(cell);
