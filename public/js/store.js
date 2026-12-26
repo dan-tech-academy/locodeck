@@ -209,8 +209,8 @@ export function forget(start = "", { only = false } = {}) {
   }
 }
 
-// These are sent as writes and change nothing.
-const READS = /\/(export|qa\/read)$/;
+// These are sent as writes and change nothing that is kept. The account itself (/v1/me) only learns its language.
+const READS = /\/(export|qa\/read)$|^\/v1\/me$/;
 onWritten((path) => {
   if (READS.test(path)) return;
   // what somebody has read or wants to hear of is about nothing else

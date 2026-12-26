@@ -69,6 +69,19 @@ test("each page keeps the one before until it is whole, and opens again at once"
   await s.close();
 });
 
+test("a page that opens asks for each thing once, also while the account learns the language of the browser", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("POST", "/deliveries", {});
+  // what the page reads last is not there yet when it is drawn, so there is something new for it
+  const s = await open(world.owner, world.slug, "/delivery", { motion: true });
+  await now(s.page, ".delivery").first().waitFor();
+  await until(() => s.asked, (asked) => asked.includes("PATCH /me"));
+  await s.page.waitForTimeout(1000);
+  const read = s.asked.filter((what) => what.startsWith("GET "));
+  assert.deepEqual(read.filter((what, i) => read.indexOf(what) !== i), [], "asked for twice");
+  await s.close();
+});
+
 test("what changed elsewhere comes in where it stands, and what somebody types stays", { skip: SKIP, timeout: 120_000 }, async () => {
   const world = await newWorld(TRIP);
   const { owner, slug } = world;
