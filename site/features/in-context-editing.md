@@ -4,7 +4,7 @@ description: Add one script, hold Alt and click a text on your running web app t
 heading: Alt, click, type.
 label: In-context editing
 summary: Fix a text where you see it.
-updated: 2026-12-25
+updated: 2026-12-26
 next: /docs/in-context-editing, /features/review, /docs/rest-api
 art: edit
 ---
@@ -62,7 +62,7 @@ Yes. `Locodeck.setLanguage("de")` loads German and updates the page.
 
 ### Who does the history name?
 
-The API key, since the script signs in with one. Edits made in the dashboard carry the person's name.
+With the script, the API key, since the page signs in with one. With `@locodeck/react` and in the dashboard, the person.
 
 ### Do edits skip review?
 

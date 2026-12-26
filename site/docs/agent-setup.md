@@ -4,7 +4,7 @@ description: Copy one prompt into Claude Code, Cursor or Codex. The agent instal
 heading: One prompt, and your repository is in.
 label: Agent setup
 summary: One prompt sets up an existing repository.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/mcp, /docs/github-actions, /blog/translate-flutter-app-claude-code
 ---
 
@@ -52,11 +52,11 @@ locodeck translate --lang vi   # fill what is missing with AI
 locodeck push                  # send local edits
 ```
 
-`translate` needs a login or a key with the `translate` scope. Make one in the project's settings.
+`translate` needs a login, a personal token or a key with the `translate` scope. You make such a key in the project's settings.
 
 These habits keep an agent out of trouble:
 
-- Add `--json` to every command. Results and errors then come as JSON on stdout, and the [exit code](/docs/cli#output-and-exit-codes) says what went wrong.
+- Add `--json` to every command except `mcp`. Results and errors then come as JSON on stdout, and the [exit code](/docs/cli#output-and-exit-codes) says what went wrong.
 - Push as often as you like. A push that changes nothing says `unchanged`, and the counters tell what changed.
 - Name a string by its key, namespace and language. No internal ID is needed.
 - Give an agent a key with only the scopes it needs: `read`, `write`, `translate`.

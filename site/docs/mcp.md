@@ -4,7 +4,7 @@ description: Give an AI agent the address https://locodeck.app/mcp and it reads,
 heading: One address for every agent.
 label: MCP server
 summary: Connect Claude, ChatGPT, Cursor and VS Code.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /features/mcp-server, /docs/agent-setup, /blog/mcp-for-localization
 ---
 
@@ -138,7 +138,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | `create_delivery` | write | Puts strings at a public address of their own, where an app gets them without a key |
 | `publish_delivery` | write | Publishes what the project has now |
 | `bring_back_version` | write | Shows an older version at the address again, until `publish_delivery` |
-| `import_translations` | write | Reads a file in any of these formats, and tells the format from its name. With `dry_run` it only says what would change. |
+| `import_translations` | write | Reads a file in any format that locodeck reads, and tells the format from its name. With `dry_run` it only says what would change. |
 | `set_member_access` | write | Changes what someone can do in a project of yours |
 | `invite_member` | write | Makes a link that invites someone to a project of yours |
 | `machine_translate` | translate | Fills a language from the memory and with AI, up to 100 keys a call |

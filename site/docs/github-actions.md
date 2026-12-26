@@ -4,7 +4,7 @@ description: One workflow file. New strings on main go to your project, and fini
 heading: Strings out, translations in, every weekday.
 label: GitHub Actions
 summary: One workflow file, no app to install.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /features/github-actions, /blog/translations-github-actions, /docs/cli
 ---
 
@@ -68,7 +68,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --message "Update translations"
           git push --force origin HEAD:refs/heads/locodeck-translations
-          if [ -z "$(gh pr list --head locodeck-translations --state open --json number --jq '.[].number')" ]; then
+          if [ -z "$(gh pr list --head locodeck-translations --state open --json isCrossRepository --jq '.[] | select(.isCrossRepository | not)')" ]; then
             gh pr create --base main --head locodeck-translations --title "Update translations" --body "Translations from locodeck."
           fi
 ```

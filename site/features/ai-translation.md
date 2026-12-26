@@ -81,11 +81,11 @@ To Cloudflare, and on locodeck.app also to Anthropic, OpenAI or Google, and to t
 
 ### Can new strings be translated on their own?
 
-Yes, with `locodeck settings --auto-mt on`. It covers English texts saved in the dashboard, over the API or MCP; after a file push, run `locodeck translate`.
+Yes, with `locodeck settings --auto-mt on`. It covers texts of the base language that are saved in the dashboard, over the API or MCP; after a file push, run `locodeck translate`.
 
 ### Will it overwrite my translations?
 
-No. Fill and `locodeck translate` skip every string that has a text.
+No. Fill on a language and `locodeck translate` skip every string that has a text. Only Fill in a text that you opened writes that one anew.
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 

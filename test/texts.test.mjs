@@ -4,22 +4,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { NAMESPACES, textsOf } from "./speak.mjs";
 import { readCode } from "./hardcoded.mjs";
 import { BASE, LANGUAGES, pickFromHeader, pickLanguage } from "../public/js/languages.js";
 import { hasText, language, listOf, messageParts, rich, speak, t } from "../public/js/i18n.js";
 import { html } from "../public/js/ui/dom.js";
+import { toSend } from "../scripts/push-changed-texts.mjs";
 
 const ROOT = new URL("../", import.meta.url);
 const files = (folder, kinds) =>
   readdirSync(new URL(folder, ROOT), { recursive: true }).filter((name) => kinds.test(name)).map((name) => `${folder}${name.replaceAll("\\", "/")}`);
 const read = (file) => readFileSync(new URL(file, ROOT), "utf8");
 const dashboard = files("public/js/", /\.js$/);
+// What writes for people outside the browser: the public pages, the emails and the share images.
+const beside = [...files("worker/", /\.ts$/), "scripts/share-images.mjs"].filter((file) => /\bfrom "[^"]*\/i18n\.js"/.test(read(file)));
+const codeOf = (file) => (file.endsWith(".ts") ? stripTypeScriptTypes(read(file)) : read(file));
 
-// Files whose texts are not in public/locales/ yet, or never will be: what the API and the agents of
+// Files whose texts never will be in public/locales/: what the API and the agents of
 // people read is English, and so are the examples of code.
 const ENGLISH_ONLY = new Set(["public/js/agent-prompt.js", "public/js/openapi.js"]);
-const NOT_YET = new Set(["landing", "legal", "pricing"].map((name) => `public/js/views/${name}.js`));
 // What stands in the code all the same: names of languages, and what a page says that has no texts.
 const FINE = {
   "app.js": ["locodeck did not load.", "Load it again"],
@@ -32,6 +36,19 @@ const FINE = {
   "views/bring.js": ["Files"],
   "views/memory.js": ["Files"],
   "views/developers.js": ["… ms", "通知する", "停留所一覧", "空席あり", "きっぷ", "Chuyến tới", "Remind me", "Nhắc tôi"],
+  // the app that the home page translates, and what the terminal answers
+  "views/landing.js": [
+    ...["Good morning", "Next bus", "Remind me", "All stops", "Seats free", "Map", "Tickets", "{min}", "in … min", "あと…分"],
+    ...["Chào buổi sáng", "Chuyến tới", "Nhắc tôi", "Các trạm", "Còn chỗ", "Bản đồ", "Vé"],
+    ...["Buenos días", "Próximo bus", "Avísame", "Paradas", "Asientos libres", "Mapa", "Billetes"],
+    ...["Guten Morgen", "Nächster Bus", "Erinnere mich", "Alle Haltestellen", "Plätze frei", "Karte"],
+    ...["Bonjour", "Prochain bus", "Me prévenir", "Tous les arrêts", "Places libres", "Plan", "Billets"],
+    ...["English", "Tiếng Việt", "Español", "Deutsch", "Français", "Xin chào", "Hallo", "Flat JSON", "Dashboard", "Terminal"],
+    ...["$ locodeck push", "en: 8 entries, 8 new keys, 8 inserted", "$ locodeck translate --lang ja", "ja: 8 translated, 0 still missing", "$ locodeck pull", "wrote locales/ja.json"],
+  ],
+  // who sees what is told by the names of the tiles
+  "views/legal.js": ["Anthropic", "loco team cf", "loco team cf polar", "loco team cf ai", "loco cf polar", "hero who l-…"],
+  "views/pricing.js": ["bus", "xe buýt"],
   "views/formats.js": ["Flat JSON", "Flat YAML", "String Catalog", "Localizable", "Strings"],
   "views/shared.js": ["Welcome"],
   "views/string-editor.js": ["Gemma 4"],
@@ -120,8 +137,8 @@ test("nothing uses a dash that reads as written by a machine", () => {
 test("the code asks for texts that are there, and gives them what they need", () => {
   const all = Object.assign({}, ...Object.values(english));
   const wrong = [];
-  for (const file of dashboard) {
-    for (const { line, key, values, rich: draws } of readCode(read(file)).asked) {
+  for (const file of [...dashboard, ...beside]) {
+    for (const { line, key, values, rich: draws } of readCode(codeOf(file)).asked) {
       const at = `${file}:${line}`;
       if (!Object.hasOwn(all, key)) {
         wrong.push(`${at}: no text ${key}`);
@@ -139,7 +156,7 @@ test("the code asks for texts that are there, and gives them what they need", ()
 });
 
 test("every text is used", () => {
-  const code = [...dashboard, ...files("worker/", /\.ts$/)].map(read).join("\n");
+  const code = [...dashboard, ...files("worker/", /\.ts$/), "scripts/share-images.mjs"].map(read).join("\n");
   const named = new Set(code.match(/(?<=["'`])[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)+(?=["'`])/g));
   // `plan.per.${interval}` stands for all that begin so
   const begun = [...new Set(code.match(/(?<=`)[a-z][A-Za-z0-9]*\.(?:[A-Za-z0-9_-]+\.)*(?:[A-Za-z0-9_-]+)?(?=\$\{)/g))];
@@ -152,7 +169,7 @@ test("every text is used", () => {
 
 test("no text of the dashboard stands in its code", () => {
   const left = dashboard
-    .filter((file) => !ENGLISH_ONLY.has(file) && !NOT_YET.has(file))
+    .filter((file) => !ENGLISH_ONLY.has(file))
     .flatMap((file) => readCode(read(file)).found.filter(({ text }) => !FINE[file.slice("public/js/".length)]?.includes(text.trim())).map(({ line, text }) => `${file}:${line}: ${text}`));
   assert.deepEqual(left, []);
 });
@@ -205,4 +222,21 @@ test("the first language somebody asks for that locodeck speaks", () => {
   assert.equal(pickFromHeader("fr, en;q=0.5, vi;q=0.8"), "vi");
   assert.equal(pickFromHeader("vi;q=0, *"), null);
   assert.equal(pickFromHeader(undefined), null);
+});
+
+test("a translation that changed here goes to locodeck, but not over what somebody wrote there", () => {
+  const send = (texts) => toSend({ before: { x: "old" }, synced: { x: "old" }, now: { x: "new" }, there: { x: "old" }, ...texts });
+  assert.deepEqual(send({}), { x: "new" });
+  assert.deepEqual(send({ now: { x: "old" } }), {}, "nothing changed here");
+  assert.deepEqual(send({ there: { x: "new" } }), {}, "it is there already");
+  assert.deepEqual(send({ there: { x: "theirs" } }), {}, "somebody changed it there in the meantime");
+  assert.deepEqual(send({ there: {} }), {}, "one that is missing there goes up without this");
+  // the project had another text already, which came in a pull request
+  const synced = { x: "theirs" };
+  assert.deepEqual(send({ synced, there: synced }), { x: "new" }, "it was put right in the pull request");
+  assert.deepEqual(send({ synced, now: synced }), {}, "the pull request was merged, and the translator had gone back");
+  assert.deepEqual(send({ synced, now: { x: "old" }, there: synced }), {}, "the pull request is open");
+  // a run sent the first of two changes and stopped before its end
+  assert.deepEqual(send({ since: [{ x: "first" }, { x: "new" }], there: { x: "first" } }), { x: "new" });
+  assert.deepEqual(send({ before: {}, synced: {}, since: [{ x: "first" }], there: { x: "first" } }), { x: "new" }, "also of a text that is new");
 });

@@ -1,61 +1,76 @@
 // The images a chat app or a social network shows beside a link: public/og/<page>.png, 1200 by 630, one
-// for every public page, with its heading and its shape in the color of its kind. Run it after a heading
-// changed or a page was added; a test compares site/share-images.json with the pages and says so. It
-// draws the logo as a picture too, public/icon-512.png.
+// for every public page in every language (public/og/vi/<page>.png), with its heading and its shape in the
+// color of its kind. Run it after a heading changed or a page was added; a test compares
+// site/share-images.json with the pages and says so. It draws the logo as a picture too, public/icon-512.png.
 //
 //   npm install --no-save playwright && npx playwright install chromium
-//   node scripts/share-images.mjs
+//   node scripts/share-images.mjs [language...]
 import { createServer } from "node:http";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname } from "node:path";
+import { speak, t } from "../public/js/i18n.js";
+import { BASE, LANGUAGES, addressIn, directionOf } from "../public/js/languages.js";
 import { html } from "../public/js/ui/dom.js";
 import { logoMark } from "../public/js/ui/icons.js";
+import { formatMoney } from "../public/js/plans.js";
 import { signOf } from "../public/js/site.js";
-import { KINDS, library } from "../worker/pages/library.ts";
+import { KINDS, library, nameOf } from "../worker/pages/library.ts";
 
 const ROOT = new URL("../", import.meta.url);
 export const RECORD = new URL("site/share-images.json", ROOT);
 
 const at = (shape, size, right, top, look = {}) => ({ shape, size, right, top, ...look });
 // The pages of the app, which have no file in site/.
-const APP = {
+const appCards = () => ({
   "/home": {
     palette: "coral",
-    label: "Open source translation for apps",
-    heading: "Your app, in every language.",
+    label: t("share.home.label"),
+    heading: t("share.home.heading"),
     shapes: [
       at("cookie9", 340, 36, 40, { palette: "coral", mark: "Xin chào", hello: true }),
       at("sunny", 218, 262, 300, { palette: "amber", mark: "¡Hola!", hello: true }),
       at("flower", 290, -36, 346, { palette: "pink", mark: "こんにちは", hello: true }),
     ],
   },
-  "/pricing": { palette: "mint", label: "Pricing", heading: "Free to start.", shapes: [at("cookie12", 430, 40, 100, { mark: "20K" })] },
-  "/terms": { palette: "peri", label: "Terms", heading: "Fair terms.", shapes: [at("square", 380, 60, 125, { icon: "file-text" })] },
-  "/privacy": { palette: "sky", label: "Privacy", heading: "Who sees what?", shapes: [at("clover", 430, 30, 100, { icon: "eye-off" })] },
+  "/pricing": { palette: "mint", label: t("site.pricing"), heading: t("share.pricing"), shapes: [at("cookie12", 430, 40, 100, { mark: "20K" })] },
+  "/terms": { palette: "peri", label: t("site.terms"), heading: t("share.terms"), shapes: [at("square", 380, 60, 125, { icon: "file-text" })] },
+  "/privacy": { palette: "sky", label: t("site.privacy"), heading: t("share.privacy"), shapes: [at("clover", 430, 30, 100, { icon: "eye-off" })] },
+});
+
+const textsOf = (namespace, tag) => {
+  const file = new URL(`public/locales/${namespace}/${tag}.json`, ROOT);
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 };
 
-// What stands on each image, by the address of the image without its ending.
-export function cards() {
-  const site = library((file) => readFileSync(new URL(`site/${file}`, ROOT), "utf8"));
+// What stands on each image of a language, by the address of the image without its ending.
+export function cards(tag = BASE) {
+  const texts = Object.assign({}, ...[BASE, tag].flatMap((own) => [textsOf("common", own), textsOf("site", own)]));
+  const words = { pages: textsOf("pages", tag), of: () => ({}) };
+  const site = library((file) => readFileSync(new URL(`site/${file}`, ROOT), "utf8"), tag === BASE ? {} : { words });
+  return speak(tag, texts, () => Object.fromEntries(Object.entries(cardsOf(site)).map(([path, card]) => [addressIn(tag, path), { ...card, tag }])));
+}
+
+function cardsOf(site) {
   const written = site.pages.map((page) => {
-    const { name, palette } = KINDS[page.kind];
+    const name = nameOf(page.kind);
+    const { palette } = KINDS[page.kind];
     const { shape, icon, mark } = page.look;
     const shapes =
       page.kind === "compare"
-        ? [at("gem", 288, 172, 46, { mark: page.hub ? "$0" : page.meta.ours }), at("cookie6", 260, 4, 312, { icon: "check", strong: true })]
+        ? [at("gem", 288, 172, 46, { mark: page.hub ? formatMoney(0, "usd") : page.meta.ours }), at("cookie6", 260, 4, 312, { icon: "check", strong: true })]
         : [at(shape, 430, -10, 100, { icon, mark })];
     // the label of a comparison names both, as in "locodeck vs Tolgee"
     const label = page.hub ? name : page.kind === "compare" ? page.label : `${name}, ${page.label}`;
     return [page.path, { palette, label, heading: page.heading, shapes }];
   });
-  return { ...APP, ...Object.fromEntries(written) };
+  return { ...appCards(), ...Object.fromEntries(written) };
 }
 
 const shapeOf = ({ shape, size, right, top, palette, strong, hello, ...sign }) =>
   html`<span class="shape s-${shape}${palette ? ` l-${palette}` : ""}${strong ? " is-strong" : ""}${hello ? " is-hello" : ""}" style="--size:${size}px;right:${right}px;top:${top}px">${signOf(sign)}</span>`;
 
-const cardOf = ({ palette, label, heading, shapes }) => html`<!doctype html><html lang="en"><head><meta charset="utf-8">
+const cardOf = ({ palette, label, heading, shapes, tag }) => html`<!doctype html><html lang="${tag}" dir="${directionOf(tag)}"><head><meta charset="utf-8">
   <link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/components.css">
   <style>
     body { margin: 0; }
@@ -64,6 +79,8 @@ const cardOf = ({ palette, label, heading, shapes }) => html`<!doctype html><htm
     .og .logo { gap: 16px; font-size: 38px; }
     .og .logo svg { width: 64px; height: 64px; }
     .og b { max-width: 730px; margin-block: auto 28px; font-size: ${heading.length > 34 ? 76 : 92}px; font-weight: 800; line-height: 1; letter-spacing: -0.045em; text-wrap: balance; }
+    /* marks above and below the letters need the room */
+    .og b:lang(vi) { max-width: 690px; line-height: 1.1; letter-spacing: -0.035em; }
     .og p { font-size: 32px; font-weight: 640; }
     .og .shape { position: absolute; background: var(--l-wave); color: var(--l-on); font-size: calc(var(--size) * 0.26); }
     .og .is-strong { background: var(--l-strong); color: var(--l-on-strong); }
@@ -75,8 +92,12 @@ const iconPage = () => html`<!doctype html><style>body { margin: 0; background: 
 
 const TYPES = { ".css": "text/css", ".woff2": "font/woff2" };
 
-async function draw() {
-  const all = cards();
+/** What every image shows, by language: what site/share-images.json records. */
+export const allCards = () => Object.fromEntries(Object.keys(LANGUAGES).map((tag) => [tag, cards(tag)]));
+
+async function draw(tags) {
+  const record = allCards();
+  const all = Object.assign({}, ...tags.map((tag) => record[tag]));
   const pages = { "/icon": iconPage(), ...Object.fromEntries(Object.entries(all).map(([path, card]) => [path, cardOf(card)])) };
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, "http://localhost");
@@ -119,8 +140,8 @@ async function draw() {
     await browser.close();
     server.close();
   }
-  writeFileSync(RECORD, `${JSON.stringify(all, null, 1)}\n`);
+  writeFileSync(RECORD, `${JSON.stringify(record, null, 1)}\n`);
   console.log(`${Object.keys(all).length} images in public/og/`);
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) await draw();
+if (process.argv[1] === new URL(import.meta.url).pathname) await draw(process.argv.length > 2 ? process.argv.slice(2) : Object.keys(LANGUAGES));

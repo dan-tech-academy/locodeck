@@ -57,6 +57,8 @@ import blogMcpForLocalization from "../../site/blog/mcp-for-localization.md";
 import type { Owner } from "./document.ts";
 import { factsOf, withFacts } from "./facts.ts";
 import { library, type Library } from "./library.ts";
+import { BASE } from "../../public/js/languages.js";
+import type { Texts } from "../i18n.ts";
 
 const FILES: Record<string, string> = {
   "docs/index.md": docsIndex,
@@ -116,11 +118,24 @@ const FILES: Record<string, string> = {
 
 // The samples in the pages name the hosted instance; on any other they name the one that serves them.
 const HOSTED = "https://locodeck.app";
-let read: { by: string; library: Library } | undefined;
-// Read once in the life of an isolate, at the first request that needs it.
-export function siteLibrary({ origin, site }: Owner): Library {
+type Words = { pages: Texts; [namespace: string]: Texts };
+let read: { by: string; languages: Map<string, { library: Library; words: Words }> } | undefined;
+/**
+ * The pages in a language. Each is read once in the life of an isolate, at the first request that needs it.
+ * `words` are the texts of that language by namespace: those of `pages`, and of the kinds this request shows.
+ */
+export function siteLibrary({ origin, site }: Owner, language = BASE, words: Words = { pages: {} }): Library {
   const facts = factsOf(site);
   const by = JSON.stringify([origin, facts]);
-  if (read?.by !== by) read = { by, library: library((file) => withFacts(FILES[file].replaceAll(HOSTED, origin), facts)) };
-  return read.library;
+  if (read?.by !== by) read = { by, languages: new Map() };
+  let known = read.languages.get(language);
+  // texts that could not be read before may be there now
+  if (!known || (language !== BASE && Object.keys(words).some((name) => (known?.words[name] ?? words[name]) !== words[name]))) {
+    const has: Words = { ...words };
+    const finish = (text: string) => withFacts(text.replaceAll(HOSTED, origin), facts);
+    known = { words: has, library: library((file) => FILES[file], { finish, ...(language === BASE ? {} : { words: { pages: has.pages, of: (namespace) => has[namespace] } }) }) };
+    read.languages.set(language, known);
+  }
+  Object.assign(known.words, words);
+  return known.library;
 }

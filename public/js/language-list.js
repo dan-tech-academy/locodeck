@@ -1,8 +1,8 @@
-// The languages to read locodeck in, as a dropdown: at the foot of the pages in front of the app, and out of
-// the account menu inside it.
-import { language, t } from "./i18n.js";
+// The languages to read locodeck in, as a dropdown: at the foot of the public pages and of those in front of
+// the app, and out of the account menu inside it.
+import { keepLanguage, language, speaks, t } from "./i18n.js";
 import { LANGUAGES } from "./languages.js";
-import { html } from "./ui/dom.js";
+import { html, on } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
 import { langShape } from "./ui/look.js";
 import { openMenu } from "./ui/menu.js";
@@ -25,6 +25,27 @@ export function openLanguages(trigger, { align = "start", onPick }) {
       current: tag === language(),
       onSelect: () => onPick(tag),
     })),
+  });
+}
+
+/**
+ * In the foot of a public page (site.js) the languages are links to the same page in each. This opens them as
+ * a list that can be searched, keeps what is picked for the app too, and goes there, to the same place.
+ */
+export function installPageLanguages() {
+  on(document, "click", ".tongues > summary", (e, summary) => {
+    // the links open by themselves
+    if (!speaks()) return;
+    e.preventDefault();
+    openLanguages(summary, {
+      align: "end",
+      onPick: (tag) => {
+        keepLanguage(tag);
+        if (tag === language()) return;
+        const link = [...summary.parentElement.querySelectorAll("a")].find((a) => a.hreflang === tag);
+        location.assign(link.href + (location.hash.startsWith("#/") ? "" : location.hash));
+      },
+    });
   });
 }
 

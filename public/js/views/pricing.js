@@ -2,12 +2,13 @@
 // plans; before that the page shows the list prices, and every plan starts with a free account. The
 // Worker sends the page as a visitor first sees it (pricingPage), and the browser takes it from there.
 import { api, getToken } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { getAuthConfig, getBilling, servedData } from "../session.js";
 import { faqSection, githubButton, siteFoot, siteTop } from "../site.js";
-import { html, on, fmtNumber } from "../ui/dom.js";
+import { html, on } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { announce, bones, errorState } from "../ui/widgets.js";
-import { BILLING_HREF, intervalSwitch, packLabel, packRow, planCard, planFaces, planFigures, planName, planShut, priceLabel, priceList, yearlyOff } from "../plans.js";
+import { BILLING_HREF, WELCOME_CREDITS, formatMoney, intervalSwitch, packLabel, packRow, planCard, planFaces, planFigures, planName, planShut, priceLabel, priceList, yearlyOff } from "../plans.js";
 
 const MAX_PEOPLE = 20;
 const PACK_COLORS = ["lime", "mint", "amber"];
@@ -20,13 +21,18 @@ export function planHref(plan, { interval = "", signedIn = false } = {}) {
   return signedIn ? page : `#/signup?next=${encodeURIComponent(page)}`;
 }
 
-export const PRICING_FAQ = [
-  { question: "Is the free plan really free?", answer: "Yes. 20,000 words and 100 AI credits a month for one person, 1,000 more credits to start with, and every feature, glossary included, for as long as you like. No card is asked for." },
-  { question: "What counts as a word?", answer: "Every word of every translation you store, in all projects and languages. The texts of the base language count too." },
-  { question: "What is an AI credit?", answer: "One credit translates one word into one language. Each plan gets new credits every month. Those you start with and those you buy do not expire." },
-  { question: "What do the people on my team cost?", answer: "On Plus and Pro each person you invite costs one seat, $9 a month. The Free plan is for one person." },
-  { question: "Is a year cheaper?", answer: "Yes, by 30%. Plus is $9 a month or $75.60 a year, and Pro is $29 a month or $243.60 a year." },
-  { question: "Can I cancel?", answer: "Any time. The plan runs to the end of the period you paid for, and then your account is on Free again." },
+// What the questions tell of the plans: what Free holds (worker/plans.ts) and the list prices.
+const FREE = { words: 20_000, credits: 100 };
+const [PLUS, PRO] = priceList({ plans: [{ id: "plus" }, { id: "pro" }] }).plans;
+const money = ({ amount, currency }) => formatMoney(amount, currency);
+
+export const pricingFaq = () => [
+  { question: t("pricing.faq.free.q"), answer: t("pricing.faq.free.a", { words: FREE.words, credits: FREE.credits, start: WELCOME_CREDITS }) },
+  { question: t("pricing.faq.word.q"), answer: t("pricing.faq.word.a") },
+  { question: t("pricing.faq.credit.q"), answer: t("pricing.faq.credit.a") },
+  { question: t("pricing.faq.team.q"), answer: t("pricing.faq.team.a", { seat: money(PLUS.seat_price) }) },
+  { question: t("pricing.faq.year.q"), answer: t("pricing.faq.year.a", { plusMonth: money(PLUS.price), plusYear: money(PLUS.yearly.price), proMonth: money(PRO.price), proYear: money(PRO.yearly.price) }) },
+  { question: t("pricing.faq.cancel.q"), answer: t("pricing.faq.cancel.a") },
 ];
 
 // Which figures the page shows. `yearly` and `people` are what the visitor pressed; `current` is the
@@ -40,18 +46,18 @@ function pricesFor({ catalog, account = null, signedIn = false }) {
   const cta = (plan, { yearly }) => {
     const paid = costs(plan);
     const loud = "btn btn--lang btn--lg btn--wide";
-    if (!selling) return html`<a class="${loud}" href="${signedIn ? "/#/projects" : "/#/signup"}">${signedIn ? "Projects" : "Start free"}</a>`;
-    if (!paid && !signedIn) return html`<a class="${loud}" href="/#/signup">Start free</a>`;
+    if (!selling) return html`<a class="${loud}" href="${signedIn ? "/#/projects" : "/#/signup"}">${signedIn ? t("word.projects") : t("site.start")}</a>`;
+    if (!paid && !signedIn) return html`<a class="${loud}" href="/#/signup">${t("site.start")}</a>`;
     // the way to pay that is pressed goes along, also to the plan the account has: the page leads to
     // paying for that one the other way too
     const interval = paid && sellsYears ? (yearly ? "year" : "month") : "";
-    const word = plan.id === current ? "Your plan" : `Choose ${plan.name || planName(plan.id)}`;
+    const word = plan.id === current ? t("plan.yours") : t("pricing.choose", { plan: plan.name || planName(plan.id) });
     return html`<a class="${loud}" href="/${planHref(plan, { interval, signedIn })}">${word}</a>`;
   };
   return { plans, packs, current, sellsYears, sellsSeats: plans.some((p) => p.seat_price), from, cta };
 }
 
-const framed = (inner, site) => html`<div class="site">${siteTop({ page: "/pricing", site })}${inner}${site ? siteFoot(site) : ""}</div>`;
+const framed = (inner, site) => html`<div class="site">${siteTop({ page: "/pricing", site })}${inner}${site ? siteFoot(site, "/pricing") : ""}</div>`;
 
 // The page as it looks before anyone touches it, for one person paying by the year. `site` is who runs
 // the instance, or null where it has no public pages.
@@ -61,40 +67,40 @@ export function pricingPage({ catalog, site = null, account = null, signedIn = f
   const packSizes = packRow(packs, PACK_SIZES);
   return framed(html`
     <section class="price__head">
-      <h1 class="t-hero">${from(seen) ? html`Free, then <span class="num nowrap"><span data-from>${from(seen)}</span>.</span>` : "Free to start."}</h1>
+      <h1 class="t-hero">${from(seen) ? rich("pricing.title", { from: html`<span data-from>${from(seen)}</span>`, price: (words) => html`<span class="num nowrap">${words}</span>` }) : t("pricing.titleFree")}</h1>
       <div class="row">
         ${sellsYears ? intervalSwitch({ interval: "year", off: yearlyOff(plans, seen), size: "lg" }) : ""}
         ${sellsSeats
-          ? html`<div class="stepper people" role="group" aria-label="People on your team"><button type="button" class="btn btn--text btn--icon" data-people="-1" aria-label="One person fewer" aria-disabled="true">${icon("minus")}</button><output class="num" data-count>1</output><button type="button" class="btn btn--text btn--icon" data-people="1" aria-label="One person more" aria-disabled="false">${icon("plus")}</button><span class="t-sub" data-word>person</span></div>`
+          ? html`<div class="stepper people" role="group" aria-label="${t("pricing.people.label")}"><button type="button" class="btn btn--text btn--icon" data-people="-1" aria-label="${t("pricing.people.fewer")}" aria-disabled="true">${icon("minus")}</button><output class="num" data-count>1</output><button type="button" class="btn btn--text btn--icon" data-people="1" aria-label="${t("pricing.people.more")}" aria-disabled="false">${icon("plus")}</button><span class="t-sub" data-word>${t("pricing.people.word", { n: 1 })}</span></div>`
           : ""}
       </div>
     </section>
-    <section class="plans" aria-label="Plans">${plans.map((p) => planCard(p, { ...seen, current: p.id === current, cta: cta(p, seen) }))}</section>
+    <section class="plans" aria-label="${t("pricing.plans")}">${plans.map((p) => planCard(p, { ...seen, current: p.id === current, cta: cta(p, seen) }))}</section>
     ${packs.length
       ? html`<section class="tile credits">
           <div class="credits__say">
-            <h2 class="t-display">Out of credits?</h2>
-            <p class="equation"><span class="sr-only">1 credit translates 1 word into 1 language.</span><span class="shape s-cookie12 l-amber" aria-hidden="true"><span>1</span></span><span aria-hidden="true">${icon("arrow-right")}</span><span class="chip chip--lang l-sky" aria-hidden="true">bus</span><span aria-hidden="true">${icon("arrow-right")}</span><span class="chip chip--lang l-coral" lang="vi" aria-hidden="true">xe buýt</span></p>
+            <h2 class="t-display">${t("pricing.credits.title")}</h2>
+            <p class="equation"><span class="sr-only">${t("pricing.credits.rule")}</span><span class="shape s-cookie12 l-amber" aria-hidden="true"><span>1</span></span><span aria-hidden="true">${icon("arrow-right")}</span><span class="chip chip--lang l-sky" aria-hidden="true">bus</span><span aria-hidden="true">${icon("arrow-right")}</span><span class="chip chip--lang l-coral" lang="vi" aria-hidden="true">xe buýt</span></p>
           </div>
           <ul class="packs fitrow" style="${packSizes.row}">${packs.map((p, i) => {
             const color = PACK_COLORS[Math.min(i, PACK_COLORS.length - 1)];
-            return html`<li class="l-${color}" style="${packSizes.each[i]}"><span class="shape s-cookie12" aria-hidden="true"><span class="num">${packLabel(p.credits)}</span></span><span class="sr-only">${fmtNumber(p.credits)} credits</span><b class="t-head num">${priceLabel(p.price) || "?"}</b></li>`;
+            return html`<li class="l-${color}" style="${packSizes.each[i]}"><span class="shape s-cookie12" aria-hidden="true"><span class="num">${packLabel(p.credits)}</span></span><span class="sr-only">${t("pricing.credits.pack", { n: p.credits })}</span><b class="t-head num">${priceLabel(p.price) || "?"}</b></li>`;
           })}</ul>
         </section>`
       : ""}
-    ${site ? faqSection("Good to know.", PRICING_FAQ, { big: true }) : ""}
-    <section class="tile host"><h2 class="t-head">Host it yourself, $0.</h2>${githubButton()}</section>`, site);
+    ${site ? faqSection(t("pricing.faq.title"), pricingFaq(), { big: true }) : ""}
+    <section class="tile host"><h2 class="t-head">${t("pricing.host", { price: formatMoney(0, "usd") })}</h2>${githubButton()}</section>`, site);
 }
 
 export async function render(ctx) {
-  ctx.setTitle("Pricing");
+  ctx.setTitle(t("site.pricing"));
   const { root, signal } = ctx;
   // the page the Worker sent is the one a visitor sees; an account's own is drawn over it
   let catalog = ctx.served ? servedData()?.catalog : null;
   let account = null;
   if (!catalog || getToken()) {
     const { site } = await getAuthConfig();
-    if (!ctx.served) root.innerHTML = String(framed(html`<section class="price__head"><h1 class="t-hero">Free, then</h1></section><section class="tile">${bones(4)}</section>`, site));
+    if (!ctx.served) root.innerHTML = String(framed(html`<section class="price__head"><h1 class="t-hero">${t("pricing.titleWaiting")}</h1></section><section class="tile">${bones(4)}</section>`, site));
     try {
       [catalog, account] = await Promise.all([
         catalog ?? api("/v1/billing/plans", { signal }),
@@ -143,10 +149,10 @@ export async function render(ctx) {
     if (next === people) return;
     people = next;
     root.querySelector("[data-count]").textContent = people;
-    root.querySelector("[data-word]").textContent = people === 1 ? "person" : "people";
+    root.querySelector("[data-word]").textContent = t("pricing.people.word", { n: people });
     root.querySelector('[data-people="-1"]').setAttribute("aria-disabled", String(people <= 1));
     root.querySelector('[data-people="1"]').setAttribute("aria-disabled", String(people >= MAX_PEOPLE));
-    announce(`${people} ${people === 1 ? "person" : "people"}`);
+    announce(t("pricing.people.count", { n: people }));
     paint();
   }, { signal });
 }

@@ -1,8 +1,11 @@
-// What moves on a page that is only read (worker/pages/templates.ts): its copy buttons and hints.
+// What moves on a page that is only read (worker/pages/templates.ts): its copy buttons and hints, and the
+// list of languages.
 import { readTexts, startLanguage, t } from "./i18n.js";
+import { installPageLanguages } from "./language-list.js";
 import { announce, copyText, installGlobalUi } from "./ui/widgets.js";
 
 installGlobalUi();
+installPageLanguages();
 
 // The page is read and its buttons work without these, also where they do not come.
 const { lang } = document.documentElement;
