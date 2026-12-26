@@ -143,7 +143,7 @@ locodeck push --missing --prune --dry-run
 
 When more than half of the keys would go, `--prune` stops with an error. A wrong path or an empty file cannot wipe a project that way.
 
-> A deleted key takes its translations, history and screenshots with it. That includes a key someone added in the dashboard, or pushed from a branch that is not merged. Leave out `--prune` if you work that way.
+> A deleted key goes to the trash for 30 days, with its translations, history and screenshots. That includes a key someone added in the dashboard, or pushed from a branch that is not merged. Leave out `--prune` if you work that way.
 
 ## Set it up
 
@@ -151,7 +151,7 @@ When more than half of the keys would go, `--prune` stops with an error. A wrong
 2. In the repository's settings, under Actions, General, turn on ["Allow GitHub Actions to create and approve pull requests"](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository). New personal repositories have it off.
 3. Save the workflow with your project, branch and folder, and start it once from the Actions tab.
 
-The first pull request can be long, because `pull` writes the keys of JSON files in sorted order. Merge that one alone, and the next ones show only what changed.
+The first pull request shows every text that differs between the project and your files. Read that one with care. The next ones show only what changed since.
 
 Then try both losses yourself. Change one translation in the dashboard, delete one key from `en.json` on `main`, and wait for the run. The pull request should bring the new translation, and remove the key from the other languages.
 

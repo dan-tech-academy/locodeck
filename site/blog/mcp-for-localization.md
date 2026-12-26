@@ -67,7 +67,7 @@ An agent that can write can also write nonsense, 500 texts at a time. Four thing
 
 ### Give it the smallest access
 
-A localization server should separate reading, writing and spending money. In locodeck these are the scopes `read`, `write` and `translate`. An agent sees only the tools its access allows: 7 with a key that reads, 14 with one that also writes, 17 when you sign in with your account and allow everything. A project key reaches that one project.
+A localization server should separate reading, writing and spending money. In locodeck these are the scopes `read`, `write` and `translate`. An agent sees only the tools its access allows: with a key that reads, none that writes, and all of them when you sign in with your account and allow everything. A project key reaches that one project.
 
 ### Keep a person in the loop
 
@@ -111,7 +111,7 @@ The last sentence is the useful one. It gives you ten strings to read, not three
 
 ## Other servers
 
-locodeck's server has 37 tools and comes with every plan, the free one too. These have one as well, and [the comparison](/compare) shows what each costs:
+locodeck's server has 37 tools and comes with every plan, the free one too. These have one as well, and [the comparison](/compare) shows what the first three cost:
 
 - [Tolgee](https://docs.tolgee.io/platform/integrations/mcp_server/about) has a server in its cloud and in every instance you host yourself. It covers keys, translations, languages, tags, namespaces and branches.
 - [Crowdin](https://support.crowdin.com/developer/crowdin-mcp-server/) hosts one that a header can make read-only.

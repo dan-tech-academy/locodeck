@@ -45,7 +45,7 @@ An agent can approve as well, with `review_translation` over [MCP](/features/mcp
 
 - It does not lock the text. Everyone who can translate that language can still edit it.
 - It does not watch the source. When the English text changes, translations approved for the old one stay approved, so read them again.
-- It does not hold back a `pull`. Files get every translation, approved or not.
+- It does not hold back a `pull`. Files get every translation, approved or not, unless you ask for the approved ones.
 
 ## Questions
 
@@ -55,7 +55,7 @@ The owner of the project, and members with the [right to review](/docs/teams#wha
 
 ### Can I stop a release until everything is approved?
 
-Yes, in your own script. `locodeck stats --json` gives `reviewed` and `total_keys` for every language, so compare the two before you ship.
+Yes, in your own script. `locodeck stats --json` gives `reviewed` and `total_keys` for every language, so compare the two before you ship. To ship only what is approved, pull with `--state reviewed`.
 
 ### Can translators see where a text appears?
 

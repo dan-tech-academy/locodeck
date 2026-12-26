@@ -75,7 +75,7 @@ Yes. `push` reads every `values-<lang>/strings.xml`. Add the languages first, wi
 
 ### Is AI good enough to translate an Android app?
 
-Good enough for a first draft. It reads the key, your notes and your glossary but never sees the screen, so have a person read the result before you ship.
+Good enough for a first draft. It reads the key, your notes and your glossary, and sees the screen only where a string has a screenshot, so have a person read the result before you ship.
 
 ### How large can strings.xml be?
 

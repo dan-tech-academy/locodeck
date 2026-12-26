@@ -62,7 +62,7 @@ Yes. `Locodeck.setLanguage("de")` loads German and updates the page.
 
 ### Who does the history name?
 
-The API key, since the script signs in with one. Edits made in the dashboard carry the person's name.
+With the script, the API key, since the page signs in with one. With `@locodeck/react` and in the dashboard, the person.
 
 ### Do edits skip review?
 

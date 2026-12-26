@@ -75,7 +75,7 @@
   "legal.runner.title": "Who runs this?",
   "llms.about": "locodeck is open source under the MIT license and runs on Cloudflare Workers. The hosted instance is {origin}; the same code can be hosted by anyone.",
   "llms.api": "REST API, described with OpenAPI",
-  "llms.cli": "CLI for macOS and Linux",
+  "llms.cli": "CLI for macOS, Linux and Windows",
   "llms.full": "All pages below in one file",
   "llms.home": "What locodeck is, in short",
   "llms.mcp": "MCP server for AI agents, streamable HTTP with sign-in in the browser",
