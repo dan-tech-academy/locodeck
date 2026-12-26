@@ -1015,8 +1015,13 @@ export async function render(ctx) {
       const now = textOf(row, tag);
       if (isPutBack(cell) ? [cell.sent, cell.wanted.text].includes(now) : now !== cell.wanted.text) continue;
       letGo(cell);
-      if (open?.row === row && open.tag === tag) open.editor.sent(storedAs(dataOf(row, tag)));
+      // a third text is nothing that was stored here: the open cell has to show it first (renewOpen)
+      if (now === cell.wanted.text && open?.row === row && open.tag === tag) open.editor.sent(storedAs(dataOf(row, tag)));
     }
+  };
+  // The open cell shows what the server has now. Not where an old text waits to be put back, which stands in it.
+  const renewOpen = () => {
+    if (open && !isPutBack(lostText(open.row, open.tag) ?? {})) open.editor.renew(dataOf(open.row, open.tag));
   };
   // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
   // would be gone without a word. For another list a form in which nothing was typed is let go.
@@ -1040,7 +1045,7 @@ export async function render(ctx) {
     else paint();
     isBegun = true;
     // an undo can have brought back what the open text was before
-    open?.editor.renew(dataOf(open.row, open.tag));
+    renewOpen();
     open?.editor.check(slipsFor(open.row, open.tag));
     const found = listed().length;
     if (how === "new" && (found || !cursor)) announce(t(cursor ? "strings.countMore" : "strings.count", { n: found }));
@@ -1406,7 +1411,7 @@ export async function render(ctx) {
       if (last || !shown.some((t) => stateOf(row, t) === "missing")) waits.delete(row.key_id);
       drawFound(row);
       // what came in is there to go on with, unless somebody writes already
-      if (open?.row === row) open.editor.renew(dataOf(row, open.tag));
+      if (open?.row === row) renewOpen();
       if (shown.some((t) => stateOf(row, t) !== before[t])) refreshStatsSoon();
     };
     later(2500, () => look(false));
@@ -1488,7 +1493,7 @@ export async function render(ctx) {
     if (isGone) toast(t("strings.nothingToIgnore"), { type: "info", detail: textOf(row, tag) === text ? "" : t("strings.textChanged") });
     drawFound(row);
     if (open?.row !== row || open.tag !== tag) return;
-    open.editor.renew(dataOf(row, tag));
+    renewOpen();
     open.editor.check(slipsFor(row, tag));
   };
 
@@ -1574,7 +1579,7 @@ export async function render(ctx) {
     const given = how === "cancel" ? (typed ?? offered) : typed && unsaved(row, tag);
     // Nobody answered for that text, so the server can have it all the same. Where the one before it was put back that is
     // sent then, and after Escape the page asks which of the two is there.
-    if (given?.sent !== undefined && how !== "cancel") store(row, tag, { text: textOf(row, tag) });
+    if (given?.sent !== undefined && how !== "cancel") isPutBack(given) ? sendAgain(given) : store(row, tag, { text: textOf(row, tag) });
     else {
       letGo(given);
       if (given?.sent !== undefined) loadRow(row, [tag]).then(() => ctx.signal.aborted || drawFound(row), () => {});

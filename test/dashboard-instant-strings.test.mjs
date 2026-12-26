@@ -1735,6 +1735,31 @@ test("a text that is put back over one whose answer was lost waits until the ser
   await page.waitForTimeout(2 * LAG);
   assert.equal((await world.texts("vi"))["e.gate"], "Cổng của Bo");
   assert.deepEqual([await cellOf(s, "e.gate").locator(".unsaved").count(), await inTab(page), await page.locator("body > .toasts .toast").count()], [0, [], 0]);
+
+  // The page hears what is there while the cell is open. One's own text that was given up does not come back into it.
+  const heard = async () => {
+    const read = page.waitForResponse((res) => res.url().includes("/translations/matrix"));
+    await news(s, world);
+    await read;
+    await page.waitForTimeout(LAG);
+  };
+  await putBack("b.pay", "Trả sai", "Trả tiền");
+  await s.write("b.pay", "vi");
+  await heard();
+  assert.equal(await typed(s).inputValue(), "Trả tiền");
+  await page.locator(".search input").click();
+  assert.equal((await until(() => world.texts("vi"), (now) => now["b.pay"] === "Trả tiền"))["b.pay"], "Trả tiền");
+  // somebody else's does, and what is typed meanwhile does not go over it
+  await until(() => cellOf(s, "b.pay").locator(".unsaved").count(), (n) => n === 0);
+  await putBack("b.pay", "Trả sai", "Trả tiền");
+  await world.write({ "b.pay": { vi: "Trả của Bo" } });
+  await s.write("b.pay", "vi");
+  await typed(s).fill("Trả của Ana");
+  await heard();
+  await page.locator(".search input").click();
+  await cellOf(s, "b.pay").getByText("Trả của Bo").waitFor();
+  await s.message("The text has changed");
+  assert.equal((await world.texts("vi"))["b.pay"], "Trả của Bo");
   await s.close();
 });
 
