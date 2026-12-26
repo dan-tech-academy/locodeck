@@ -33,9 +33,11 @@
 /* until that screen is drawn (js/app.js) the page that was left stays on show, at most this long */
 :root[data-app]::view-transition-group(gone), :root[data-app]::view-transition-old(gone) { animation: page-stay 4s; }
 
-/* the head stands still from page to page, and what is below it comes in; the first section of the front page has it inside */
-:root:active-view-transition .view > .site > :not(.top, :has(> .top)),
-:root:active-view-transition .top ~ .hero__grid { animation: page-in var(--t-page) var(--spring); }
+/* The head stands still from page to page, and what is below it comes in; the first section of the front page has it
+   inside. Not for somebody who comes back ([data-back], index.html): the browser would scroll along with it, away
+   from where they were. */
+:root:active-view-transition:not([data-back]) .view > .site > :not(.top, :has(> .top)),
+:root:active-view-transition:not([data-back]) .top ~ .hero__grid { animation: page-in var(--t-page) var(--spring); }
 
 /* a section that somebody has not scrolled to yet (js/site-motion.js); on paper all of them are there */
 @media screen and (prefers-reduced-motion: no-preference) {

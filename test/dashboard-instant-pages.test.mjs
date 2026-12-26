@@ -34,7 +34,7 @@ const goTo = (page, href) =>
           const view = document.querySelector("#app .view:not([inert])");
           const at = Math.round(performance.now() - start);
           const isNew = Boolean(view) && view !== old;
-          frames.push({ at, isNew, isEmpty: !view || !view.textContent.trim() || Boolean(view.querySelector(".bone, .bones")) });
+          frames.push({ at, isNew, isEmpty: !view || !view.textContent.trim() || !view.checkVisibility({ opacityProperty: true }) || Boolean(view.querySelector(".bone, .bones")) });
           const first = frames.find((f) => f.isNew)?.at;
           if ((first !== undefined && at > first + 500) || at > 6000) return done({ first, empty: frames.filter((f) => f.isEmpty).map((f) => f.at) });
           requestAnimationFrame(look);

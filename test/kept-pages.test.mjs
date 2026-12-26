@@ -24,7 +24,7 @@ const tick = () => new Promise((go) => setTimeout(go));
 const { startLanguage } = await import("../public/js/i18n.js");
 startLanguage("en", {});
 const { api } = await import("../public/js/api.js");
-const { ask, follow, forget, isKept, isSince, isWrong, outdate, patch, read } = await import("../public/js/store.js");
+const { ask, drawFrom, follow, forget, isKept, isNews, isSince, isWrong, outdate, patch, read } = await import("../public/js/store.js");
 const { allSent, live, send, writing } = await import("../public/js/writes.js");
 
 beforeEach(() => {
@@ -238,4 +238,66 @@ test("a switch shows every press at once, stores the last one, and goes back to 
   assert.equal(await wrong, false);
   assert.equal(it.value, false);
   assert.deepEqual([shown.at(-1), errors], [false, ["no network"]]);
+});
+
+test("a page that reads very many paths has each of them once, and they stay while it is on show", async () => {
+  const paths = Array.from({ length: 700 }, (_, i) => `/v1/projects/p${i}/stats`);
+  await Promise.all(paths.map(ask));
+  drawFrom(paths);
+  for (let i = 0; i < 50; i++) await read(`/v1/projects/other${i}`);
+  for (const path of paths) await read(path);
+  assert.equal(asked.length, 700 + 50, "each is asked for once");
+  // the next page does not hold on to them
+  drawFrom([]);
+  await read("/v1/projects");
+  assert.equal(paths.filter(isKept).length, 599);
+});
+
+test("a page hears of what is different from what it was drawn from, also when a change was refused", async () => {
+  const path = "/v1/projects/trip";
+  let name = "Trip";
+  answers[path] = () => ({ name });
+  await read(path);
+  const first = later();
+  patch(path, (p) => void (p.name = "New"), first.promise.then(() => Promise.reject(new Error("no"))));
+  // drawn while the change is on its way
+  drawFrom([path]);
+  assert.equal(isNews(), false);
+  first.done();
+  await tick();
+  assert.equal((await read(path)).name, "Trip");
+  assert.equal(isNews(), true, "it shows a name that was never stored");
+
+  drawFrom([path]);
+  // what is changed on the page itself is none, whether it is stored or not
+  patch(path, (p) => void (p.name = "Mine"), Promise.resolve());
+  await tick();
+  assert.equal(isNews(), false);
+  patch(path, (p) => void (p.name = "Worse"), Promise.reject(new Error("no")));
+  await tick();
+  assert.equal(isNews(), false);
+  name = "Theirs";
+  await ask(path);
+  assert.equal(isNews(), true);
+  // gone is news as well
+  drawFrom([path]);
+  answers[path] = () => 404;
+  await ask(path).catch(() => {});
+  assert.equal(isNews(), true);
+});
+
+test("a hundred changes in a row take no longer each than the first ones", async () => {
+  const path = "/v1/projects/trip/glossary";
+  answers[path] = () => ({ data: [] });
+  await read(path);
+  drawFrom([path]);
+  let runs = 0;
+  for (let i = 0; i <= 100; i++) {
+    runs = 0;
+    patch(path, ({ data }) => void (runs++, data.push(i)), i % 2 ? Promise.resolve() : null);
+    await tick();
+  }
+  assert.ok(runs <= 3, `${runs} changes ran for one`);
+  assert.equal((await read(path)).data.length, 101);
+  assert.equal(isNews(), false);
 });

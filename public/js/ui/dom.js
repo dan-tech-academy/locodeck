@@ -33,8 +33,8 @@ export function el(markup) {
 
 // ---------- drawing again what is there ----------
 
-// What somebody is in the middle of stays as it is: an open form, a question, a button that waits.
-const HELD = "[data-held], .is-armed, [data-busy]";
+/** What somebody is in the middle of stays as it is: an open form, a question, a button that waits. */
+export const HELD = "[data-held], .is-armed, [data-busy]";
 
 /**
  * Brings what is in `box` to `markup` without drawing it anew: what is the same stays, with its focus, its water

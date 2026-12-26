@@ -58,8 +58,8 @@ export function createdCell(label, item, what, added = "") {
 export function ownedTile({ id, title, cls = "" }) {
   return html`<section class="tile list${cls ? ` ${cls}` : ""}" data-owned="${id}" aria-labelledby="${id}-title">
     <div class="list__top"><h2 class="t-head" id="${id}-title">${title}</h2><button type="button" class="btn btn--lg" data-new aria-expanded="false" aria-describedby="${id}-title">${icon("plus")}<span>${t("do.new")}</span></button></div>
-    <div data-make hidden></div>
-    <div data-fresh hidden></div>
+    <div data-make data-mine hidden></div>
+    <div data-fresh data-mine hidden></div>
     <div data-list>${bones(2)}</div>
   </section>`;
 }

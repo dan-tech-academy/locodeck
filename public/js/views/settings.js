@@ -4,7 +4,7 @@
 // change, read what they may not, and leave the project instead of deleting it.
 import { api, projectPath, enc } from "../api.js";
 import { language, listOf, rich, t } from "../i18n.js";
-import { dropText, forgetProject, getMe, keepText, keptText, projectNeeds, renameProject } from "../session.js";
+import { dropText, forgetProject, getMe, keepText, keptText, projectNeeds, renameProject, takenBack } from "../session.js";
 import { follow, isKept, patch, read } from "../store.js";
 import { live, send } from "../writes.js";
 import { navigate } from "../router.js";
@@ -19,7 +19,7 @@ import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBu
 import { may, rightMarkup, rightSays, startingRight } from "../rights.js";
 import { creatorLabel, isMemberProject, personLabel } from "../team.js";
 import { checksTile, hasChecks, wireChecks } from "./check-settings.js";
-import { SCOPES, ageLine, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
+import { SCOPES, ageLine, choices, createdCell, freshSecret, makerForm, owned, ownedTile, sayLost, scopeIcons, wireMaker } from "./owned.js";
 import { giveRight, openRight } from "./right-control.js";
 import { langName, languageName, notStored, openProject, sameAsTag } from "./shared.js";
 
@@ -265,7 +265,7 @@ function hooksTile(ctx, slug) {
       // whoever changes the address makes it theirs
       if (!signal.aborted) await list.load({ fresh: true });
     } catch (err) {
-      if (signal.aborted) return notStored(err, t("oops.change"), signal);
+      if (ctx.isLeft) return sayLost(err, t("oops.change"), { again: () => store(w, { url, events }).then(() => takenBack(slug)), typed: url });
       await list.load();
       edit(w, { ...w, url, events }, err);
     }
@@ -484,6 +484,8 @@ export async function render(ctx) {
     // the text that is under way, and the one the field had from the server
     let sent = null;
     let taken = stored();
+    // one that was refused while the page was on its way out, and waits for the next visit
+    let lost = null;
     const check = () => {
       const now = input.value.trim();
       const isFocused = document.activeElement === save;
@@ -506,15 +508,15 @@ export async function render(ctx) {
         announce(t("word.saved"));
       } catch (err) {
         if (sent === mine) sent = null;
-        if (signal.aborted) keepText(place, { text, over: stored() });
-        else check();
+        if (ctx.isLeft) keepText(place, { text: (lost = text), over: stored() });
+        if (!signal.aborted) check();
         notStored(err, failed, signal);
       }
     };
     if (leaves) {
       const keep = () => {
         const now = input.value.trim();
-        if (now !== (sent ? sent.text : stored())) put(now);
+        if (now !== (sent ? sent.text : stored()) && now !== lost) put(now);
       };
       signal.addEventListener("abort", keep, { once: true });
     }

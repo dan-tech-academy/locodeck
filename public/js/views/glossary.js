@@ -127,7 +127,7 @@ export async function render(ctx) {
     html`${pageBar({ title: t("word.glossary"), actions: html`<span data-top></span>` })}
     <div class="texts">
       <div class="tools" data-tools hidden><label class="search">${icon("search")}<input type="search" placeholder="${t("menu.search")}" aria-label="${t("glossary.search")}" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="search__hits num" data-hits aria-hidden="true" hidden></span></label></div>
-      <section class="tile list words" aria-label="${t("glossary.words")}" data-tile><div data-make hidden></div><ul></ul></section>
+      <section class="tile list words" aria-label="${t("glossary.words")}" data-tile><div data-make data-mine hidden></div><ul></ul></section>
       <div data-none></div>
     </div>`,
   );
