@@ -33,7 +33,7 @@ Filled on 2026-12-26 with the texts of this release: 5,906 strings, all of them 
 
 The first push overloaded the database of locodeck.app: one import of 2,000 strings held it for 14 seconds, and everybody else got errors for five of them ([#87](https://github.com/dan-tech-academy/locodeck/issues/87)). Every row had a random ID, so each went to a page of its own in the tables and their indexes. The rest went in parts of 300 strings with 8 seconds between them, without an error. Most warnings are words inside code and addresses ([#88](https://github.com/dan-tech-academy/locodeck/issues/88)). 0.15.1 solves both: rows get IDs in the order they are made, a push goes up 500 strings at a time, and 83 of the 212 warnings of the glossary are left.
 
-The workflow still needs the secret `LOCODECK_API_KEY` (read and write, without translate) and the setting "Allow GitHub Actions to create and approve pull requests".
+The workflow needs the secret `LOCODECK_API_KEY` (read and write, without translate) and the setting "Allow GitHub Actions to create and approve pull requests". Its [first run with the key](https://github.com/dan-tech-academy/locodeck/actions/runs/51916304242) was green and found both sides the same, so it has not opened a pull request yet.
 
 ## The way back
 
