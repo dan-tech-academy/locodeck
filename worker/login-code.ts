@@ -19,6 +19,7 @@ import { connectedAccounts, endAccess } from "./auth.ts";
 import { codeEmail, mailer, sendEmail } from "./email.ts";
 import type { Mailer } from "./email.ts";
 import { limitedAddress } from "./client-address.ts";
+import { inLanguage, languageOf, ownLanguageOf } from "./i18n.ts";
 import { checkSignupBudget, codeEmailLimit, limitAuthAttempt, tooManyRequests } from "./limits.ts";
 import { accountPlanInserts, billingEnabled } from "./plans.ts";
 import { requireBrowserCheck } from "./turnstile.ts";
@@ -75,7 +76,7 @@ codeRoutes.post("/", async (c) => {
   const code = randomCode();
   const hash = await sha256hex(request);
   await storeCode(c, { hash, email, codeHash: await codeHash(request, code), signupName: signup ? name || email.split("@")[0] : null });
-  inBackground(c, sendCode(c.env, mail, { hash, email, code, signup }));
+  inBackground(c, sendCode(c.env, mail, { hash, email, code, signup, language: languageOf(c.req) }));
   return json({ request, expires_in: CODE_TTL_MINUTES * 60 });
 });
 
@@ -138,7 +139,7 @@ async function storeCode(c: Context<Env>, row: NewCode): Promise<void> {
 // Sends the code, for a sign-up to any address and otherwise only to one that has an account. A code
 // whose email could not be sent never works, like one that was not meant to go out, so the answers
 // stay the same for every address then too.
-async function sendCode(env: Bindings, mail: Mailer, { hash, email, code, signup }: { hash: string; email: string; code: string; signup: boolean }): Promise<void> {
+async function sendCode(env: Bindings, mail: Mailer, { hash, email, code, signup, language }: { hash: string; email: string; code: string; signup: boolean; language: string | null }): Promise<void> {
   const db = env.DB;
   try {
     if (!signup && !(await db.prepare("SELECT 1 AS found FROM users WHERE email = ?").bind(email).first())) return;
@@ -155,7 +156,7 @@ async function sendCode(env: Bindings, mail: Mailer, { hash, email, code, signup
       .run();
     if (!counted.meta.changes) return;
     try {
-      await sendEmail(mail, email, codeEmail(code));
+      await sendEmail(mail, email, await inLanguage(env, "emails", language, () => codeEmail(code)));
     } catch (e) {
       await db.prepare("UPDATE login_codes SET sent_at = NULL WHERE request_hash = ?").bind(hash).run();
       throw e;
@@ -222,7 +223,7 @@ codeRoutes.post("/verify", async (c) => {
     // the account went while its code was on the way
     if (proven.signupName === null) throw codeExpired();
     await checkSignupBudget(db, c.env);
-    return json(await signUp(c.env, proven.hash, proven.email, proven.signupName));
+    return json(await signUp(c.env, proven.hash, proven.email, proven.signupName, ownLanguageOf(c.req)));
   }
   if (account.email_confirmed_at === null && !answer) {
     throw err(409, "confirm_access", "This account can be opened in other ways too. Say whether they are yours: send other_access as keep or end.", {
@@ -256,7 +257,7 @@ async function logIn(db: D1Database, hash: string, account: Account, end: boolea
 
 // Makes the account. When another request made one with this address meanwhile, nothing is written and
 // the code still works: sent again, it opens that account, with the question it may need.
-async function signUp(env: Bindings, hash: string, email: string, name: string): Promise<NewSession> {
+async function signUp(env: Bindings, hash: string, email: string, name: string, language: string | null): Promise<NewSession> {
   const db = env.DB;
   const now = isoAt(Date.now());
   const id = uuid();
@@ -265,10 +266,10 @@ async function signUp(env: Bindings, hash: string, email: string, name: string):
   const [made] = await db.batch([
     db
       .prepare(
-        `INSERT INTO users (id, email, name, password_hash, email_confirmed_at)
-         SELECT ?3, email, ?4, '', ?2 FROM login_codes WHERE ${CODE_WORKS} ON CONFLICT (email) DO NOTHING`,
+        `INSERT INTO users (id, email, name, password_hash, email_confirmed_at, language)
+         SELECT ?3, email, ?4, '', ?2, ?5 FROM login_codes WHERE ${CODE_WORKS} ON CONFLICT (email) DO NOTHING`,
       )
-      .bind(hash, now, id, name),
+      .bind(hash, now, id, name, language),
     ...(billingEnabled(env) ? accountPlanInserts(db, id) : []),
     db
       .prepare("INSERT INTO tokens (id, user_id, name, token_hash, signed_in_at) SELECT ?1, id, 'signup', ?2, ?4 FROM users WHERE id = ?3")

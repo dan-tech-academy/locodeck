@@ -2,16 +2,21 @@
 // projects they want to hear of. For people, and for apps they connected, but not for project API keys,
 // which are nobody. Turning the emails off from the link in one of them needs no sign-in.
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { language, t } from "../../public/js/i18n.js";
+import { directionOf } from "../../public/js/languages.js";
+import { html as markup, raw } from "../../public/js/ui/markup.js";
 import { requireScope, requireSessionUser, requireUser, type Actor } from "../auth.ts";
 import type { PlacedRow } from "../comments.ts";
+import { inLanguage, languageOf } from "../i18n.ts";
 import { byView, peopleOf, written, type People, type Reader } from "../mentions.ts";
 import { commentMailer, heardOf, markLines, openProjects, readLines, type Line, type OpenProject } from "../notifications.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { decodeKeyCursor, encodeKeyCursor, err, isoAt, json, jsonObject, limitParam, nowIso } from "../util.ts";
 
-export const notificationRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+type Env = { Bindings: Bindings; Variables: Variables };
+export const notificationRoutes = new Hono<Env>();
 
 type User = Extract<Actor, { type: "user" }>;
 function requireReader(actor: Actor | null): User {
@@ -192,14 +197,15 @@ h1{font-size:1.75rem;line-height:1.15}p{color:#55596a}
 button{font:inherit;font-weight:700;padding:1rem 1.75rem;border:0;border-radius:999px;background:#0056e9;color:#fff;cursor:pointer}`;
 
 // A page of its own, without the dashboard: whoever opens it may be signed in as somebody else, or not at
-// all. The link says whose emails it is about, by a secret that opens nothing else.
-function page(title: string, body: string, status = 200): Response {
-  const html = `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} - locodeck</title><style>${STYLE}</style></head>
-<body><h1>${title}</h1>${body}</body>
+// all. The link says whose emails it is about, by a secret that opens nothing else. `title` and `text` are
+// keys of the emails' texts.
+async function page(c: Context<Env>, title: string, text: string, { button = "", status = 200 } = {}): Promise<Response> {
+  const html = await inLanguage(c.env, "emails", languageOf(c.req), () => String(markup`<!doctype html>
+<html lang="${language()}" dir="${directionOf(language())}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t(title)} - locodeck</title><style>${raw(STYLE)}</style></head>
+<body><h1>${t(title)}</h1><p>${t(text)}</p>${button ? markup`<form method="post"><button>${t(button)}</button></form>` : ""}</body>
 </html>
-`;
+`));
   return new Response(html, {
     status,
     headers: {
@@ -214,18 +220,12 @@ function page(title: string, body: string, status = 200): Response {
 }
 
 // Opening the link changes nothing: programs that check the links in an email open it too.
-notificationRoutes.get("/unsubscribe", () =>
-  page(
-    "Turn off emails about comments",
-    '<p>In the app you still see when somebody names you or answers you.</p><form method="post"><button>Turn them off</button></form>',
-  ),
-);
+notificationRoutes.get("/unsubscribe", (c) => page(c, "off.title", "off.text", { button: "off.button" }));
 
 // The button of that page, and what a mail program sends when somebody presses "Unsubscribe" in it (RFC
 // 8058), which comes without a sign-in.
 notificationRoutes.post("/unsubscribe", async (c) => {
   const secret = (new URL(c.req.url).searchParams.get("t") ?? "").slice(0, 100);
   const { meta } = await sql`UPDATE notification_settings SET email_mention = 0, email_reply = 0 WHERE unsubscribe = ${secret}`.on(c.env.DB).run();
-  if (!meta.changes) return page("This link does not work", "<p>It may be cut off, or its account is gone. You can turn these emails off in the app too.</p>", 404);
-  return page("These emails are off", "<p>You get none about comments any more. In the app you can turn them on again.</p>");
+  return meta.changes ? page(c, "off.doneTitle", "off.done") : page(c, "off.badTitle", "off.bad", { status: 404 });
 });

@@ -4,7 +4,7 @@ description: Create a project, type a line and see it in every language. Then dr
 heading: Your first languages, today.
 label: Quick start
 summary: From a file of strings to every language.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/agent-setup, /docs/cli, /docs/ai-translation
 ---
 
@@ -72,4 +72,6 @@ A text can hold placeholders, such as `{name}`, and plurals in ICU form, such as
 - Connect: AI agents, terminal, in-context editing, API, your tokens and the apps that are signed in.
 - Plan: your plan, what you use, seats and credit packs.
 
-Light and dark, ways to sign in and deleting the account are in the account menu.
+Light and dark, the language, ways to sign in and deleting the account are in the account menu.
+
+The dashboard speaks English and Vietnamese, and starts in the one your browser asks for. You can change it before you sign in too, at the foot of the page. Your emails come in the same language.

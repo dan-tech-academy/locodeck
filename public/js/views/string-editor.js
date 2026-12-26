@@ -3,10 +3,12 @@
 // memory are one press away, the machine can write a first version, its history is behind one button, and
 // approving it takes one more.
 import { api, enc, projectPath } from "../api.js";
+import { t } from "../i18n.js";
 import { isPlanLimit } from "../plans.js";
 import { navigate } from "../router.js";
 import { dropText, keepText, keptText } from "../session.js";
-import { el, fmtNumber, html, modKey, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { nameSaid } from "../team.js";
+import { el, html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
@@ -35,16 +37,16 @@ function modelName(id = "") {
 // Who made a change. An app names itself when it registers, so its name is unverified and never
 // stands alone.
 function whoMade(h, me) {
-  if (h.actor_type === "user") return h.user ? (h.user.id === me?.id ? "You" : h.user.name) : "Someone";
+  if (h.actor_type === "user") return h.user ? (h.user.id === me?.id ? t("word.you") : nameSaid(h.user.name)) : t("word.someone");
   if (h.actor_type === "oauth_app") {
     const name = String(h.actor_name ?? "").trim();
-    return name ? `${name} (connected app)` : "Connected app";
+    return name ? t("undo.byNamed", { type: h.actor_type, name }) : t("undo.by", { type: h.actor_type });
   }
   if (h.actor_type === "machine") {
     const name = modelName(h.context?.model);
-    return name ? `AI (${name})` : "AI";
+    if (name) return t("editor.byModel", { name });
   }
-  return { memory: "Memory", api_key: "API key" }[h.actor_type] || "Unknown";
+  return ["machine", "memory", "api_key"].includes(h.actor_type) ? t("undo.by", { type: h.actor_type }) : t("word.unknown");
 }
 
 // What AI read for a text besides the text itself, in the order of what helps most. An older text, or one of
@@ -53,14 +55,14 @@ export function whatWasRead(context) {
   if (!context) return [];
   const { pictures = 0, near = [], earlier, memory = 0, note, about, description, terms = 0 } = context;
   return [
-    pictures && { icon: "image", say: plural(pictures, "picture") },
-    description && { icon: "file-text", say: "the note of the string" },
-    near.length && { icon: "strings", say: `${plural(near.length, "string")} near it`, tip: near.join(", ") },
-    earlier && { icon: "history", say: "the text before" },
-    memory && { icon: "library", say: `${fmtNumber(memory)} from the memory` },
-    terms && { icon: "book-open", say: `${plural(terms, "word")} of the glossary` },
-    note && { icon: "globe", say: "the note of the language" },
-    about && { icon: "info", say: "about the app" },
+    pictures && { icon: "image", say: t("editor.read.pictures", { n: pictures }) },
+    description && { icon: "file-text", say: t("editor.read.description") },
+    near.length && { icon: "strings", say: t("editor.read.near", { n: near.length }), tip: near.join(", ") },
+    earlier && { icon: "history", say: t("editor.read.earlier") },
+    memory && { icon: "library", say: t("editor.read.memory", { n: memory }) },
+    terms && { icon: "book-open", say: t("editor.read.terms", { n: terms }) },
+    note && { icon: "globe", say: t("editor.read.note") },
+    about && { icon: "info", say: t("editor.read.about") },
   ].filter(Boolean);
 }
 
@@ -72,12 +74,12 @@ function historyItem(h, { older, newest, reviewed, tag, me }) {
   const review = isReview(h);
   const before = !review && h.old_text && !older.some((o) => !isReview(o) && o.new_text === h.old_text) ? html`<del lang="${tag}" dir="auto">${h.old_text}</del>${icon("arrow-right")}` : "";
   const what = review
-    ? { icon: "check-double", say: !newest ? "Review changed" : reviewed ? "Approved" : "Approval taken back" }
+    ? { icon: "check-double", say: t(!newest ? "editor.reviewChanged" : reviewed ? "editor.approved" : "editor.unapproved") }
     : h.new_text === ""
-      ? { icon: "minus", say: "Emptied" }
+      ? { icon: "minus", say: t("editor.emptied") }
       : { icon: { machine: "sparkle", memory: "library" }[h.actor_type] || "pencil" };
   const read = review ? [] : whatWasRead(h.context);
-  return html`<li>${icon(what.icon)}${before}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span>${read.length ? html`<span class="hist__read"><b>Read</b>${read.map((it) => html`<span ${it.tip ? html`data-tip="${it.tip}"` : ""}>${icon(it.icon)}${it.say}</span>`)}</span>` : ""}</li>`;
+  return html`<li>${icon(what.icon)}${before}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span>${read.length ? html`<span class="hist__read"><b>${t("editor.read")}</b>${read.map((it) => html`<span ${it.tip ? html`data-tip="${it.tip}"` : ""}>${icon(it.icon)}${it.say}</span>`)}</span>` : ""}</li>`;
 }
 
 // Shows a text's history in `slot`, or puts it away again; `btn` says which. `reviewed` is whether the text
@@ -91,13 +93,13 @@ async function flipHistory(btn, slot, { slug, row, tag, me, signal, reviewed }) 
   try {
     const { data } = await api(projectPath(slug, `/translations/history?key=${enc(row.key)}&namespace=${enc(row.namespace)}&language=${enc(tag)}`), { signal });
     const context = { reviewed, tag, me };
-    setHtml(slot, data.length ? html`<ol class="hist">${data.map((h, i) => historyItem(h, { ...context, older: data.slice(i + 1), newest: i === 0 }))}</ol>` : html`<p class="hist__none">No changes yet</p>`);
+    setHtml(slot, data.length ? html`<ol class="hist">${data.map((h, i) => historyItem(h, { ...context, older: data.slice(i + 1), newest: i === 0 }))}</ol>` : html`<p class="hist__none">${t("editor.noChanges")}</p>`);
   } catch (err) {
     if (err?.name !== "AbortError") setHtml(slot, errorBox({ box: true, err }));
   }
 }
 
-const historyButton = html`<button type="button" class="btn btn--text btn--icon btn--sm" data-do="history" aria-pressed="false" aria-label="History" data-tip="History">${icon("history")}</button>`;
+const historyButton = () => html`<button type="button" class="btn btn--text btn--icon btn--sm" data-do="history" aria-pressed="false" aria-label="${t("editor.history")}" data-tip="${t("editor.history")}">${icon("history")}</button>`;
 
 // ---------- the glossary ----------
 
@@ -108,7 +110,7 @@ export function wordChips(words, tag) {
   return html`${once.map(
     ({ entry, text }) =>
       html`<button type="button" class="btn btn--block btn--sm word-chip" data-put="${text}" ${entry.note ? html`data-tip="${entry.note}"` : ""}>${
-        entry.keep ? html`<b>${text}</b> <span>Never translated</span>` : html`<span>${entry.term}</span> ${icon("arrow-right")} <b lang="${tag}" dir="auto">${text}</b>`
+        entry.keep ? html`<b>${text}</b> <span>${t("editor.neverTranslated")}</span>` : html`<span>${entry.term}</span> ${icon("arrow-right")} <b lang="${tag}" dir="auto">${text}</b>`
       }${entry.note ? html`<span class="word-chip__note">${entry.note}</span>` : ""}</button>`,
   )}`;
 }
@@ -123,10 +125,10 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
     <div class="cell__head">
       <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate">${data.updated_at ? timeAgo(data.updated_at) : ""}</span>
       <span class="grow"></span>
-      ${historyButton}
-      <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="Close" data-tip="Close (Esc)">${icon("x")}</button>
+      ${historyButton()}
+      <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="${t("do.close")}" data-tip="${t("editor.closeTip")}">${icon("x")}</button>
     </div>
-    <p class="paper paper--read" data-size="${sizeOf(data.text || "")}" lang="${tag}" dir="auto">${data.text || html`<span class="muted">No text yet</span>`}</p>
+    <p class="paper paper--read" data-size="${sizeOf(data.text || "")}" lang="${tag}" dir="auto">${data.text || html`<span class="muted">${t("editor.noText")}</span>`}</p>
     <ul class="flaws" data-flaws></ul>
     <div data-history hidden></div>
   </div>`);
@@ -188,23 +190,23 @@ export function stringEditor(options) {
     <div class="cell__head">
       <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate" data-when></span>
       <span class="grow"></span>
-      ${historyButton}
-      <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="Close" data-tip="Close (Esc)">${icon("x")}</button>
+      ${historyButton()}
+      <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="${t("do.close")}" data-tip="${t("editor.closeTip")}">${icon("x")}</button>
     </div>
-    <label class="paper"><span class="sr-only">${said} for ${row.key}</span><textarea rows="1" lang="${tag}" dir="auto" maxlength="100000" spellcheck="true" ${most ? html`aria-description="At most ${plural(most, "character")}"` : ""}></textarea>${most ? html`<span class="limit" data-limit aria-hidden="true"><i></i><b class="num"></b></span>` : ""}</label>
+    <label class="paper"><span class="sr-only">${t("editor.textFor", { language: said, key: row.key })}</span><textarea rows="1" lang="${tag}" dir="auto" maxlength="100000" spellcheck="true" ${most ? html`aria-description="${t("editor.atMost", { n: most })}"` : ""}></textarea>${most ? html`<span class="limit" data-limit aria-hidden="true"><i></i><b class="num"></b></span>` : ""}</label>
     ${errorBox({ box: true })}
-    <ul class="flaws" data-flaws aria-label="What the checks found"></ul>
-    <div class="chips" data-words role="group" aria-label="Insert from the glossary" hidden></div>
+    <ul class="flaws" data-flaws aria-label="${t("editor.flaws")}"></ul>
+    <div class="chips" data-words role="group" aria-label="${t("editor.words")}" hidden></div>
     <div class="cell__acts">
       <div class="chips" data-holes></div>
-      ${canFill ? html`<button type="button" class="btn btn--block" data-do="fill">${icon("sparkle")}<span>Fill</span></button>` : ""}
+      ${canFill ? html`<button type="button" class="btn btn--block" data-do="fill">${icon("sparkle")}<span>${t("do.fill")}</span></button>` : ""}
       <span class="grow"></span>
-      <span class="chip chip--good" data-approved hidden>${icon("check-double")}Approved</span>
-      <button type="button" class="btn btn--block" data-do="approve" data-tip="${modKey} Shift Enter">${icon("check-double")}<span>Approve</span></button>
-      <button type="submit" class="btn btn--block" data-tip="${modKey} Enter">Save</button>
+      <span class="chip chip--good" data-approved hidden>${icon("check-double")}${t("editor.approved")}</span>
+      <button type="button" class="btn btn--block" data-do="approve" data-tip="${modKey} Shift Enter">${icon("check-double")}<span>${t("do.approve")}</span></button>
+      <button type="submit" class="btn btn--block" data-tip="${modKey} Enter">${t("do.save")}</button>
     </div>
     <div data-history hidden></div>
-    <div class="matches" data-matches role="group" aria-label="Other texts" hidden></div>
+    <div class="matches" data-matches role="group" aria-label="${t("editor.others")}" hidden></div>
   </form>`);
   const $ = (sel) => box.querySelector(sel);
   const area = $("textarea");
@@ -255,9 +257,9 @@ export function stringEditor(options) {
     const n = lengthShown(area.value);
     const slot = $("[data-limit]");
     slot.style.setProperty("--full", `${share(n, most)}%`);
-    slot.lastElementChild.textContent = `${fmtNumber(n)} of ${fmtNumber(most)}`;
+    slot.lastElementChild.textContent = t("editor.ofMost", { n, most });
     slot.classList.toggle("is-over", n > most);
-    if (n > most && !tooLong) announce(`Longer than ${plural(most, "character")}`);
+    if (n > most && !tooLong) announce(t("editor.longer", { n: most }));
     tooLong = n > most;
   };
 
@@ -306,7 +308,7 @@ export function stringEditor(options) {
       html`${holes.map((h) =>
         text.includes(h)
           ? chip(h, "good", { icon: "check" })
-          : html`<button type="button" class="btn btn--warn btn--sm" data-put="${h}" aria-label="Insert ${h}">${icon("plus")}<span>${h}</span></button>`,
+          : html`<button type="button" class="btn btn--warn btn--sm" data-put="${h}" aria-label="${t("editor.insert", { placeholder: h })}">${icon("plus")}<span>${h}</span></button>`,
       )}`,
     );
     if (!changed()) showSlips();
@@ -319,14 +321,13 @@ export function stringEditor(options) {
     $("[data-approved]").hidden = mayReview || !approved;
     approveBtn.disabled = !text;
     approveBtn.setAttribute("aria-pressed", String(approved));
-    approveBtn.querySelector("span").textContent = approved ? "Approved" : "Approve";
+    approveBtn.querySelector("span").textContent = t(approved ? "editor.approved" : "do.approve");
     approveBtn.classList.toggle("btn--lang", !changed() && waitsForReview(held));
     saveBtn.disabled = !changed();
     saveBtn.classList.toggle("btn--lang", changed());
     // closing this way drops what was typed
-    const close = changed() ? "Cancel" : "Close";
-    closeBtn.setAttribute("aria-label", close);
-    closeBtn.dataset.tip = `${close} (Esc)`;
+    closeBtn.setAttribute("aria-label", t(changed() ? "do.cancel" : "do.close"));
+    closeBtn.dataset.tip = t(changed() ? "editor.cancelTip" : "editor.closeTip");
   };
 
   const fail = (err) => {
@@ -347,9 +348,9 @@ export function stringEditor(options) {
     keepText(place, { text, over: held.text || "" });
     const action =
       err?.status === 403 || err?.status === 404
-        ? { label: "Copy text", onClick: async () => ((await copyText(text)) ? toast("Copied") : toast("Didn’t copy", { type: "error" })) }
-        : { label: "Open", onClick: () => navigate(stringsHref(slug, { langs: tag, q: row.key, open: row.namespace })) };
-    toast("Didn’t save", { type: "error", detail: err?.message, error: err, duration: 15_000, action: isPlanLimit(err) ? null : action });
+        ? { label: t("editor.copyText"), onClick: async () => ((await copyText(text)) ? toast(t("copy.done")) : toast(t("editor.copyFailed"), { type: "error" })) }
+        : { label: t("do.open"), onClick: () => navigate(stringsHref(slug, { langs: tag, q: row.key, open: row.namespace })) };
+    toast(t("oops.save"), { type: "error", detail: err?.message, error: err, duration: 15_000, action: isPlanLimit(err) ? null : action });
   };
   // One request at a time; the text cannot change under it. A button that waits cannot keep the
   // focus, so the text takes it.
@@ -366,7 +367,7 @@ export function stringEditor(options) {
       // the page may be gone by now, and the text with it
       if (box.isConnected) fail(err);
       else if (changed()) leftBehind(err);
-      else toastError(err, "Didn’t save");
+      else toastError(err, t("oops.save"));
       return false;
     } finally {
       setBusy(btn, false);
@@ -408,7 +409,7 @@ export function stringEditor(options) {
   };
   const cancel = () => {
     if (busy) return;
-    if (changed()) announce("Edit dropped");
+    if (changed()) announce(t("editor.dropped"));
     finish("cancel");
   };
 
@@ -476,7 +477,7 @@ export function stringEditor(options) {
           (err) => {
             setBusy(btn, false);
             if (box.isConnected) fail(err);
-            else toastError(err, "Didn’t ignore");
+            else toastError(err, t("editor.ignoreFailed"));
           },
         );
         break;

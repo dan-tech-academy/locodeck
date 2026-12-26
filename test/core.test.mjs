@@ -2,6 +2,7 @@
 // translation (worker/routes/transfer.ts) run in Node against SQLite (test/sqlite-d1.mjs). These need no
 // server; they are skipped where Node has no node:sqlite. The last test checks the test server with
 // billing off, which test/run.mjs starts, and is skipped without it.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";

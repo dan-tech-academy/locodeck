@@ -1,37 +1,8 @@
 // Small DOM and formatting helpers shared by every view.
-// `html` is a tagged template that escapes interpolated values unless they are
-// wrapped in `raw()` or produced by another `html` call, so views can build markup
-// from API data without injection risk.
+import { dateLocale, formatter, numberLocale, t } from "../i18n.js";
+import { html } from "./markup.js";
 
-class Raw {
-  constructor(s) {
-    this.s = s;
-  }
-  toString() {
-    return this.s;
-  }
-}
-
-export function raw(s) {
-  return new Raw(String(s ?? ""));
-}
-
-export function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-}
-
-function renderValue(v) {
-  if (v === null || v === undefined || v === false) return "";
-  if (v instanceof Raw) return v.s;
-  if (Array.isArray(v)) return v.map(renderValue).join("");
-  return esc(v);
-}
-
-export function html(strings, ...values) {
-  let out = strings[0];
-  for (let i = 0; i < values.length; i++) out += renderValue(values[i]) + strings[i + 1];
-  return new Raw(out);
-}
+export { esc, html, raw } from "./markup.js";
 
 export function setHtml(el, markup) {
   el.innerHTML = String(markup);
@@ -82,16 +53,18 @@ export const modKey = /Mac|iPhone|iPad/.test(navigator.platform || navigator.use
 
 // ---------- formatting ----------
 
-const nf = new Intl.NumberFormat("en-US");
 export function fmtNumber(n) {
-  return nf.format(Number(n) || 0);
+  return formatter(Intl.NumberFormat, numberLocale()).format(Number(n) || 0);
 }
+
+const inUnit = (n, unit, digits) =>
+  `${formatter(Intl.NumberFormat, numberLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(n)} ${unit}`;
 
 export function fmtBytes(n) {
   const v = Number(n) || 0;
   if (v < 1024) return `${v} B`;
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(v < 10240 ? 1 : 0)} KB`;
-  return `${(v / 1024 / 1024).toFixed(1)} MB`;
+  if (v < 1024 * 1024) return inUnit(v / 1024, "KB", v < 10240 ? 1 : 0);
+  return inUnit(v / 1024 / 1024, "MB", 1);
 }
 
 // D1 timestamps come back as "YYYY-MM-DD HH:MM:SS" (UTC) or ISO strings.
@@ -102,36 +75,40 @@ export function parseDate(s) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+const dateFormat = (options) => formatter(Intl.DateTimeFormat, dateLocale(), options);
+
 // "21 January 2026 at 16:05"
-const dtf = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeStyle: "short" });
+const fmtMoment = (d) => dateFormat({ dateStyle: "long", timeStyle: "short" }).format(d);
+
 // "21 January", with the year only for a day more than eleven months away.
-const dayf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
-const dayYearf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
 export function fmtDay(s) {
   const d = parseDate(s);
   if (!d) return "";
-  return (Math.abs(d.getTime() - Date.now()) < 330 * 86400e3 ? dayf : dayYearf).format(d);
+  const near = Math.abs(d.getTime() - Date.now()) < 330 * 86400e3;
+  return dateFormat({ day: "numeric", month: "long", ...(near ? {} : { year: "numeric" }) }).format(d);
 }
 
 // "2 hours ago", "yesterday", and the day itself once it is a month away.
-const rtf = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
 export function fmtRelative(s) {
   const d = parseDate(s);
   if (!d) return "";
+  const rtf = formatter(Intl.RelativeTimeFormat, numberLocale(), { numeric: "auto" });
+  // it stands inside sentences, and some languages have "Yesterday" with a capital
+  const ago = (n, unit) => rtf.format(n, unit).replace(/^./u, (first) => first.toLocaleLowerCase(numberLocale()));
   const sec = Math.round((d.getTime() - Date.now()) / 1000);
   const abs = Math.abs(sec);
-  if (abs < 45) return "just now";
-  if (abs < 3600) return rtf.format(Math.round(sec / 60), "minute");
-  if (abs < 86400) return rtf.format(Math.round(sec / 3600), "hour");
-  if (abs < 86400 * 30) return rtf.format(Math.round(sec / 86400), "day");
+  if (abs < 45) return t("time.now");
+  if (abs < 3600) return ago(Math.round(sec / 60), "minute");
+  if (abs < 86400) return ago(Math.round(sec / 3600), "hour");
+  if (abs < 86400 * 30) return ago(Math.round(sec / 86400), "day");
   return fmtDay(s);
 }
 
 // <time> element with a relative label and the exact timestamp as a tooltip.
-export function timeAgo(s, fallback = "Never") {
+export function timeAgo(s, fallback = t("time.never")) {
   const d = parseDate(s);
   if (!d) return html`<span class="muted">${fallback}</span>`;
-  return html`<time datetime="${d.toISOString()}" data-tip="${dtf.format(d)}">${fmtRelative(s)}</time>`;
+  return html`<time datetime="${d.toISOString()}" data-tip="${fmtMoment(d)}">${fmtRelative(s)}</time>`;
 }
 
 export function initials(nameOrEmail) {
@@ -150,10 +127,6 @@ export function hostOf(url) {
   } catch {
     return String(url || "");
   }
-}
-
-export function plural(n, one, many = `${one}s`) {
-  return `${fmtNumber(n)} ${Number(n) === 1 ? one : many}`;
 }
 
 // How texts are compared in a search: without case or accents, so "tieng" finds Tiếng Việt.

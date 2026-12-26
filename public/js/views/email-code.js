@@ -1,6 +1,7 @@
 // The code from an email (worker/login-code.ts): six shapes that fill as it is typed, and the steps
 // that follow the form which asked for it.
 import { api } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { providerName } from "../providers.js";
 import { fmtDay, html, nextId } from "../ui/dom.js";
 import { chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
@@ -48,7 +49,7 @@ export async function askForCode(body, mode) {
 
 export function codeField() {
   const id = nextId("code");
-  return html`<div class="code6"><label class="sr-only" for="${id}">6 digits from the email</label><input id="${id}" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" />${SHAPES.map(
+  return html`<div class="code6"><label class="sr-only" for="${id}">${t("emailCode.label")}</label><input id="${id}" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" />${SHAPES.map(
     (s) => html`<span class="shape ${s}" aria-hidden="true"><span></span></span>`,
   )}</div><div data-code-error>${errorBox()}</div>`;
 }
@@ -91,7 +92,7 @@ export function wireCode(form, signal, { auto = true } = {}) {
     // the digits, or null after saying that some are missing
     read() {
       if (input.value.length === LENGTH) return input.value;
-      say("Type all 6 digits");
+      say(t("emailCode.allDigits"));
       input.focus();
       return null;
     },
@@ -113,11 +114,11 @@ export function wireCode(form, signal, { auto = true } = {}) {
 export function codeStep(container, { asked, heading, onSession, onBack, signal }) {
   const isNew = asked.mode === "signup";
   container.innerHTML = String(html`<form class="auth" novalidate>
-    ${heading("Check your email.")}
-    <p class="t-sub">${isNew ? html`6 digits are on their way to <strong>${asked.email}</strong>.` : html`If <strong>${asked.email}</strong> has an account, 6 digits are on their way.`}</p>
+    ${heading(t("emailCode.checkInbox"))}
+    <p class="t-sub">${rich(isNew ? "emailCode.onWay" : "emailCode.onWayIf", { email: asked.email, b: (words) => html`<strong>${words}</strong>` })}</p>
     ${codeField()}${errorBox({ attrs: "data-form-error" })}
-    <button type="submit" class="btn btn--primary btn--xl btn--wide">${isNew ? "Create account" : "Log in"}</button>
-    <button type="button" class="btn btn--text btn--sm" data-back>Didn’t get it?</button>
+    <button type="submit" class="btn btn--primary btn--xl btn--wide">${t(isNew ? "auth.create" : "do.logIn")}</button>
+    <button type="button" class="btn btn--text btn--sm" data-back>${t("emailCode.notThere")}</button>
   </form>`);
   const form = container.querySelector("form");
   const submit = form.querySelector('[type="submit"]');
@@ -144,7 +145,7 @@ export function codeStep(container, { asked, heading, onSession, onBack, signal 
       const code = field.read();
       if (!code || submit.dataset.busy) return;
       showErrorBox(formError, null);
-      setBusy(submit, true, isNew ? "Creating account" : "Logging in");
+      setBusy(submit, true, t(isNew ? "auth.creating" : "auth.loggingIn"));
       try {
         await verify(code);
       } catch (err) {
@@ -163,11 +164,11 @@ export function codeStep(container, { asked, heading, onSession, onBack, signal 
 // The first code for an account whose address nobody proved yet: someone else may have made it.
 function accessQuestion(container, { ways, heading, verify, back, signal }) {
   container.innerHTML = String(html`<div class="auth">
-    ${heading("Did you make this account?")}
-    <div class="chips">${chip(`Since ${fmtDay(ways.created_at)}`, "", { icon: "clock" })}${ways.password ? chip("Has a password", "", { icon: "lock" }) : ""}${ways.providers.map((p) => chip(`${providerName(p.provider)}, ${p.label}`, "", { icon: p.provider }))}</div>
+    ${heading(t("emailCode.whose"))}
+    <div class="chips">${chip(t("time.since", { day: fmtDay(ways.created_at) }), "", { icon: "clock" })}${ways.password ? chip(t("emailCode.hasPassword"), "", { icon: "lock" }) : ""}${ways.providers.map((p) => chip(`${providerName(p.provider)}, ${p.label}`, "", { icon: p.provider }))}</div>
     ${errorBox()}
-    <button type="button" class="btn btn--primary btn--xl btn--wide" data-answer="keep">Yes, I did</button>
-    <button type="button" class="btn btn--bad btn--xl btn--wide" data-answer="end">No, lock them out</button>
+    <button type="button" class="btn btn--primary btn--xl btn--wide" data-answer="keep">${t("emailCode.mine")}</button>
+    <button type="button" class="btn btn--bad btn--xl btn--wide" data-answer="end">${t("emailCode.notMine")}</button>
   </div>`);
   const title = container.querySelector("h1, h2");
   title.tabIndex = -1;
@@ -179,7 +180,7 @@ function accessQuestion(container, { ways, heading, verify, back, signal }) {
       async () => {
         const other = buttons.find((b) => b !== button);
         showErrorBox(container.querySelector(".oops"), null);
-        setBusy(button, true, "Logging in");
+        setBusy(button, true, t("auth.loggingIn"));
         other.disabled = true;
         try {
           await verify(button.dataset.answer);

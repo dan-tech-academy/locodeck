@@ -15,6 +15,7 @@
 
 import { COMMENTS, THERE, type PlacedRow } from "./comments.ts";
 import { commentsEmail, sendEmail, shortName, type CommentInEmail, type Mailer } from "./email.ts";
+import { inLanguage } from "./i18n.ts";
 import { addToday, notificationEmailLimit, recordWrites } from "./limits.ts";
 import { byView, peopleOf, written, type Reader } from "./mentions.ts";
 import { EMAIL_DELAY_MS, commentMailer, openProjects, wantsEmail } from "./notifications.ts";
@@ -51,7 +52,7 @@ const failed = (message: string, e: unknown) => {
 };
 
 type Taken = { user_id: string; comment_id: string; email_origin: string };
-type Row = PlacedRow & { reader_id: string; email: string; unsubscribe: string; kind: "mention" | "reply" };
+type Row = PlacedRow & { reader_id: string; reader_language: string | null; email: string; unsubscribe: string; kind: "mention" | "reply" };
 
 /**
  * Sends one email to each person for whom one is due, with everything there is to tell them. Also hourly (the
@@ -88,7 +89,7 @@ async function sendRound(env: Bindings, mail: Mailer, now: number): Promise<{ pe
       SELECT u.id, json_extract(j.value, '$[1]') FROM json_each(${JSON.stringify(userIds.map((id) => [id, randomSecret()]))}) j
         JOIN users u ON u.id = json_extract(j.value, '$[0]') WHERE true
       ON CONFLICT (user_id) DO UPDATE SET unsubscribe = excluded.unsubscribe WHERE unsubscribe IS NULL`.on(db),
-    sql`SELECT c.*, k.namespace, k.key, l.tag AS language, n.kind, u.id AS reader_id, u.email, s.unsubscribe
+    sql`SELECT c.*, k.namespace, k.key, l.tag AS language, n.kind, u.id AS reader_id, u.email, u.language AS reader_language, s.unsubscribe
       FROM json_each(${lines}) j
       JOIN notifications n ON n.user_id = json_extract(j.value, '$[0]') AND n.comment_id = json_extract(j.value, '$[1]') AND n.read_at IS NULL
       JOIN users u ON u.id = n.user_id JOIN notification_settings s ON s.user_id = u.id, ${COMMENTS}
@@ -109,7 +110,7 @@ async function sendRound(env: Bindings, mail: Mailer, now: number): Promise<{ pe
       const { type, name } = byView(row.actor_type, row.actor_id, row.actor_name, reader);
       return {
         kind: row.kind,
-        by: name ?? (type === "api_key" ? "An API key" : "Somebody"),
+        by: name ?? { unnamed: type === "api_key" ? "comments.anApiKey" : "comments.somebody" },
         text: written(row, reader).text,
         project: project.name,
         key: row.key,
@@ -117,7 +118,7 @@ async function sendRound(env: Bindings, mail: Mailer, now: number): Promise<{ pe
         url: stringUrl(origin, project.slug, row),
       };
     });
-    return [{ userId, to: rows[0].email, ids: rows.map((row) => row.id), comments, off: `${origin}/v1/notifications/unsubscribe?t=${rows[0].unsubscribe}` }];
+    return [{ userId, to: rows[0].email, language: rows[0].reader_language, ids: rows.map((row) => row.id), comments, off: `${origin}/v1/notifications/unsubscribe?t=${rows[0].unsubscribe}` }];
   });
   if (!emails.length) return { people, sent: 0 };
 
@@ -133,9 +134,9 @@ async function sendRound(env: Bindings, mail: Mailer, now: number): Promise<{ pe
     console.warn(JSON.stringify({ level: "warn", message, emails: emails.length - allowed.length }));
   }
   const sent = await Promise.all(
-    allowed.map(async ({ userId, to, ids, comments, off }) => {
+    allowed.map(async ({ userId, to, language, ids, comments, off }) => {
       try {
-        await sendEmail(mail, to, commentsEmail(comments, off));
+        await sendEmail(mail, to, await inLanguage(env, "emails", language, () => commentsEmail(comments, off)));
         return 1;
       } catch (e) {
         failed("an email about comments could not be sent", e);

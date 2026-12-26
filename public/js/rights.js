@@ -2,20 +2,26 @@
 // for the ones that write texts the languages it holds for. The server decides (worker/permissions.ts);
 // the same rules here keep off the page what it would refuse. An access is { permission, languages },
 // as the API sends it: `access` of an open project, and a project of a list, a person or an invite itself.
+import { listOf, t } from "./i18n.js";
 import { html } from "./ui/dom.js";
 import { langClass } from "./ui/look.js";
 import { langName, languageName } from "./views/shared.js";
 
 // from the least to the most; `adds` is what comes with it on top of the ones before
-export const RIGHTS = [
-  { id: "view", name: "Can view", icon: "eye", adds: "Read and export" },
-  { id: "translate", name: "Can translate", icon: "pencil", adds: "Write texts, fill with AI" },
-  { id: "review", name: "Can review", icon: "check-double", adds: "Approve and send back" },
-  { id: "edit", name: "Can edit", icon: "strings", adds: "Source texts, strings, glossary" },
-  { id: "manage", name: "Can manage", icon: "settings", adds: "Languages, settings, webhooks" },
-];
+const right = (id, icon) => ({
+  id,
+  icon,
+  get name() {
+    return t(`right.${id}`);
+  },
+  get adds() {
+    return t(`right.${id}.adds`);
+  },
+});
+export const RIGHTS = [right("view", "eye"), right("translate", "pencil"), right("review", "check-double"), right("edit", "strings"), right("manage", "settings")];
 const rank = (permission) => RIGHTS.findIndex((r) => r.id === permission);
-const nameOf = (permission) => (RIGHTS[rank(permission)] || RIGHTS[0]).name;
+const known = (permission) => RIGHTS[rank(permission)] || RIGHTS[0];
+const nameOf = (permission) => known(permission).name;
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 // What somebody new starts with. An app team invites a translator most of all, and this is the least
@@ -53,22 +59,25 @@ export const languagesFor = (permission, languages) => (takesLanguages(permissio
 
 // more languages than this are counted
 const NAMED = 3;
-const and = new Intl.ListFormat("en", { type: "conjunction" });
+
+function says(right, { permission, languages }) {
+  if (!languages) return right;
+  if (!languages.length) return t("right.nowhere", { right });
+  if (languages.length > NAMED) return t("right.count", { right, n: languages.length });
+  // one can edit a string, and only in a language
+  return t(permission === "edit" ? "right.namedEdit" : "right.named", { right, languages: listOf(languages.map((tag) => languageName(tag))) });
+}
 
 /** "Can translate Vietnamese and Japanese", "Can edit in 5 languages", or "Can view". */
-export function rightSays({ permission, languages }) {
-  const name = nameOf(permission);
-  if (!languages) return name;
-  if (!languages.length) return `${name} in no language`;
-  if (languages.length > NAMED) return `${name} in ${languages.length} languages`;
-  // one can edit a string, and only in a language
-  return `${name}${permission === "edit" ? " in" : ""} ${and.format(languages.map(languageName))}`;
-}
+export const rightSays = (access) => says(nameOf(access.permission), access);
+
+/** The same to the person who has the right: "You can translate Vietnamese". */
+export const youMay = (access) => says(t(`right.${known(access.permission).id}.you`), access);
 
 const MARKS = 4;
 /** The same for the eye: the right, and the languages it is held to as marks in their colors. */
 export function rightMarkup({ permission, languages }) {
-  if (languages && !languages.length) return html`<span class="may">${nameOf(permission)} in no language</span>`;
+  if (languages && !languages.length) return html`<span class="may">${t("right.nowhere", { right: nameOf(permission) })}</span>`;
   const tags = languages || [];
   const shown = tags.length > MARKS ? tags.slice(0, MARKS - 1) : tags;
   return html`<span class="may"><span>${nameOf(permission)}</span>${shown.map((tag) => html`<i class="may__in ${langClass(tag)}" data-tip="${langName({ tag })}">${tag}</i>`)}${tags.length > shown.length ? html`<i class="may__in l-off">+${tags.length - shown.length}</i>` : ""}</span>`;
@@ -78,7 +87,8 @@ export function rightMarkup({ permission, languages }) {
 
 /** What to tell somebody whose right was not enough, from the project as it is now: "You can translate Vietnamese here. Ask Ana for more." */
 export function refusedDetail(project) {
-  const { permission, languages } = project.access;
-  const now = `${rightSays({ permission, languages }).replace(/^Can/, permission === "view" ? "You can only" : "You can")} here.`;
-  return permission === "manage" ? now : `${now} Ask ${String(project.owner?.name ?? "").trim() || "the owner"} for more.`;
+  const says = youMay(project.access);
+  if (project.access.permission === "manage") return t("right.here", { says });
+  const owner = String(project.owner?.name ?? "").trim();
+  return owner ? t("right.askThem", { says, owner }) : t("right.askOwner", { says });
 }

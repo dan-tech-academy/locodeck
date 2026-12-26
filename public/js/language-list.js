@@ -1,0 +1,32 @@
+// The languages to read locodeck in, as a dropdown: at the foot of the pages in front of the app, and out of
+// the account menu inside it.
+import { language, t } from "./i18n.js";
+import { LANGUAGES } from "./languages.js";
+import { html } from "./ui/dom.js";
+import { icon } from "./ui/icons.js";
+import { langShape } from "./ui/look.js";
+import { openMenu } from "./ui/menu.js";
+
+// more languages than this can be searched
+const AT_A_GLANCE = 8;
+
+/** Opens the list at `trigger`. `onPick` gets the tag of the one that is chosen, which can be the one that is there. */
+export function openLanguages(trigger, { align = "start", onPick }) {
+  const all = Object.entries(LANGUAGES);
+  const english = new Intl.DisplayNames(["en"], { type: "language" });
+  openMenu(trigger, {
+    align,
+    label: t("language.pick"),
+    search: all.length > AT_A_GLANCE,
+    items: all.map(([tag, name]) => ({
+      label: name,
+      keywords: `${english.of(tag)} ${tag}`,
+      lead: langShape(tag),
+      current: tag === language(),
+      onSelect: () => onPick(tag),
+    })),
+  });
+}
+
+/** The foot of a page in front of the app, with the language it is in. */
+export const languageFoot = () => html`<footer class="foot foot--bare"><button type="button" class="btn btn--text btn--sm" data-languages aria-haspopup="menu" aria-expanded="false" aria-label="${t("language.pickNow", { language: LANGUAGES[language()] })}">${icon("globe")}<span>${LANGUAGES[language()]}</span>${icon("chevron-down")}</button></footer>`;

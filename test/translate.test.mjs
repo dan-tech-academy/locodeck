@@ -1,6 +1,7 @@
 // Machine translation (worker/translate.ts): what the model is asked, which of its answers are taken,
 // and where the words of a glossary stand in a text (public/js/terms.js). Runs without a server: a
 // stand-in plays the model.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { frontierModels } from "../worker/frontier.ts";

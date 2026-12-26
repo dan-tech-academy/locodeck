@@ -3,8 +3,10 @@
 // strings has a field for the first line instead, which is translated in place, and takes a file or
 // what an agent brings. What somebody may not do here is not on the page: they see how far it is.
 import { api, projectPath, enc } from "../api.js";
+import { said } from "../errors.js";
+import { listOf, rich, t } from "../i18n.js";
 import { baseLanguage, getAuthConfig, getBilling, invalidateProject, listProjects } from "../session.js";
-import { el, fmtNumber, html, nextId, plural, setHtml } from "../ui/dom.js";
+import { el, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -34,7 +36,7 @@ function title(project) {
 async function projectsMenu(btn, slug) {
   const projects = await listProjects();
   openMenu(btn, {
-    label: "Projects",
+    label: t("word.projects"),
     search: projects.length > 7,
     items: [
       ...projects.map((p) => ({
@@ -46,7 +48,7 @@ async function projectsMenu(btn, slug) {
         current: p.slug === slug,
       })),
       { type: "separator" },
-      { label: "New project", icon: "plus", href: "#/projects/new" },
+      { label: t("projects.new"), icon: "plus", href: "#/projects/new" },
     ],
   });
 }
@@ -58,13 +60,13 @@ async function projectsMenu(btn, slug) {
 // pause, and "next" before its turn. For someone who may not do it, it only says what is open.
 function nextOf(l, run, access) {
   const c = coverageParts(l);
-  if (run === "next") return { mode: "next", text: "Next" };
-  if (run) return { mode: "on", text: run === "wait" ? "Waiting" : `${fmtNumber(c.missing)} left` };
-  if (c.missing && !mayWrite(access, l)) return { mode: "open", text: `${fmtNumber(c.missing)} missing` };
-  if (c.missing) return l.stuck ? { mode: "write", text: `Write ${fmtNumber(c.missing)}` } : { mode: "fill", text: `Fill ${fmtNumber(c.missing)}` };
+  if (run === "next") return { mode: "next", text: t("overview.queued") };
+  if (run) return { mode: "on", text: run === "wait" ? t("overview.waiting") : t("overview.left", { n: c.missing }) };
+  if (c.missing && !mayWrite(access, l)) return { mode: "open", text: t("overview.missing", { n: c.missing }) };
+  if (c.missing) return l.stuck ? { mode: "write", text: t("overview.write", { n: c.missing }) } : { mode: "fill", text: t("overview.fill", { n: c.missing }) };
   const review = c.translated - c.reviewed;
-  if (!review) return { mode: "done", text: "Done" };
-  return mayWrite(access, l, "review") ? { mode: "review", text: `Review ${fmtNumber(review)}` } : { mode: "open", text: `${fmtNumber(review)} to review` };
+  if (!review) return { mode: "done", text: t("word.done") };
+  return mayWrite(access, l, "review") ? { mode: "review", text: t("overview.review", { n: review }) } : { mode: "open", text: t("overview.toReview", { n: review }) };
 }
 
 function nextMarkup(slug, l, next) {
@@ -73,7 +75,7 @@ function nextMarkup(slug, l, next) {
   const look = "btn btn--veil btn--lg btn--wide";
   switch (next.mode) {
     case "fill":
-      return html`<button type="button" class="${look}" data-action="fill" aria-label="${next.text} in ${name}">${icon("sparkle")}${text}</button>`;
+      return html`<button type="button" class="${look}" data-action="fill" aria-label="${t("overview.fillIn", { n: coverageParts(l).missing, language: name })}">${icon("sparkle")}${text}</button>`;
     case "on":
     case "next":
       return html`<button type="button" class="${look}" aria-disabled="true" aria-busy="true">${spinner}${text}</button>`;
@@ -94,7 +96,7 @@ function tube(slug, l, i, run, access) {
   const next = nextOf(l, run, access);
   return html`<article class="tube in ${langClass(l.tag)}" style="--n: ${i}" data-tag="${l.tag}">
     ${wave(c.level)}
-    <div class="tube__top">${langShape(l.tag, { own: false })}<button type="button" class="btn btn--text btn--icon" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${name}">${icon("more-horizontal")}</button></div>
+    <div class="tube__top">${langShape(l.tag, { own: false })}<button type="button" class="btn btn--text btn--icon" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${t("do.moreFor", { name })}">${icon("more-horizontal")}</button></div>
     <p class="tube__pct num"><span data-pct>${c.level}</span><small>%</small></p>
     <h2 class="t-title" data-name><a href="${stringsHref(slug, { langs: l.tag })}">${name}</a></h2>
     <div data-next="${next.mode}">${nextMarkup(slug, l, next)}</div>
@@ -102,12 +104,12 @@ function tube(slug, l, i, run, access) {
 }
 
 const addTile = () =>
-  html`<button type="button" class="tube tube--add" data-action="add"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span><b class="t-title">Add language</b></button>`;
+  html`<button type="button" class="tube tube--add" data-action="add"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span><b class="t-title">${t("overview.addLanguage")}</b></button>`;
 
 function pickTile(closable) {
-  return html`<section class="tube tube--pick in" aria-label="Add a language">
-    <div class="tube__top"><b class="t-title">Add</b>${closable ? html`<button type="button" class="btn btn--text btn--icon" data-action="add-close" aria-label="Close">${icon("x")}</button>` : ""}</div>
-    <label class="search">${icon("search")}<input type="search" placeholder="Search" aria-label="Search languages" autocomplete="off" spellcheck="false" data-pick-search /></label>
+  return html`<section class="tube tube--pick in" aria-label="${t("overview.addOne")}">
+    <div class="tube__top"><b class="t-title">${t("do.add")}</b>${closable ? html`<button type="button" class="btn btn--text btn--icon" data-action="add-close" aria-label="${t("do.close")}">${icon("x")}</button>` : ""}</div>
+    <label class="search">${icon("search")}<input type="search" placeholder="${t("menu.search")}" aria-label="${t("overview.searchLanguages")}" autocomplete="off" spellcheck="false" data-pick-search /></label>
     <div class="tube__offers" data-offers></div>
     ${errorBox({ box: true })}
   </section>`;
@@ -123,29 +125,29 @@ const offerMarkup = (o) =>
 function checksTile(slug, base, found, more) {
   const href = `#/p/${enc(slug)}/checks`;
   if (!found.length) {
-    return html`<a class="tile tile--good slip in" href="${href}"><h2 class="t-head">${more ? "Checks" : "Nothing to fix."}</h2><span class="shape s-cookie9" aria-hidden="true">${icon(more ? "shield-check" : "check-double")}</span></a>`;
+    return html`<a class="tile tile--good slip in" href="${href}"><h2 class="t-head">${t(more ? "overview.checks" : "overview.nothingToFix")}</h2><span class="shape s-cookie9" aria-hidden="true">${icon(more ? "shield-check" : "check-double")}</span></a>`;
   }
   const { lang, row, item, issue } = found[0];
   const tags = new Set(found.map((f) => f.lang.tag));
-  const where = tags.size === 1 && !more ? langName(lang) : plural(tags.size, "language");
+  const n = `${fmtNumber(found.length)}${more ? "+" : ""}`;
   // a source text stands alone
   const source = row?.base_text ?? item.key;
   const own = lang.tag === base.tag;
   return html`<a class="tile tile--warn slip in" href="${href}">
-    <h2 class="t-head">${fmtNumber(found.length)}${more ? "+" : ""} to fix in ${where}</h2>
-    <div class="slip__demo">${own ? "" : html`<p lang="${base.tag}" dir="auto"><span>${withHoles(source)}</span></p>`}<p><span lang="${lang.tag}" dir="auto">${withHoles(own ? source : (row?.translations?.[lang.tag]?.text ?? ""))}</span><span class="chip chip--${issue.severity === "error" ? "bad" : "warn"}">${severityIcon(issue.severity)}<span>${issue.detail}</span></span></p></div>
+    <h2 class="t-head">${tags.size === 1 && !more ? t("overview.toFixIn", { n, language: langName(lang) }) : t("overview.toFix", { n, languages: tags.size })}</h2>
+    <div class="slip__demo">${own ? "" : html`<p lang="${base.tag}" dir="auto"><span>${withHoles(source)}</span></p>`}<p><span lang="${lang.tag}" dir="auto">${withHoles(own ? source : (row?.translations?.[lang.tag]?.text ?? ""))}</span><span class="chip chip--${issue.severity === "error" ? "bad" : "warn"}">${severityIcon(issue.severity)}<span>${said(issue.detail)}</span></span></p></div>
   </a>`;
 }
 
 function shipTile(slug) {
-  return html`<section class="tile tile--ink ship"><h2 class="t-head">Ship it.</h2>${codeBlock("locodeck pull", { label: "Copy the command" })}
-    <div class="row row--tight"><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/io">${icon("download")}<span>Files</span></a><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/delivery">${icon("send")}<span>Delivery</span></a><a class="btn btn--text btn--lg" href="#/developers">${icon("plug")}<span>Connect</span></a></div>
+  return html`<section class="tile tile--ink ship"><h2 class="t-head">${t("overview.ship")}</h2>${codeBlock("locodeck pull", { label: t("overview.copyCommand") })}
+    <div class="row row--tight"><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/io">${icon("download")}<span>${t("shell.files")}</span></a><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/delivery">${icon("send")}<span>${t("delivery.title")}</span></a><a class="btn btn--text btn--lg" href="#/developers">${icon("plug")}<span>${t("shell.connect")}</span></a></div>
   </section>`;
 }
 
 export async function render(ctx) {
   const { slug } = ctx.params;
-  ctx.setTitle("Project");
+  ctx.setTitle(t("word.project"));
   setHtml(ctx.root, html`<header class="bar" aria-busy="true"><span class="bone bone--title"></span></header><section class="tubes">${[0, 1, 2, 3, 4].map(() => html`<div class="tube bone"></div>`)}</section>`);
 
   const loaded = await openProject(ctx, "/stats");
@@ -237,28 +239,28 @@ export async function render(ctx) {
     openMenu(btn, {
       label: langName(base),
       items: [
-        { type: "header", label: langName(base), description: "Everything is translated from it" },
-        { label: "Open", icon: "strings", href: stringsHref(slug, { langs: base.tag }) },
-        ...(manages() ? [{ label: "Rename", icon: "pencil", onSelect: () => renameBase() }] : []),
+        { type: "header", label: langName(base), description: t("overview.baseText") },
+        { label: t("do.open"), icon: "strings", href: stringsHref(slug, { langs: base.tag }) },
+        ...(manages() ? [{ label: t("do.rename"), icon: "pencil", onSelect: () => renameBase() }] : []),
       ],
     });
   // "40 of 62 strings, 12 by AI, 30 approved"
   const figures = (l) => {
     const c = coverageParts(l);
-    return [`${fmtNumber(c.translated)} of ${plural(c.total, "string")}`, c.machine ? `${fmtNumber(c.machine)} by AI` : "", c.reviewed ? `${fmtNumber(c.reviewed)} approved` : ""].filter(Boolean).join(", ");
+    return listOf([t("overview.translated", { n: c.translated, all: c.total }), c.machine ? t("overview.byAi", { n: c.machine }) : "", c.reviewed ? t("overview.approved", { n: c.reviewed }) : ""].filter(Boolean), "unit");
   };
   const langMenu = (btn, l) =>
     openMenu(btn, {
       align: "end",
-      label: `More for ${langName(l)}`,
+      label: t("do.moreFor", { name: langName(l) }),
       items: [
         { type: "header", label: langName(l), description: figures(l) },
-        { label: "Open", icon: "strings", href: stringsHref(slug, { langs: l.tag }) },
+        { label: t("do.open"), icon: "strings", href: stringsHref(slug, { langs: l.tag }) },
         ...(manages()
           ? [
-              { label: "Rename", icon: "pencil", onSelect: () => rename(l) },
-              { label: "Make base", icon: "globe", ask: `Translate from ${langName(l)}?`, onSelect: () => change(l, { method: "PATCH", body: { is_base: true } }) },
-              { label: "Remove", icon: "trash", danger: true, ask: l.translated ? `Lose ${fmtNumber(l.translated)} ${l.translated === 1 ? "string" : "strings"}?` : "Sure?", onSelect: () => change(l, { method: "DELETE" }) },
+              { label: t("do.rename"), icon: "pencil", onSelect: () => rename(l) },
+              { label: t("overview.makeBase"), icon: "globe", ask: t("overview.makeBaseAsk", { language: langName(l) }), onSelect: () => change(l, { method: "PATCH", body: { is_base: true } }) },
+              { label: t("do.remove"), icon: "trash", danger: true, ask: l.translated ? t("overview.lose", { n: l.translated }) : t("sure.ask"), onSelect: () => change(l, { method: "DELETE" }) },
             ]
           : []),
       ],
@@ -269,7 +271,7 @@ export async function render(ctx) {
       await api(projectPath(slug, `/languages/${enc(l.tag)}`), request);
       await reload();
     } catch (err) {
-      if (!ctx.signal.aborted) toastError(err, "Didn’t change");
+      if (!ctx.signal.aborted) toastError(err, t("oops.change"));
     }
   };
   const reload = async () => {
@@ -288,7 +290,7 @@ export async function render(ctx) {
     const slot = $(`.tube[data-tag="${CSS.escape(l.tag)}"] [data-name]`);
     if (!slot) return renameBase(l);
     const before = slot.innerHTML;
-    setHtml(slot, html`<form><input class="tube__name" name="name" value="${langName(l)}" maxlength="100" aria-label="Name of ${languageName(l.tag)}" autocomplete="off" /></form>`);
+    setHtml(slot, html`<form><input class="tube__name" name="name" value="${langName(l)}" maxlength="100" aria-label="${t("overview.nameOf", { language: languageName(l.tag) })}" autocomplete="off" /></form>`);
     const input = slot.querySelector("input");
     input.select();
     let over = false;
@@ -302,7 +304,7 @@ export async function render(ctx) {
           l.name = name;
           invalidateProject(slug);
         } catch (err) {
-          if (!ctx.signal.aborted) toastError(err, "Didn’t rename");
+          if (!ctx.signal.aborted) toastError(err, t("oops.rename"));
         }
       }
       if (ctx.signal.aborted) return;
@@ -323,13 +325,13 @@ export async function render(ctx) {
   const renameBase = (l = base) => {
     const id = nextId("name");
     openDialog({
-      title: "Rename",
+      title: t("do.rename"),
       size: "sm",
-      submitLabel: "Save",
-      body: html`<div class="field"><label for="${id}">Name of ${languageName(l.tag)}</label><input id="${id}" name="name" value="${langName(l)}" maxlength="100" autocomplete="off" /></div>`,
+      submitLabel: t("do.save"),
+      body: html`<div class="field"><label for="${id}">${t("overview.nameOf", { language: languageName(l.tag) })}</label><input id="${id}" name="name" value="${langName(l)}" maxlength="100" autocomplete="off" /></div>`,
       onSubmit: async (fd) => {
         const name = String(fd.get("name") || "").trim();
-        if (!name) throw Object.assign(new Error("Enter a name."), { details: { field: "name" } });
+        if (!name) throw Object.assign(new Error(t("overview.needsName")), { details: { field: "name" } });
         await api(projectPath(slug, `/languages/${enc(l.tag)}`), { method: "PATCH", body: { name } });
         await reload();
       },
@@ -341,7 +343,7 @@ export async function render(ctx) {
   const offers = (q) => languageOffers(q, { exclude: stats.languages.map((l) => l.tag), first: ownLanguages(), limit: atFirst() ? 2 * OFFERS : OFFERS });
   const paintOffers = (q = "") => {
     const list = offers(q);
-    setHtml($("[data-offers]"), list.length ? html`${list.map(offerMarkup)}` : html`<p class="t-sub">No match</p>`);
+    setHtml($("[data-offers]"), list.length ? html`${list.map(offerMarkup)}` : html`<p class="t-sub">${t("menu.none")}</p>`);
   };
   const openPick = (focus = true) => {
     const tile = el(pickTile(targets().length > 0 || atFirst()));
@@ -424,7 +426,7 @@ export async function render(ctx) {
     }
     const slot = $("[data-credits-slot]");
     if (slot && credits !== null) {
-      slot.outerHTML = String(html`<a class="chip chip--big" href="${BILLING_HREF}"><span class="shape s-cookie12 l-amber" aria-hidden="true">${icon("sparkle")}</span><span><b class="num" data-credits>${fmtNumber(credits)}</b> credits</span></a>`);
+      slot.outerHTML = String(html`<a class="chip chip--big" href="${BILLING_HREF}"><span class="shape s-cookie12 l-amber" aria-hidden="true">${icon("sparkle")}</span><span>${rich("overview.credits", { n: credits, b: (words) => html`<b class="num" data-credits>${words}</b>` })}</span></a>`);
     }
   };
 
@@ -437,9 +439,9 @@ export async function render(ctx) {
       ctx.root,
       html`${pageBar({
         title: title(project),
-        before: html`${written}${langs.map((l) => html`<button type="button" class="pip in" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { size: 56 })}</button>`)}${manages() ? html`<button type="button" class="pip" data-action="add" data-tip="Add language" aria-label="Add language"><span class="shape s-cookie12 pip__add" style="--size: 56px" aria-hidden="true">${icon("plus")}</span></button>` : ""}`,
+        before: html`${written}${langs.map((l) => html`<button type="button" class="pip in" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { size: 56 })}</button>`)}${manages() ? html`<button type="button" class="pip" data-action="add" data-tip="${t("overview.addLanguage")}" aria-label="${t("overview.addLanguage")}"><span class="shape s-cookie12 pip__add" style="--size: 56px" aria-hidden="true">${icon("plus")}</span></button>` : ""}`,
         actions: html`<span data-credits-slot hidden></span>`,
-      })}<div data-add hidden></div>${types ? firstLine(base, mine, offers("")) : ""}${brings ? bring() : emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: "No strings yet" })}`,
+      })}<div data-add hidden></div>${types ? firstLine(base, mine, offers("")) : ""}${brings ? bring() : emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: t("projects.empty") })}`,
     );
     if (types) wireFirstLine(ctx.root, {
       slug,
@@ -461,7 +463,7 @@ export async function render(ctx) {
       onKeys: async (n) => {
         first = firstLines();
         await reload();
-        if (n) toast(`${plural(n, "string")} in`);
+        if (n) toast(t("bring.done", { n }));
         $("[data-all] button")?.focus({ preventScroll: true });
       },
     });
@@ -475,7 +477,7 @@ export async function render(ctx) {
     const langs = [...writable(project.access, targets()), ...targets().filter((l) => !mayWrite(project.access, l))];
     const pick = adding && manages();
     adding = false;
-    const written = html`<button type="button" class="pip" data-action="base" aria-haspopup="menu" aria-expanded="false" aria-label="Written in ${tagLabel(base.tag, langName(base))}" data-tip="Written in ${langName(base)}">${langShape(base.tag, { size: 56 })}</button>`;
+    const written = html`<button type="button" class="pip" data-action="base" aria-haspopup="menu" aria-expanded="false" aria-label="${t("overview.base", { language: tagLabel(base.tag, langName(base)) })}" data-tip="${t("overview.base", { language: langName(base) })}">${langShape(base.tag, { size: 56 })}</button>`;
     if (atFirst()) {
       paintFirst(langs, written);
       if (pick) openPick();
@@ -489,7 +491,7 @@ export async function render(ctx) {
         before: written,
         actions: html`<span data-credits-slot hidden></span>${langs.length ? html`<span data-all data-next="${next.mode}">${fillAllMarkup(next)}</span>` : ""}`,
       })}
-      ${langs.length || manages() ? html`<section class="tubes${langs.length > 6 ? " tubes--many" : ""}" aria-label="Languages">${langs.map((l, i) => tube(slug, l, i, runOf(l.tag), project.access))}${manages() ? addTile() : ""}</section>` : ""}
+      ${langs.length || manages() ? html`<section class="tubes${langs.length > 6 ? " tubes--many" : ""}" aria-label="${t("word.languages")}">${langs.map((l, i) => tube(slug, l, i, runOf(l.tag), project.access))}${manages() ? addTile() : ""}</section>` : ""}
       <section class="two">${writable(project.access, stats.languages).length ? html`<div data-checks><div class="tile bone slip"></div></div>` : ""}${shipTile(slug)}</section>`,
     );
     if (pick || (!langs.length && manages())) openPick(pick);

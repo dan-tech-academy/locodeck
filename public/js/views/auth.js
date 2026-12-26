@@ -2,6 +2,7 @@
 // them. authForm() is also what the pages another program opened (consent, device code) show to
 // someone who is signed out.
 import { api } from "../api.js";
+import { t } from "../i18n.js";
 import { doorButton, doors, leaveBy } from "../providers.js";
 import { currentHash, navigate, safeNext } from "../router.js";
 import { getAuthConfig, startSession } from "../session.js";
@@ -37,7 +38,7 @@ function turnstileApi() {
     script.onerror = () => {
       scriptRequest = null;
       script.remove();
-      reject(new Error("The browser check did not load. Check your connection or content blocker, then reload the page."));
+      reject(new Error(t("auth.check.failed")));
     };
     document.head.append(script);
   });
@@ -70,7 +71,7 @@ function browserCheck(slot, signal) {
       if (loadError) return { error: loadError };
       if (widgetId === null) return {};
       const token = turnstile.getResponse(widgetId);
-      return token ? { token } : { error: "Complete the browser check above the button first." };
+      return token ? { token } : { error: t("auth.check.first") };
     },
     reset() {
       if (widgetId === null || !slot.isConnected) return;
@@ -86,15 +87,15 @@ function browserCheck(slot, signal) {
 // ---------- fields the account forms share ----------
 
 export function emailField(value = "") {
-  return html`<label class="field"><span class="field__label">Email</span><input name="email" type="email" value="${value}" autocomplete="email" inputmode="email" spellcheck="false" autocapitalize="off" required /></label>`;
+  return html`<label class="field"><span class="field__label">${t("word.email")}</span><input name="email" type="email" value="${value}" autocomplete="email" inputmode="email" spellcheck="false" autocapitalize="off" required /></label>`;
 }
 
 // A password with an eye to read it back. `fresh` is a new one, which shows how many letters are
 // still to go; an input event anywhere in the form keeps both up to date (wirePassword).
-export function passwordField({ label = "Password", fresh = false } = {}) {
+export function passwordField({ label = t("word.password"), fresh = false } = {}) {
   const id = nextId("pw");
-  return html`<div class="field field--row"><label for="${id}">${label}</label><input id="${id}" name="password" type="password" autocomplete="${fresh ? "new-password" : "current-password"}" ${fresh ? html`aria-describedby="${id}-left"` : ""} required /><button type="button" class="btn btn--text btn--icon" data-reveal aria-label="Show password" aria-pressed="false">${icon("eye")}</button></div>
-    ${fresh ? html`<div class="pips">${PIPS.map((p) => html`<span class="shape ${p}" aria-hidden="true"></span>`)}<b class="num" id="${id}-left" data-left>${MIN_PASSWORD} to go</b></div>` : ""}`;
+  return html`<div class="field field--row"><label for="${id}">${label}</label><input id="${id}" name="password" type="password" autocomplete="${fresh ? "new-password" : "current-password"}" ${fresh ? html`aria-describedby="${id}-left"` : ""} required /><button type="button" class="btn btn--text btn--icon" data-reveal aria-label="${t("auth.showPassword")}" aria-pressed="false">${icon("eye")}</button></div>
+    ${fresh ? html`<div class="pips">${PIPS.map((p) => html`<span class="shape ${p}" aria-hidden="true"></span>`)}<b class="num" id="${id}-left" data-left>${t("auth.lettersLeft", { n: MIN_PASSWORD })}</b></div>` : ""}`;
 }
 const PIPS = ["s-cookie9 l-coral", "s-flower l-pink", "s-sunny l-amber", "s-clover l-lime", "s-pentagon l-sky", "s-cookie6 l-mint", "s-gem l-violet", "s-square l-peri"];
 
@@ -109,7 +110,7 @@ export function wirePassword(form, signal) {
       const show = input.type === "password";
       input.type = show ? "text" : "password";
       eye.setAttribute("aria-pressed", String(show));
-      eye.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      eye.setAttribute("aria-label", t(show ? "auth.hidePassword" : "auth.showPassword"));
       eye.innerHTML = String(icon(show ? "eye-off" : "eye"));
     },
     { signal },
@@ -117,7 +118,7 @@ export function wirePassword(form, signal) {
   const count = () => {
     const n = Math.min(input.value.length, MIN_PASSWORD);
     pips.forEach((p, i) => p.classList.toggle("is-on", i < n));
-    if (left) left.textContent = n < MIN_PASSWORD ? `${MIN_PASSWORD - n} to go` : "Good";
+    if (left) left.textContent = n < MIN_PASSWORD ? t("auth.lettersLeft", { n: MIN_PASSWORD - n }) : t("auth.longEnough");
   };
   input.addEventListener("input", count, { signal });
   count();
@@ -133,8 +134,8 @@ export function markField(form, input, message) {
   return !message;
 }
 export const fieldError = (name) => errorBox({ attrs: `data-error="${name}"` });
-export const emailProblem = (value) => (EMAIL_RE.test(value.trim()) ? "" : "Check your email");
-export const newPasswordProblem = (value) => (value.length >= MIN_PASSWORD ? "" : "Too short");
+export const emailProblem = (value) => (EMAIL_RE.test(value.trim()) ? "" : t("auth.badEmail"));
+export const newPasswordProblem = (value) => (value.length >= MIN_PASSWORD ? "" : t("auth.tooShort"));
 
 // ---------- the form ----------
 
@@ -168,13 +169,13 @@ export function authForm(container, { mode = "login", title = "", next = current
     container.innerHTML = String(html`<form class="auth" novalidate>
       ${title ? heading(title) : ""}
       <div class="doors" data-doors hidden></div>
-      ${isNew ? html`<label class="field"><span class="field__label">Name</span><input name="name" value="${nameNow}" autocomplete="name" maxlength="100" /></label>` : ""}
+      ${isNew ? html`<label class="field"><span class="field__label">${t("word.name")}</span><input name="name" value="${nameNow}" autocomplete="name" maxlength="100" /></label>` : ""}
       ${emailField(typed.email)}${fieldError("email")}
       ${byCode ? "" : html`${passwordField({ fresh: isNew })}${fieldError("password")}`}
-      <div class="auth__other"><button type="button" class="btn btn--text btn--sm" data-by hidden>${byCode ? "Use a password" : "Use a code instead"}</button>${isNew || byCode ? "" : html`<a class="btn btn--text btn--sm" href="#/forgot" data-forgot hidden>Forgot password?</a>`}</div>
+      <div class="auth__other"><button type="button" class="btn btn--text btn--sm" data-by hidden>${t(byCode ? "auth.byPassword" : "auth.byCode")}</button>${isNew || byCode ? "" : html`<a class="btn btn--text btn--sm" href="#/forgot" data-forgot hidden>${t("auth.forgot")}</a>`}</div>
       ${isNew ? html`<div class="auth__check" data-turnstile hidden></div>` : ""}
       ${errorBox({ attrs: "data-form-error" })}
-      <button type="submit" class="btn btn--primary btn--xl btn--wide">${byCode ? "Email me a code" : isNew ? "Create account" : "Log in"}</button>
+      <button type="submit" class="btn btn--primary btn--xl btn--wide">${byCode ? t("auth.sendCode") : t(isNew ? "auth.create" : "do.logIn")}</button>
     </form>`);
 
     const form = container.querySelector("form");
@@ -184,7 +185,7 @@ export function authForm(container, { mode = "login", title = "", next = current
     const email = form.querySelector('[name="email"]');
     const password = byCode ? null : wirePassword(form, now);
     const check = isNew ? browserCheck(form.querySelector("[data-turnstile]"), now) : null;
-    const passwordProblem = () => (isNew ? newPasswordProblem(password.value) : password.value ? "" : "Enter your password");
+    const passwordProblem = () => (isNew ? newPasswordProblem(password.value) : password.value ? "" : t("auth.needPassword"));
     if (message) showErrorBox(formError, message);
 
     getAuthConfig().then((config) => {
@@ -239,7 +240,7 @@ export function authForm(container, { mode = "login", title = "", next = current
           (okEmail ? password : email).focus();
           return;
         }
-        setBusy(submit, true, byCode ? "Sending" : isNew ? "Creating account" : "Logging in");
+        setBusy(submit, true, byCode ? t("doing.sending") : t(isNew ? "auth.creating" : "auth.loggingIn"));
         let sent = false;
         try {
           const body = { email: email.value.trim() };
@@ -258,10 +259,10 @@ export function authForm(container, { mode = "login", title = "", next = current
         } catch (err) {
           if (now.aborted) return;
           if (err.status === 409) {
-            markField(form, email, "This email has an account. Log in instead.");
+            markField(form, email, t("auth.taken"));
             email.focus();
           } else if (password && (err.status === 401 || err.details?.field === "password")) {
-            markField(form, password, err.status === 401 ? "Wrong email or password" : err.message);
+            markField(form, password, err.status === 401 ? t("auth.wrong") : err.message);
             password.focus();
             password.select();
           } else if (err.details?.field === "email") {
@@ -292,7 +293,7 @@ export function modeSwitch(mode, hrefs = null) {
     hrefs
       ? html`<a class="btn" href="${hrefs[id]}" ${id === mode ? html`aria-current="page"` : ""}>${label}</a>`
       : html`<button type="button" class="btn" data-mode="${id}" aria-pressed="${id === mode ? "true" : "false"}">${label}</button>`;
-  return html`<div class="group" role="group" aria-label="Account">${item("signup", "New here")}${item("login", "Log in")}</div>`;
+  return html`<div class="group" role="group" aria-label="${t("shell.account")}">${item("signup", t("auth.newHere"))}${item("login", t("do.logIn"))}</div>`;
 }
 
 // ---------- the page ----------
@@ -335,8 +336,8 @@ export function sayPage(ctx, { title, text, action = "", ...look }) {
 export async function legalLinks() {
   const { site, billing } = await getAuthConfig();
   const link = (href, label) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`;
-  if (site) return html`${link("/terms", "Terms")}${link("/privacy", "Privacy")}`;
-  return billing ? link("/pricing", "Pricing") : "";
+  if (site) return html`${link("/terms", t("site.terms"))}${link("/privacy", t("site.privacy"))}`;
+  return billing ? link("/pricing", t("site.pricing")) : "";
 }
 
 export async function render(ctx) {
@@ -344,7 +345,7 @@ export async function render(ctx) {
   const isNew = mode === "signup";
   const next = safeNext(ctx.query.get("next"));
   const query = next ? `?next=${encodeURIComponent(next)}` : "";
-  ctx.setTitle(isNew ? "Create account" : "Log in");
+  ctx.setTitle(t(isNew ? "auth.create" : "do.logIn"));
   const legal = await legalLinks();
   if (ctx.signal.aborted) return;
   ctx.root.innerHTML = String(
@@ -357,7 +358,7 @@ export async function render(ctx) {
   authForm(ctx.root.querySelector("[data-auth]"), {
     mode,
     signal: ctx.signal,
-    title: isNew ? "Say hello." : "Welcome back.",
+    title: t(isNew ? "auth.hello" : "auth.welcome"),
     next,
     onSuccess: ({ created = isNew }) => navigate(next || (created ? "#/projects/new" : "#/projects"), { replace: true }),
     onName: (name) => {

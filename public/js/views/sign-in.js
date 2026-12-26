@@ -1,6 +1,7 @@
 // The ways into the signed-in person's account: password, code by email, Google and GitHub. One is
 // always left (worker/identities.ts).
 import { api } from "../api.js";
+import { listOf, t } from "../i18n.js";
 import { doors, leaveBy, providerName } from "../providers.js";
 import { navigate } from "../router.js";
 import { getAuthConfig } from "../session.js";
@@ -13,8 +14,8 @@ const way = ({ glyph, shape, title, line, end }) =>
   html`<li><span class="shape s-${shape}" aria-hidden="true">${icon(glyph)}</span><span class="grow"><b>${title}</b>${line ? html`<span class="t-label">${line}</span>` : ""}</span>${end}</li>`;
 
 export async function render(ctx) {
-  ctx.setTitle("Sign-in");
-  setHtml(ctx.root, html`${pageBar({ title: "Sign-in" })}<section class="tile list ways-in" aria-label="Ways into your account" data-ways>${bones(3)}</section>`);
+  ctx.setTitle(t("shell.signIn"));
+  setHtml(ctx.root, html`${pageBar({ title: t("shell.signIn") })}<section class="tile list ways-in" aria-label="${t("ways.label")}" data-ways>${bones(3)}</section>`);
   const tile = ctx.root.querySelector("[data-ways]");
   const [config, open, first] = await Promise.all([getAuthConfig(), doors(), api("/v1/auth/methods", { signal: ctx.signal })]);
   if (ctx.signal.aborted) return;
@@ -27,10 +28,10 @@ export async function render(ctx) {
       glyph: id,
       shape: `${id === "google" ? "circle" : "square"} shape--door`,
       title: name,
-      line: mine ? `${mine.label}, since ${fmtDay(mine.connected_at)}` : "",
+      line: mine ? t("ways.since", { name: mine.label, day: fmtDay(mine.connected_at) }) : "",
       end: mine
-        ? html`<button type="button" class="btn btn--text" data-off="${id}" aria-label="Disconnect ${name}"><span>Disconnect</span></button>`
-        : html`<button type="button" class="btn btn--primary" data-door="${id}" aria-label="Connect ${name}"><span>Connect</span></button>`,
+        ? html`<button type="button" class="btn btn--text" data-off="${id}" aria-label="${t("ways.disconnectFrom", { name })}"><span>${t("do.disconnect")}</span></button>`
+        : html`<button type="button" class="btn btn--primary" data-door="${id}" aria-label="${t("ways.connectTo", { name })}"><span>${t("do.connect")}</span></button>`,
     });
   };
   const paint = () => {
@@ -40,15 +41,15 @@ export async function render(ctx) {
       tile,
       html`<ul>
         ${providers.map(providerRow)}
-        ${ways.email_code ? way({ glyph: "mail", shape: "sunny l-amber", title: "Code by email", line: ways.email, end: chip("On", "good") }) : ""}
+        ${ways.email_code ? way({ glyph: "mail", shape: "sunny l-amber", title: t("ways.code"), line: ways.email, end: chip(t("ways.on"), "good") }) : ""}
         ${way({
           glyph: "lock",
           shape: "cookie6 l-mint",
-          title: "Password",
-          line: config.password_reset && connected.length ? `A new one disconnects ${connected.map(providerName).join(" and ")}` : "",
+          title: t("word.password"),
+          line: config.password_reset && connected.length ? t("ways.resets", { names: listOf(connected.map(providerName)) }) : "",
           end: config.password_reset
-            ? html`<button type="button" class="btn" data-password aria-label="${ways.password ? "Change your password" : "Set a password"}"><span>${ways.password ? "Change" : "Set one"}</span></button>`
-            : chip(ways.password ? "On" : "Off", ways.password ? "good" : ""),
+            ? html`<button type="button" class="btn" data-password aria-label="${t(ways.password ? "ways.changePassword" : "ways.setPassword")}"><span>${t(ways.password ? "do.change" : "ways.setOne")}</span></button>`
+            : chip(t(ways.password ? "ways.on" : "ways.off"), ways.password ? "good" : ""),
         })}
       </ul>`,
     );
@@ -61,7 +62,7 @@ export async function render(ctx) {
       const button = e.target.closest("button");
       if (!button || button.dataset.busy) return;
       const { door, off } = button.dataset;
-      if (off && !sure(button, `Disconnect ${providerName(off)}`)) return;
+      if (off && !sure(button, t("ways.disconnectFrom", { name: providerName(off) }))) return;
       try {
         if (door && !ways.can_connect) return navigate(`#/connect/${door}`);
         if (door) return await leaveBy(button, { purpose: "connect", email: ways.email }, ctx.signal);
@@ -70,11 +71,11 @@ export async function render(ctx) {
           ways = await api(`/v1/auth/methods/${off}`, { method: "DELETE", signal: ctx.signal });
           paint();
           tile.querySelector(`[data-door="${off}"]`)?.focus({ preventScroll: true });
-          announce(`${providerName(off)} disconnected`);
+          announce(t("ways.disconnected", { name: providerName(off) }));
         } else {
           await api("/v1/auth/password/forgot", { method: "POST", body: { email: ways.email }, signal: ctx.signal });
           setBusy(button, false);
-          toast("Check your email", { detail: `A link to set a password is on its way to ${ways.email}.` });
+          toast(t("ways.sent.title"), { detail: t("ways.sent.text", { email: ways.email }) });
         }
       } catch (err) {
         if (ctx.signal.aborted) return;

@@ -1,6 +1,7 @@
 // What the public pages share: their header and footer, the cards that lead to other pages and the
 // questions with their answers. The Worker draws these pages too (worker/pages/), so nothing here needs
 // a browser: whether someone is signed in only decides what the styles show (data-signed-in).
+import { t } from "./i18n.js";
 import { html, raw } from "./ui/dom.js";
 import { icon, logoMark } from "./ui/icons.js";
 
@@ -18,21 +19,21 @@ export function siteTop({ page = "", tone = "primary", cls = "top--page", site =
   const wide = (href, label) => (href === page ? "" : html`<a class="btn btn--text is-wide" href="${href}">${label}</a>`);
   return html`<header class="top${cls ? ` ${cls}` : ""}">
     ${brand({ href: site ? "/" : "/#/" })}
-    <nav class="top__nav" aria-label="Site">
-      ${site ? wide("/docs", "Docs") : ""}
-      ${wide("/pricing", "Pricing")}
+    <nav class="top__nav" aria-label="${t("site.label")}">
+      ${site ? wide("/docs", t("site.docs")) : ""}
+      ${wide("/pricing", t("site.pricing"))}
       ${wide(REPO_URL, "GitHub")}
-      <a class="btn btn--${tone} when-in" href="/#/projects">Projects</a>
-      <a class="btn btn--text when-out" href="/#/login">Log in</a><a class="btn btn--${tone} is-wide when-out" href="/#/signup">Start free</a>
+      <a class="btn btn--${tone} when-in" href="/#/projects">${t("word.projects")}</a>
+      <a class="btn btn--text when-out" href="/#/login">${t("do.logIn")}</a><a class="btn btn--${tone} is-wide when-out" href="/#/signup">${t("site.start")}</a>
     </nav>
   </header>`;
 }
 
-const FOOT = [["/docs", "Docs"], ["/formats", "Formats"], ["/features", "Features"], ["/compare", "Compare"], ["/blog", "Blog"], ["/pricing", "Pricing"], ["/terms", "Terms"], ["/privacy", "Privacy"]];
+const FOOT = ["docs", "formats", "features", "compare", "blog", "pricing", "terms", "privacy"];
 
 // `site` is who runs the instance, with the address of its status page if it has one.
 export function siteFoot(site) {
-  const links = [...FOOT, ...(site?.status_url ? [[site.status_url, "Status"]] : []), [REPO_URL, "GitHub"]];
+  const links = [...FOOT.map((page) => [`/${page}`, t(`site.${page}`)]), ...(site?.status_url ? [[site.status_url, t("site.status")]] : []), [REPO_URL, "GitHub"]];
   return html`<footer class="foot"><span>locodeck</span>${links.map(([href, label]) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`)}</footer>`;
 }
 

@@ -2,6 +2,7 @@
 // leaving, next to what the provider sends back, tells that this browser began the sign-in: `state` has
 // to be the same, and the server hands the PKCE verifier on to the provider.
 import { getAuthConfig } from "./session.js";
+import { t } from "./i18n.js";
 import { html } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
 import { setBusy } from "./ui/widgets.js";
@@ -21,13 +22,13 @@ export async function doors() {
   return window.isSecureContext ? (await getAuthConfig()).providers : [];
 }
 
-export const providerName = (id) => ({ google: "Google", github: "GitHub" })[id] || "It";
+export const providerName = (id) => ({ google: "Google", github: "GitHub" })[id] || t("door.other");
 
 // `purpose` is what coming back does: login, connect or delete (views/continue.js); `next` is where it
 // leads then. `email` is the account to suggest to Google.
 export async function leaveFor(id, { purpose = "login", next = "", email = "" } = {}) {
   const provider = (await doors()).find((p) => p.id === id);
-  if (!provider) throw new Error(`${providerName(id)} is not set up here.`);
+  if (!provider) throw new Error(t("door.notHere", { name: providerName(id) }));
   const [state, verifier] = [secret(), secret()];
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   const url = new URL(provider.authorize_url);
@@ -63,7 +64,7 @@ export function takeConfirmation() {
   return proof;
 }
 
-export const doorButton = (id, label = `Continue with ${providerName(id)}`, cls = "btn--lg btn--wide") =>
+export const doorButton = (id, label = t("door.with", { name: providerName(id) }), cls = "btn--lg btn--wide") =>
   html`<button type="button" class="btn btn--door ${cls}" data-door="${id}">${icon(id)}<span>${label}</span></button>`;
 
 // Takes the browser away from a button of that kind. Someone who comes back with the browser's own

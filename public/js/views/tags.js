@@ -1,7 +1,8 @@
 // Tags: chips under a string's key, the surface that filters by them, where one can also rename a tag and
 // take it off every string, and the field that gives tags to a string or to many.
 import { api, enc, projectPath } from "../api.js";
-import { el, fmtNumber, fold, html, nextId, plural, setHtml } from "../ui/dom.js";
+import { t } from "../i18n.js";
+import { el, fmtNumber, fold, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { announce, bones, errorBox, fieldError, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { composing } from "./shared.js";
@@ -20,9 +21,9 @@ export const sameTag = (a, b) => plain(a) === plain(b);
 
 /** What is wrong with a tag, in a few words, or "". */
 export function tagProblem(tag) {
-  if (tag.length > MOST_LETTERS) return `A tag has at most ${MOST_LETTERS} letters.`;
-  if (tag.startsWith("-")) return "A tag cannot start with a hyphen.";
-  return /[,*\p{Cc}]/u.test(tag) ? "A tag has no comma or asterisk." : "";
+  if (tag.length > MOST_LETTERS) return t("tags.tooLong", { n: MOST_LETTERS });
+  if (tag.startsWith("-")) return t("tags.noHyphen");
+  return /[,*\p{Cc}]/u.test(tag) ? t("tags.noComma") : "";
 }
 
 // ---------- the filter ----------
@@ -45,7 +46,7 @@ const without = (filter, tag) => filter.filter((f) => !sameTag(f.tag, tag));
 
 /** The chips that say what the list is held to, each of which lets go of it. */
 export const filterChips = (filter) =>
-  filter.map(({ tag, not }) => html`<button type="button" class="held${not ? " held--not" : ""}" data-action="tag-off" data-name="${tag}" aria-label="${not ? "Without" : "Only"} ${tag}, let go">${icon(not ? "minus" : "tag")}<span class="truncate">${tag}</span>${icon("x")}</button>`);
+  filter.map(({ tag, not }) => html`<button type="button" class="held${not ? " held--not" : ""}" data-action="tag-off" data-name="${tag}" aria-label="${t(not ? "tags.withoutOff" : "tags.onlyOff", { tag })}">${icon(not ? "minus" : "tag")}<span class="truncate">${tag}</span>${icon("x")}</button>`);
 
 // ---------- chips of a string ----------
 
@@ -57,8 +58,8 @@ export function tagChips(tags, { filter = [], all = false } = {}) {
   const list = all || tags.length <= SHOWN + 1 ? tags : tags.slice(0, SHOWN);
   const on = (tag) => filter.some((f) => !f.not && sameTag(f.tag, tag));
   return html`<span class="tags">${list.map(
-    (tag) => html`<button type="button" class="tag" data-nav="tag:${tag}" data-action="tag" data-name="${tag}" tabindex="-1" aria-pressed="${String(on(tag))}" aria-label="Only ${tag}"><span class="truncate">${tag}</span></button>`,
-  )}${tags.length > list.length ? html`<button type="button" class="tag tag--more" data-nav="tags" data-action="tags-all" tabindex="-1" aria-label="${plural(tags.length - list.length, "more tag")}">+${tags.length - list.length}</button>` : ""}</span>`;
+    (tag) => html`<button type="button" class="tag" data-nav="tag:${tag}" data-action="tag" data-name="${tag}" tabindex="-1" aria-pressed="${String(on(tag))}" aria-label="${t("tags.only", { tag })}"><span class="truncate">${tag}</span></button>`,
+  )}${tags.length > list.length ? html`<button type="button" class="tag tag--more" data-nav="tags" data-action="tags-all" tabindex="-1" aria-label="${t("tags.more", { n: tags.length - list.length })}">+${tags.length - list.length}</button>` : ""}</span>`;
 }
 
 // ---------- the tags of a project ----------
@@ -87,8 +88,8 @@ const row = ({ tag, keys }, filter, edits) => {
   const open = tag.endsWith("*");
   return html`<li class="tagrow${has ? (has.not ? " is-not" : " is-on") : ""}" data-name="${tag}">
     <button type="button" class="tagrow__with" data-with aria-pressed="${String(Boolean(has) && !has.not)}">${icon(has ? (has.not ? "minus" : "check") : "tag")}<span class="tagrow__name">${tag}</span><span class="num">${keys === null ? "" : fmtNumber(keys)}</span></button>
-    <button type="button" class="btn btn--text btn--icon btn--sm" data-without aria-pressed="${String(Boolean(has?.not))}" aria-label="Without ${tag}" data-tip="Without">${icon("eye-off")}</button>
-    ${edits && !open && keys !== null ? html`<button type="button" class="btn btn--text btn--icon btn--sm" data-edit aria-label="Rename ${tag}, or take it off" data-tip="Rename">${icon("pencil")}</button>` : ""}
+    <button type="button" class="btn btn--text btn--icon btn--sm" data-without aria-pressed="${String(Boolean(has?.not))}" aria-label="${t("tags.without", { tag })}" data-tip="${t("tags.withoutIt")}">${icon("eye-off")}</button>
+    ${edits && !open && keys !== null ? html`<button type="button" class="btn btn--text btn--icon btn--sm" data-edit aria-label="${t("tags.edit", { tag })}" data-tip="${t("do.rename")}">${icon("pencil")}</button>` : ""}
   </li>`;
 };
 
@@ -97,10 +98,10 @@ const row = ({ tag, keys }, filter, edits) => {
 // strings)`), which closes this unless it answers false.
 export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = false, onRenamed, onTakeOff, signal }) {
   const surface = openSurface(trigger, {
-    label: "Tags",
+    label: t("word.tags"),
     cls: "tagset",
     signal,
-    body: html`<div class="menu__search"><input type="search" placeholder="Find a tag" aria-label="Find a tag" maxlength="60" autocomplete="off" autocapitalize="off" spellcheck="false" /></div><ul class="menu__scroll" data-tags></ul><p class="menu__empty" role="status" hidden></p>`,
+    body: html`<div class="menu__search"><input type="search" placeholder="${t("tags.find")}" aria-label="${t("tags.find")}" maxlength="60" autocomplete="off" autocapitalize="off" spellcheck="false" /></div><ul class="menu__scroll" data-tags></ul><p class="menu__empty" role="status" hidden></p>`,
   });
   const box = surface.el;
   const search = box.querySelector("input");
@@ -126,7 +127,7 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
     const rows = [...open, ...others, ...found];
     setHtml(list, html`${rows.map((t) => row(t, now, edits))}`);
     none.hidden = rows.length > 0;
-    none.textContent = known.length ? "No match" : "No tags yet";
+    none.textContent = known.length ? t("menu.none") : t("tags.empty");
     search.parentElement.hidden = !known.length && !others.length;
   };
   const press = async (name, not) => {
@@ -137,7 +138,7 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
     wanted = next;
     const taken = onFilter(next);
     paint();
-    announce(has && has.not === not ? `${name} let go` : `${not ? "Without" : "Only"} ${name}`);
+    announce(t(has && has.not === not ? "tags.letGo" : not ? "tags.without" : "tags.only", { tag: name }));
     const again = list.querySelector(`[data-name="${CSS.escape(name)}"]`);
     again?.querySelector(not ? "[data-without]" : "[data-with]").focus({ preventScroll: true });
     await taken;
@@ -152,9 +153,9 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
     const { name } = item.dataset;
     const { keys } = known.find((t) => t.tag === name);
     const form = el(html`<form class="tagrow__form" novalidate>
-      <label class="mini-field"><span class="sr-only">New name of ${name}</span><input name="tag" value="${name}" maxlength="${MOST_LETTERS}" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
-      <button type="submit" class="btn btn--primary btn--sm" disabled><span>Rename</span></button>
-      <button type="button" class="btn btn--bad btn--sm" data-off>Take off ${fmtNumber(keys)}</button>
+      <label class="mini-field"><span class="sr-only">${t("tags.newName", { tag: name })}</span><input name="tag" value="${name}" maxlength="${MOST_LETTERS}" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+      <button type="submit" class="btn btn--primary btn--sm" disabled><span>${t("do.rename")}</span></button>
+      <button type="button" class="btn btn--bad btn--sm" data-off>${t("tags.takeOffAll", { n: keys })}</button>
       ${errorBox({ box: true })}
     </form>`);
     const input = form.elements.tag;
@@ -170,7 +171,7 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
     input.select();
     input.addEventListener("input", () => {
       submit.disabled = !input.value.trim() || input.value.trim() === name;
-      submit.firstElementChild.textContent = joins() ? "Join" : "Rename";
+      submit.firstElementChild.textContent = joins() ? t("tags.join") : t("do.rename");
     });
     form.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -187,7 +188,7 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
       if (wrong) return;
       // two tags that became one do not come apart again
       const other = joins();
-      if (other && !sure(submit, `Join ${name} with ${other.tag}`)) return;
+      if (other && !sure(submit, t("tags.joinWith", { tag: name, other: other.tag }))) return;
       setBusy(submit, true);
       try {
         const now = await api(projectPath(slug, `/tags/${enc(name)}`), { method: "PATCH", body: { tag: to } });
@@ -198,7 +199,7 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
         if (surface.signal.aborted) return;
         paint();
         list.querySelector(`[data-name="${CSS.escape(now.tag)}"] [data-with]`)?.focus();
-        announce(`${name} is ${now.tag} now`);
+        announce(t("tags.renamed", { was: name, tag: now.tag }));
       } catch (err) {
         setBusy(submit, false);
         showErrorBox(oops, err);
@@ -257,14 +258,14 @@ const OFFERED = 12;
 // A field that holds tags as chips and offers those of the project, which `known` answers with, while one
 // types; what was typed can be a new one. `quiet` offers nothing until the field is in use. `onChange` hears
 // of every change, also in what is being typed.
-export function tagField({ tags = [], known, label = "Tags", quiet = false, onChange = () => {} }) {
+export function tagField({ tags = [], known, label = t("word.tags"), quiet = false, onChange = () => {} }) {
   let held = [...tags];
   let all = [];
   let at = -1;
   const id = nextId("tags");
   const box = el(html`<div class="tagfield${quiet ? " tagfield--mini" : ""}">
     <div class="${quiet ? "mini-field" : "field field--block"}"><label class="${quiet ? "" : "field__label"}" for="${id}">${label}</label><div class="tagfield__in"><span class="tagfield__held" data-held></span><input id="${id}" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="${id}-list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" /></div></div>
-    <div class="tagfield__offers" id="${id}-list" role="listbox" aria-label="Tags of this project" hidden></div>
+    <div class="tagfield__offers" id="${id}-list" role="listbox" aria-label="${t("tags.ofProject")}" hidden></div>
     ${errorBox()}
   </div>`);
   const input = box.querySelector("input");
@@ -273,7 +274,7 @@ export function tagField({ tags = [], known, label = "Tags", quiet = false, onCh
   const has = (tag) => held.some((t) => sameTag(t, tag));
 
   const paintHeld = () => {
-    setHtml(box.querySelector("[data-held]"), html`${held.map((tag) => html`<button type="button" class="chip" data-drop="${tag}" aria-label="Take off ${tag}"><span class="truncate">${tag}</span>${icon("x")}</button>`)}`);
+    setHtml(box.querySelector("[data-held]"), html`${held.map((tag) => html`<button type="button" class="chip" data-drop="${tag}" aria-label="${t("tags.takeOff", { tag })}"><span class="truncate">${tag}</span>${icon("x")}</button>`)}`);
     input.placeholder = held.length ? "" : "ios, release-2.1";
   };
   const paintOffers = () => {
@@ -306,7 +307,7 @@ export function tagField({ tags = [], known, label = "Tags", quiet = false, onCh
     showErrorBox(oops, null);
     input.removeAttribute("aria-invalid");
     const fresh = text.split(",").map((t) => t.trim()).filter(Boolean);
-    const wrong = fresh.map(tagProblem).find(Boolean) || (held.length + fresh.filter((t) => !has(t)).length > TAGS_PER_STRING ? `A string has at most ${TAGS_PER_STRING} tags.` : "");
+    const wrong = fresh.map(tagProblem).find(Boolean) || (held.length + fresh.filter((t) => !has(t)).length > TAGS_PER_STRING ? t("tags.tooMany", { n: TAGS_PER_STRING }) : "");
     if (wrong) {
       input.setAttribute("aria-invalid", "true");
       showErrorBox(oops, wrong);
@@ -342,7 +343,7 @@ export function tagField({ tags = [], known, label = "Tags", quiet = false, onCh
     } else if (e.key === "Backspace" && !input.value && held.length) {
       const tag = held.at(-1);
       change(held.slice(0, -1));
-      announce(`${tag} taken off`);
+      announce(t("tags.takenOff", { tag }));
     } else if (n && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       at = e.key === "ArrowDown" ? (at + 1) % n : (at <= 0 ? n : at) - 1;
@@ -357,7 +358,7 @@ export function tagField({ tags = [], known, label = "Tags", quiet = false, onCh
     const offer = e.target.closest("[data-add]");
     if (drop) {
       change(held.filter((t) => t !== drop.dataset.drop));
-      announce(`${drop.dataset.drop} taken off`);
+      announce(t("tags.takenOff", { tag: drop.dataset.drop }));
       input.focus({ preventScroll: true });
     } else if (offer) add(offer.dataset.add);
   });

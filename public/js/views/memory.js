@@ -2,10 +2,12 @@
 // its owner. They come in as TMX files, are found and deleted here, and everything that the memory has goes out
 // as one file. The texts of the projects are in the memory by themselves, and not in this list.
 import { api, apiText, enc } from "../api.js";
+import { said } from "../errors.js";
+import { rich, t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { listProjects, takenBack } from "../session.js";
 import { ownedProjects } from "../team.js";
-import { debounce, downloadText, el, esc, fmtNumber, html, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { debounce, downloadText, el, esc, fmtNumber, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -65,8 +67,8 @@ const bring = (body, going = () => true) => patiently(() => api("/v1/memory/impo
 
 export async function render(ctx) {
   let q = (ctx.query.get("q") || "").trim();
-  ctx.setTitle("Memory");
-  setHtml(ctx.root, html`${pageBar({ title: "Memory" })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="memo bone"></li>`)}</ul></div>`);
+  ctx.setTitle(t("shell.memory"));
+  setHtml(ctx.root, html`${pageBar({ title: t("shell.memory") })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="memo bone"></li>`)}</ul></div>`);
   const listPaths = () => {
     const held = q ? `&search=${enc(q)}` : "";
     return (limit, from = "") => `/v1/memory?limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`;
@@ -78,7 +80,7 @@ export async function render(ctx) {
   try {
     [first, whole] = await Promise.all([api(path(PAGE), { signal: ctx.signal }), q ? api("/v1/memory?limit=1", { signal: ctx.signal }) : null]);
   } catch (err) {
-    if (!ctx.signal.aborted) setHtml(ctx.root, html`${pageBar({ title: "Memory" })}${errorState(err)}`);
+    if (!ctx.signal.aborted) setHtml(ctx.root, html`${pageBar({ title: t("shell.memory") })}${errorState(err)}`);
     return;
   }
 
@@ -94,18 +96,18 @@ export async function render(ctx) {
   setHtml(
     ctx.root,
     html`${pageBar({
-      title: "Memory",
+      title: t("shell.memory"),
       before: html`<span class="chip chip--big" data-full></span>`,
-      actions: html`<button type="button" class="btn btn--lg" data-out aria-haspopup="menu" aria-expanded="false" aria-label="Save as TMX">${icon("download")}<span>Save as TMX</span></button><button type="button" class="btn btn--primary btn--lg" data-choose>${icon("upload")}<span>Import TMX</span></button>`,
+      actions: html`<button type="button" class="btn btn--lg" data-out aria-haspopup="menu" aria-expanded="false" aria-label="${t("memory.saveAs")}">${icon("download")}<span>${t("memory.saveAs")}</span></button><button type="button" class="btn btn--primary btn--lg" data-choose>${icon("upload")}<span>${t("memory.import")}</span></button>`,
     })}
     <input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".tmx,application/x-tmx+xml" multiple data-files />
     <div class="texts" data-page>
       <div data-result></div>
-      <div class="tools">${topBox}<label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search the memory" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits></span></label></div>
-      <ul class="bin" aria-label="Translations from files"></ul>
+      <div class="tools">${topBox}<label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="${t("menu.search")}" aria-label="${t("memory.search")}" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits></span></label></div>
+      <ul class="bin" aria-label="${t("memory.list")}"></ul>
       <div data-dock></div>
       <div data-none></div>
-      <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-next>More</button></div>
+      <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-next>${t("do.more")}</button></div>
     </div>`,
   );
   const $ = (sel) => ctx.root.querySelector(sel);
@@ -136,15 +138,15 @@ export async function render(ctx) {
     $("[data-hits]").textContent = fmtNumber(total);
     const full = $("[data-full]");
     full.hidden = !all;
-    setHtml(full, html`<span class="shape s-cookie12 ${all < max * 0.9 ? "l-mint" : "l-coral"}" aria-hidden="true">${wave(share(all, max), "s")}</span><span><b class="num">${fmtNumber(all)}</b> of ${fmtNumber(max)}</span>`);
+    setHtml(full, html`<span class="shape s-cookie12 ${all < max * 0.9 ? "l-mint" : "l-coral"}" aria-hidden="true">${wave(share(all, max), "s")}</span><span>${rich("memory.full", { n: all, max, b: (words) => html`<b class="num">${words}</b>` })}</span>`);
     const more = $("[data-more]");
     more.hidden = !cursor;
     ending.unobserve(more);
     if (cursor) ending.observe(more);
     const none = $("[data-none]");
     if (items.length) setHtml(none, "");
-    else if (q) setHtml(none, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: "No match", actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>Show all</button>` }));
-    else setHtml(none, emptyState({ icon: "library", shape: "cookie12", palette: "amber", title: "Bring what you translated before", text: "It stands beside every string that is like it.", actions: html`<button type="button" class="btn btn--lang btn--lg" data-choose>${icon("upload")}<span>Choose TMX files</span></button>` }));
+    else if (q) setHtml(none, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: t("menu.none"), actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>${t("do.showAll")}</button>` }));
+    else setHtml(none, emptyState({ icon: "library", shape: "cookie12", palette: "amber", title: t("memory.empty.title"), text: t("memory.empty.text"), actions: html`<button type="button" class="btn btn--lang btn--lg" data-choose>${icon("upload")}<span>${t("memory.choose")}</span></button>` }));
     paintChoice();
   };
 
@@ -173,7 +175,7 @@ export async function render(ctx) {
       listing = null;
       $("[data-loading]").hidden = true;
       if (how !== "new") {
-        toastError(err, "Didn’t load");
+        toastError(err, t("oops.load"));
         return;
       }
       [items, cursor, total] = [[], null, 0];
@@ -190,7 +192,7 @@ export async function render(ctx) {
     // everything was chosen in the list before this one
     if (how === "new" && choice.everything) choice.clear();
     take(how === "more" ? [...items, ...got] : got, next);
-    if (how === "new") announce(plural(total, "translation"));
+    if (how === "new") announce(t("memory.found", { n: total }));
   };
   const take = (now, next) => {
     const seen = new Set();
@@ -211,9 +213,9 @@ export async function render(ctx) {
   // ---------- deleting ----------
 
   const bar = chosenBar({
-    label: "Chosen translations",
+    label: t("memory.chosen"),
     signal: ctx.signal,
-    acts: html`<button type="button" class="act" data-do="drop">${icon("trash")}<span>Delete</span></button>`,
+    acts: html`<button type="button" class="act" data-do="drop">${icon("trash")}<span>${t("do.delete")}</span></button>`,
     onOver: () => {
       choice.clear();
       paintChoice();
@@ -221,11 +223,18 @@ export async function render(ctx) {
     },
     onEverything: () => {
       choice.takeEverything(total);
-      announce(`All ${fmtNumber(total)} chosen`);
+      announce(t("choose.saidAll", { n: total }));
       paintChoice();
     },
   });
   $("[data-dock]").replaceWith(bar.el);
+
+  // `still` is what to say to somebody who starts something else before this is done
+  let still = "";
+  const run = ({ still: words, ...how }, job) => {
+    still = words;
+    return bar.run(how, job);
+  };
 
   // What was deleted goes back in as files, also when the page is left meanwhile.
   const bringBack = async (entries) => {
@@ -240,8 +249,8 @@ export async function render(ctx) {
           step((done += count));
         }
       };
-      await (ctx.signal.aborted || bar.running ? send({ step() {} }) : bar.run({ say: "Taking back", total: entries.length, stop: false, back: true }, send));
-      toast(`${plural(back, "translation")} back`);
+      await (ctx.signal.aborted || bar.running ? send({ step() {} }) : run({ say: t("memory.takingBack"), still: t("undo.stillRunning"), total: entries.length, stop: false, back: true }, send));
+      toast(t("memory.back", { n: back }));
     } finally {
       await takenBack("");
     }
@@ -258,7 +267,7 @@ export async function render(ctx) {
     const gone = [];
     let error = null;
     let ended = false;
-    await bar.run({ say: "Deleting", total: most }, async ({ going, step, wait }) => {
+    await run({ say: t("doing.deleting"), still: t("bulk.still.delete"), total: most }, async ({ going, step, wait }) => {
       try {
         for (let next = everything ? from : null; next && chosen.length < most; ) {
           const page = await patiently(() => api(reads(MOST_LISTED, next), { signal: ctx.signal }), { going, onWait: wait });
@@ -279,11 +288,11 @@ export async function render(ctx) {
         error = err;
       }
     });
-    if (error && !gone.length) toastError(error, "Didn’t delete");
+    if (error && !gone.length) toastError(error, t("oops.delete"));
     else if (gone.length) {
-      messageBack(`${plural(gone.length, "translation")} deleted`, {
-        detail: ended ? "" : error ? `Then it stopped: ${error.message}` : "Stopped before the rest",
-        failed: "Didn’t bring all of it back",
+      messageBack(t("memory.deleted", { n: gone.length }), {
+        detail: ended ? "" : error ? t("memory.thenStopped", { why: error.message }) : t("memory.stopped"),
+        failed: t("memory.notAllBack"),
         back: () => bringBack(gone),
       });
     }
@@ -308,22 +317,22 @@ export async function render(ctx) {
       now = (await api("/v1/memory?limit=1", { signal: ctx.signal })).total;
     } catch (err) {
       setBusy(btn, false);
-      if (!ctx.signal.aborted) toastError(err, "Didn’t count");
+      if (!ctx.signal.aborted) toastError(err, t("memory.notCounted"));
       return;
     }
     if (!yes || now !== asked) {
       setBusy(btn, false);
       if (!choice.everything || q) return;
       asked = now;
-      sure(btn, "Delete everything in the memory", `Delete ${fmtNumber(now)}?`);
+      sure(btn, t("memory.deleteAll"), t("memory.deleteAsk", { n: now }));
       return;
     }
     try {
       const { deleted } = await api("/v1/memory", { method: "DELETE", body: { all: true } });
-      toast(`${plural(deleted, "translation")} deleted`);
+      toast(t("memory.deleted", { n: deleted }));
       choice.clear();
     } catch (err) {
-      if (!ctx.signal.aborted) toastError(err, "Didn’t delete");
+      if (!ctx.signal.aborted) toastError(err, t("oops.delete"));
     }
     setBusy(btn, false);
     await after(0);
@@ -335,18 +344,18 @@ export async function render(ctx) {
   const figure = (n, name) => html`<div><dt>${name}</dt><dd class="num">${fmtNumber(n)}</dd></div>`;
   // the server says it of one translation
   const MANY = { is: "are", has: "have", names: "name", stands: "stand" };
-  const says = (n, reason) => (n === 1 ? reason : reason.replace(/^\w+/, (verb) => MANY[verb] || verb));
+  const says = (n, reason) => (n === 1 || said(reason) !== reason ? said(reason) : reason.replace(/^\w+/, (verb) => MANY[verb] || verb));
   const paintResult = (sum, files) => {
     const slot = $("[data-result]");
-    const names = files.length === 1 ? files[0].name : plural(files.length, "file");
+    const names = files.length === 1 ? files[0].name : t("memory.files", { n: files.length });
     setHtml(
       slot,
-      html`<section class="tile tile--lang ${sum.error ? "l-coral" : "l-mint"} brought in" aria-label="Import">
-        <div class="set__head"><h2 class="t-head" tabindex="-1">${names}</h2><button type="button" class="btn btn--text btn--icon" data-shut aria-label="Close">${icon("x")}</button></div>
-        ${sum.files ? html`<dl class="tally">${figure(sum.added, "new")}${sum.replaced ? figure(sum.replaced, "changed") : ""}${sum.kept ? figure(sum.kept, "there already") : ""}</dl>` : ""}
-        ${sum.unread.size || sum.unformatted ? html`<ul class="brought__out">${[...sum.unread].map(([reason, n]) => html`<li><b class="num">${fmtNumber(n)}</b> ${says(n, reason)}</li>`)}${sum.unformatted ? html`<li><b class="num">${fmtNumber(sum.unformatted)}</b> came without formatting</li>` : ""}</ul>` : ""}
+      html`<section class="tile tile--lang ${sum.error ? "l-coral" : "l-mint"} brought in" aria-label="${t("do.import")}">
+        <div class="set__head"><h2 class="t-head" tabindex="-1">${names}</h2><button type="button" class="btn btn--text btn--icon" data-shut aria-label="${t("do.close")}">${icon("x")}</button></div>
+        ${sum.files ? html`<dl class="tally">${figure(sum.added, t("files.tally.new"))}${sum.replaced ? figure(sum.replaced, t("files.tally.changed")) : ""}${sum.kept ? figure(sum.kept, t("memory.kept")) : ""}</dl>` : ""}
+        ${sum.unread.size || sum.unformatted ? html`<ul class="brought__out">${[...sum.unread].map(([reason, n]) => html`<li><b class="num">${fmtNumber(n)}</b> ${says(n, reason)}</li>`)}${sum.unformatted ? html`<li>${rich("memory.unformatted", { n: sum.unformatted, b: (words) => html`<b class="num">${words}</b>` })}</li>` : ""}</ul>` : ""}
         ${errorBox({ box: true })}
-        ${sum.kept && !sum.replaces && !sum.error ? html`<button type="button" class="btn btn--lang btn--lg" data-replace>Take the texts of ${files.length === 1 ? "this file" : "these files"}</button>` : ""}
+        ${sum.kept && !sum.replaces && !sum.error ? html`<button type="button" class="btn btn--lang btn--lg" data-replace>${t("memory.replace", { n: files.length })}</button>` : ""}
       </section>`,
     );
     if (sum.error) showErrorBox(slot.querySelector(".oops"), sum.error);
@@ -360,13 +369,13 @@ export async function render(ctx) {
   };
   const send = async (files, { conflict = "keep", btn = chooseBtn } = {}) => {
     if (sending || !files.length) return;
-    if (bar.running) return void toast(`Still ${bar.running.toLowerCase()}`, { type: "info" });
+    if (bar.running) return void toast(still, { type: "info" });
     sending = true;
     const sum = { files: 0, added: 0, replaced: 0, kept: 0, unread: new Map(), unformatted: 0, replaces: conflict === "replace", error: null };
-    setBusy(btn, true, "Importing");
+    setBusy(btn, true, t("doing.importing"));
     try {
       for (const file of files) {
-        if (files.length > 1) setBusy(btn, true, `Importing ${files.indexOf(file) + 1} of ${files.length}`);
+        if (files.length > 1) setBusy(btn, true, t("memory.importing", { n: files.indexOf(file) + 1, all: files.length }));
         try {
           const res = await bring({ name: file.name.slice(0, 200), data: await textOf(file), conflict }, () => !ctx.signal.aborted);
           if (!res) return;
@@ -409,16 +418,16 @@ export async function render(ctx) {
   // ---------- a file out ----------
 
   const save = async (btn, project = null) => {
-    setBusy(btn, true, "Saving");
+    setBusy(btn, true, t("doing.saving"));
     try {
       const text = await apiText(`/v1/memory/export${project ? `?project=${enc(project.slug)}` : ""}`, { signal: ctx.signal });
       const n = text.match(/<tu[\s>]/g)?.length || 0;
-      if (!n) return void toast("Nothing is approved yet", { type: "info", detail: project ? project.name : "" });
+      if (!n) return void toast(t("memory.noneApproved"), { type: "info", detail: project ? project.name : "" });
       const name = `${project ? project.slug : "memory"}.tmx`;
       downloadText(text, name, "application/x-tmx+xml");
-      toast(name, { detail: `${plural(n, "approved text")}` });
+      toast(name, { detail: t("memory.saved", { n }) });
     } catch (err) {
-      if (!ctx.signal.aborted) toastError(err, "Didn’t save");
+      if (!ctx.signal.aborted) toastError(err, t("oops.save"));
     } finally {
       setBusy(btn, false);
     }
@@ -434,11 +443,11 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     openMenu(btn, {
       align: "end",
-      label: "What goes into the file",
+      label: t("memory.what"),
       search: projects.length > 8,
-      searchPlaceholder: "Name",
+      searchPlaceholder: t("word.name"),
       items: [
-        { label: "Everything approved", icon: "library", onSelect: () => save(btn) },
+        { label: t("memory.everything"), icon: "library", onSelect: () => save(btn) },
         ...projects.map((p) => ({ label: p.name, icon: "deck", keywords: p.slug, onSelect: () => save(btn, p) })),
       ],
     });
@@ -465,7 +474,7 @@ export async function render(ctx) {
   const choose = (btn, range) => {
     choice.press(items.find((it) => it.id === btn.closest("[data-id]").dataset.id), range);
     paintChoice();
-    if (range) announce(`${fmtNumber(choice.size)} chosen`);
+    if (range) announce(t("choose.said", { n: choice.size }));
   };
   list.addEventListener("mousedown", (e) => e.shiftKey && e.target.closest("[data-pick]") && e.preventDefault());
   list.addEventListener("keydown", (e) => {
@@ -489,7 +498,7 @@ export async function render(ctx) {
       else if (btn.dataset.action === "pick-shown") {
         choice.flipShown();
         paintChoice();
-        announce(choice.size ? `${fmtNumber(choice.size)} chosen` : "None chosen");
+        announce(choice.size ? t("choose.said", { n: choice.size }) : t("choose.saidNone"));
       } else if ("choose" in btn.dataset) files.click();
       else if ("out" in btn.dataset) openOut(btn);
       else if ("next" in btn.dataset) load("more");

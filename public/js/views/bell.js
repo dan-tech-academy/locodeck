@@ -4,8 +4,9 @@
 // The server counts the texts that wait, which costs it something in a large project. So the number is asked
 // for every few minutes and only while the page can be seen, and the list when somebody opens it.
 import { api, enc, getToken } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { navigate } from "../router.js";
-import { el, fmtNumber, html, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { el, fmtNumber, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, personShape } from "../ui/look.js";
 import { toastError } from "../ui/toast.js";
@@ -32,24 +33,25 @@ export function lineHref(line) {
   return stringsHref(line.project.slug, { q: line.key, open: line.namespace, langs: line.language, thread: line.thread });
 }
 
-const DID = { mention: "named you", reply: "answered", comment: "commented" };
+const DID = { mention: "bell.named", reply: "bell.answered", comment: "bell.commented" };
+const did = (what, by) => html`<span>${rich(what, { who: byWhom(by), b: (words) => html`<b>${words}</b>` })}</span>`;
 const mark = (tag, says = tag) => html`<i class="may__in ${langClass(tag)}" data-tip="${langName({ tag })}">${says}</i>`;
 
 const inside = (line) => {
   if (line.kind === "invite") {
-    return html`${personShape({ name: line.by.name })}<span class="news__say"><span><b>${byWhom(line.by)}</b> invited you</span>${line.projects.length ? html`<span class="news__text">${projectNames(line.projects)}</span>` : ""}<span class="t-label">${timeAgo(line.created_at)}</span></span>`;
+    return html`${personShape({ name: line.by.name })}<span class="news__say">${did("bell.invited", line.by)}${line.projects.length ? html`<span class="news__text">${projectNames(line.projects)}</span>` : ""}<span class="t-label">${timeAgo(line.created_at)}</span></span>`;
   }
   if (line.kind === "strings") {
     const review = line.waiting === "review";
-    return html`<span class="shape s-cookie9 ${review ? "l-mint" : "l-amber"}" aria-hidden="true">${icon(review ? "check-double" : "strings")}</span><span class="news__say"><b>${plural(line.count, "text")} to ${review ? "approve" : "translate"}</b><span class="news__in">${line.languages.map((l) => mark(l.language, `${l.language} ${fmtNumber(l.count)}`))}</span><span class="t-label">${line.project.name}</span></span>`;
+    return html`<span class="shape s-cookie9 ${review ? "l-mint" : "l-amber"}" aria-hidden="true">${icon(review ? "check-double" : "strings")}</span><span class="news__say"><b>${t(review ? "bell.toApprove" : "bell.toTranslate", { n: line.count })}</b><span class="news__in">${line.languages.map((l) => mark(l.language, `${l.language} ${fmtNumber(l.count)}`))}</span><span class="t-label">${line.project.name}</span></span>`;
   }
   return html`${line.by.type === "user" ? personShape({ name: line.by.name || "?" }) : html`<span class="shape s-cookie6" aria-hidden="true">${icon(line.by.type === "api_key" ? "key" : "plug")}</span>`}
-    <span class="news__say"><span><b>${byWhom(line.by)}</b> ${DID[line.kind] || DID.comment}</span>${line.text ? html`<span class="news__text" dir="auto">${line.text}</span>` : ""}<span class="t-label"><span class="news__key">${line.key}</span>${line.language ? mark(line.language) : ""}<span>${line.project.name}, ${timeAgo(line.created_at)}</span></span></span>`;
+    <span class="news__say">${did(DID[line.kind] || DID.comment, line.by)}${line.text ? html`<span class="news__text" dir="auto">${line.text}</span>` : ""}<span class="t-label"><span class="news__key">${line.key}</span>${line.language ? mark(line.language) : ""}<span>${line.project.name}, ${timeAgo(line.created_at)}</span></span></span>`;
 };
 
 const lineMarkup = (line) => html`<li class="news${line.read_at ? "" : " is-new"}" data-id="${line.id}">
-  <a class="news__go" href="${lineHref(line)}">${line.read_at ? "" : html`<span class="sr-only">New: </span>`}${inside(line)}</a>
-  ${line.read_at ? "" : html`<button type="button" class="btn btn--text btn--icon btn--sm" data-read aria-label="Mark as read" data-tip="Mark as read">${icon("check")}</button>`}
+  <a class="news__go" href="${lineHref(line)}">${line.read_at ? "" : html`<span class="sr-only">${t("bell.new")} </span>`}${inside(line)}</a>
+  ${line.read_at ? "" : html`<button type="button" class="btn btn--text btn--icon btn--sm" data-read aria-label="${t("bell.markRead")}" data-tip="${t("bell.markRead")}">${icon("check")}</button>`}
 </li>`;
 
 // ---------- the bell ----------
@@ -65,7 +67,7 @@ export async function readComments(ids) {
 }
 
 export function createBell() {
-  const btn = el(html`<button type="button" class="rail__bell" aria-haspopup="dialog" aria-expanded="false" data-tip="Notifications"><span class="rail__pip">${icon("bell")}</span><b class="num" hidden></b></button>`);
+  const btn = el(html`<button type="button" class="rail__bell" aria-haspopup="dialog" aria-expanded="false" data-tip="${t("toast.label")}"><span class="rail__pip">${icon("bell")}</span><b class="num" hidden></b></button>`);
   let unread = 0;
   // whether that is what the server said, and not only where it begins
   let known = false;
@@ -84,7 +86,7 @@ export function createBell() {
     const count = btn.querySelector("b");
     count.hidden = !unread;
     count.textContent = unread > 99 ? "99+" : String(unread);
-    btn.setAttribute("aria-label", unread ? `Notifications, ${fmtNumber(unread)} unread` : "Notifications");
+    btn.setAttribute("aria-label", unread ? t("bell.unread", { n: unread }) : t("toast.label"));
   };
   const learn = (n) => {
     const more = known ? n - unread : 0;
@@ -107,7 +109,7 @@ export function createBell() {
       const res = await api("/v1/notifications?unread=1&limit=1");
       if (!running || then !== marks || askedBy !== getToken()) return;
       const more = learn(res.unread);
-      if (more > 0) announce(plural(more, "new notification"));
+      if (more > 0) announce(t("bell.fresh", { n: more }));
     } catch {
       // without the number the bell still opens, and the next time asks again
     }
@@ -123,8 +125,8 @@ export function createBell() {
     setHtml(
       find("[data-list]"),
       lines.length
-        ? html`<div class="menu__scroll"><ul>${lines.map(lineMarkup)}</ul>${cursor ? html`<button type="button" class="btn btn--text btn--sm news__more" data-older><span>Older</span></button>` : ""}</div>`
-        : html`<p class="menu__empty">Nothing yet</p>`,
+        ? html`<div class="menu__scroll"><ul>${lines.map(lineMarkup)}</ul>${cursor ? html`<button type="button" class="btn btn--text btn--sm news__more" data-older><span>${t("bell.older")}</span></button>` : ""}</div>`
+        : html`<p class="menu__empty">${t("bell.nothing")}</p>`,
     );
     if (at) find(".menu__scroll").scrollTop = at;
     if (had) find(`.news[data-id="${CSS.escape(had)}"] .news__go`)?.focus({ preventScroll: true });
@@ -149,7 +151,7 @@ export function createBell() {
       await load();
     } catch (err) {
       if (surface && !surface.signal.aborted) {
-        setHtml(find("[data-list]"), html`${errorBox({ box: true, err })}<button type="button" class="btn btn--text news__more" data-again>${icon("refresh-cw")}<span>Try again</span></button>`);
+        setHtml(find("[data-list]"), html`${errorBox({ box: true, err })}<button type="button" class="btn btn--text news__more" data-again>${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button>`);
       }
     }
   };
@@ -174,7 +176,7 @@ export function createBell() {
       if (unread && surface) await load().catch(() => {});
     } catch (err) {
       for (const line of fresh) line.read_at = null;
-      toastError(err, "Didn’t mark as read");
+      toastError(err, t("bell.notMarked"));
       if (surface) paint();
       ask();
     }
@@ -182,9 +184,9 @@ export function createBell() {
 
   const openList = () => {
     surface = openSurface(btn, {
-      label: "Notifications",
+      label: t("toast.label"),
       cls: "bell",
-      body: html`<div class="bell__top"><h2 class="t-title">Notifications</h2><span class="grow"></span><button type="button" class="btn btn--text btn--icon btn--sm" data-all aria-label="Mark all as read" data-tip="Mark all as read" hidden>${icon("check-double")}</button><a class="btn btn--text btn--icon btn--sm" href="#/notifications" aria-label="Notification settings" data-tip="Settings">${icon("settings")}</a></div><div data-list></div>`,
+      body: html`<div class="bell__top"><h2 class="t-title">${t("toast.label")}</h2><span class="grow"></span><button type="button" class="btn btn--text btn--icon btn--sm" data-all aria-label="${t("bell.markAllRead")}" data-tip="${t("bell.markAllRead")}" hidden>${icon("check-double")}</button><a class="btn btn--text btn--icon btn--sm" href="#/notifications" aria-label="${t("bell.settings")}" data-tip="${t("shell.settings")}">${icon("settings")}</a></div><div data-list></div>`,
       onClose: () => (surface = null),
     });
     surface.el.focus({ preventScroll: true });
@@ -206,11 +208,11 @@ export function createBell() {
       if ("read" in pressed.dataset) {
         pressed.closest(".news").querySelector(".news__go").focus({ preventScroll: true });
         read([line]);
-        announce("Read");
+        announce(t("bell.read"));
       } else if ("all" in pressed.dataset) {
         surface.el.focus({ preventScroll: true });
         read();
-        announce("All read");
+        announce(t("bell.allRead"));
       } else if ("again" in pressed.dataset) {
         surface.el.focus({ preventScroll: true });
         first();
@@ -222,7 +224,7 @@ export function createBell() {
           (err) => {
             if (!surface) return;
             setBusy(pressed, false);
-            toastError(err, "Didn’t load");
+            toastError(err, t("oops.load"));
           },
         );
       }

@@ -3,6 +3,7 @@
 // (test/openapi.test.mjs checks both directions). Field limits, enums and status codes mirror the
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
+import { LANGUAGES } from "../public/js/languages.js";
 import { COMMENT_MAX_LENGTH, MAX_ANSWERS } from "./comments.ts";
 import { VERSIONS_KEPT, VERSION_DAYS } from "./delivery/clean.ts";
 import { MAX_BYTES, ROWS_A_DAY } from "./delivery/publish.ts";
@@ -810,7 +811,22 @@ const schemas: Record<SchemaName, JsonObject> = {
     },
   },
   UserProfile: {
-    allOf: [schemaRef("User"), { type: "object", required: ["created_at"], properties: { created_at: TIMESTAMP } }],
+    allOf: [
+      schemaRef("User"),
+      {
+        type: "object",
+        required: ["language", "created_at"],
+        properties: {
+          language: { type: ["string", "null"], description: "The language the dashboard and the emails of this account are in, or null while it is not known." },
+          created_at: TIMESTAMP,
+        },
+      },
+    ],
+  },
+  ProfileUpdateRequest: {
+    type: "object",
+    required: ["language"],
+    properties: { language: { type: "string", enum: Object.keys(LANGUAGES), description: "A language that the dashboard speaks." } },
   },
   SignupRequest: {
     type: "object",
@@ -4895,7 +4911,26 @@ const paths: JsonObject = {
         "200": jsonResponse(
           "The current user.",
           { type: "object", required: ["user"], properties: { user: schemaRef("UserProfile") } },
-          { user: { ...EXAMPLE_USER, created_at: T1 } },
+          { user: { ...EXAMPLE_USER, language: "vi", created_at: T1 } },
+        ),
+      },
+    }),
+    patch: operation({
+      operationId: "updateMe",
+      tag: "Auth",
+      summary: "Change the current user",
+      description: text(
+        "Stores the language of the account, in which it gets its emails and opens the dashboard in a new browser.",
+        "Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("ProfileUpdateRequest", { language: "vi" }),
+      errors: [400],
+      responses: {
+        "200": jsonResponse(
+          "The user as it is now.",
+          { type: "object", required: ["user"], properties: { user: schemaRef("UserProfile") } },
+          { user: { ...EXAMPLE_USER, language: "vi", created_at: T1 } },
         ),
       },
     }),

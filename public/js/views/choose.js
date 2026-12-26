@@ -1,6 +1,7 @@
 // Choosing from a list: one by one, a range with Shift, all that are shown, and everything that a filter
 // finds, also what is not on the page yet. The strings page, the trash and the memory choose with it.
-import { el, fmtNumber, html } from "../ui/dom.js";
+import { rich, t } from "../i18n.js";
+import { el, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 import { announce, share } from "../ui/widgets.js";
@@ -100,7 +101,7 @@ export function paintTopBox(btn, choice, count) {
   const { state, everything } = choice;
   btn.disabled = !count;
   btn.setAttribute("aria-checked", { none: "false", some: "mixed", all: "true" }[state]);
-  btn.setAttribute("aria-label", state === "all" ? "Let go of all" : `Choose ${count === 1 ? "the one" : `all ${count}`} shown`);
+  btn.setAttribute("aria-label", state === "all" ? t("choose.none") : t("choose.shown", { n: count }));
   btn.querySelector(".wave").style.setProperty("--level", state === "all" || everything ? 100 : share(choice.size, count));
 }
 
@@ -114,17 +115,17 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
   const bar = el(html`<section class="dock l-peri" aria-label="${label}" hidden>
     <div class="dock__ask" data-ask hidden></div>
     <div class="dock__row">
-      <p class="dock__n"><b class="num" data-n></b> <span>chosen</span></p>
+      <p class="dock__n" data-chosen></p>
       <button type="button" class="btn btn--lang btn--sm" data-everything hidden></button>
       <div class="dock__acts" data-acts>${acts}</div>
-      <button type="button" class="btn btn--text btn--icon dock__over" data-over aria-label="Let go of all" data-tip="Let go (Esc)">${icon("x")}</button>
+      <button type="button" class="btn btn--text btn--icon dock__over" data-over aria-label="${t("choose.none")}" data-tip="${t("choose.letGo")}">${icon("x")}</button>
     </div>
     <div class="dock__run" data-run hidden>
       ${wave(0)}
       <span class="spinner" aria-hidden="true"></span>
       <p class="dock__say" role="progressbar" aria-valuemin="0"><b data-say></b> <span class="num" data-of></span></p>
       <span class="chip" data-note hidden></span>
-      <button type="button" class="btn btn--lang" data-stop>Stop</button>
+      <button type="button" class="btn btn--lang" data-stop>${t("do.stop")}</button>
     </div>
   </section>`);
   const $ = (sel) => bar.querySelector(sel);
@@ -136,6 +137,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
   signal.addEventListener("abort", () => (height.disconnect(), root.removeProperty("--dock")), { once: true });
   let running = null;
   let shown = 0;
+  let says = "";
 
   const self = {
     el: bar,
@@ -143,15 +145,17 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
     paint({ size, everything, total = 0 }) {
       if (!size && !running) free(bar);
       bar.hidden = !size && !running;
-      $("[data-n]").textContent = everything ? `All ${fmtNumber(size)}` : fmtNumber(size);
+      const marks = { n: size, b: (words) => html`<b class="num" data-n>${words}</b>`, s: (words) => html`<span>${words}</span>` };
+      const count = String(everything ? rich("choose.countAll", marks) : rich("choose.count", marks));
+      if (count !== says) setHtml($("[data-chosen]"), (says = count));
       if (size !== shown && size && !bar.hidden) replay($("[data-n]"), "is-new");
       shown = size;
       const more = $("[data-everything]");
       more.hidden = !total || everything;
       if (total) {
-        more.textContent = `All ${fmtNumber(total)}`;
+        more.textContent = t("choose.all", { n: total });
         // the filter above the list has a button with the same words
-        more.setAttribute("aria-label", `Choose all ${fmtNumber(total)}`);
+        more.setAttribute("aria-label", t("choose.takeAll", { n: total }));
       }
       if (!size) self.close();
     },
@@ -194,7 +198,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
         const level = share(n, of);
         // what is taken back sinks
         water.setProperty("--level", back ? 100 - level : level);
-        $("[data-of]").textContent = of ? `${fmtNumber(n)} of ${fmtNumber(of)}` : "";
+        $("[data-of]").textContent = of ? t("choose.of", { n, all: of }) : "";
         meter.setAttribute("aria-valuemax", String(of));
         meter.setAttribute("aria-valuenow", String(n));
         $("[data-note]").hidden = !note;
@@ -209,7 +213,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
       const end = $("[data-stop]");
       end.hidden = !stop;
       end.disabled = false;
-      end.textContent = "Stop";
+      end.textContent = t("do.stop");
       step(0);
       if (held && stop) end.focus({ preventScroll: true });
       announce(say);
@@ -237,7 +241,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
       // the request that is on its way is still answered
       running.stopped = true;
       btn.disabled = true;
-      btn.textContent = "Stopping";
+      btn.textContent = t("fill.stopping");
     }
   });
   bar.addEventListener("keydown", (e) => {

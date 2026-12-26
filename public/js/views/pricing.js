@@ -7,7 +7,7 @@ import { faqSection, githubButton, siteFoot, siteTop } from "../site.js";
 import { html, on, fmtNumber } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { announce, bones, errorState } from "../ui/widgets.js";
-import { BILLING_HREF, PLAN_SHUT, intervalSwitch, packLabel, packRow, planCard, planFaces, planFigures, planName, priceLabel, priceList, yearlyOff } from "../plans.js";
+import { BILLING_HREF, intervalSwitch, packLabel, packRow, planCard, planFaces, planFigures, planName, planShut, priceLabel, priceList, yearlyOff } from "../plans.js";
 
 const MAX_PEOPLE = 20;
 const PACK_COLORS = ["lime", "mint", "amber"];
@@ -126,7 +126,7 @@ export async function render(ctx) {
       card.querySelector("[data-amount]").textContent = amount;
       card.querySelector("[data-period]").textContent = period;
       card.classList.toggle("is-shut", shut);
-      card.querySelector("[data-do]").innerHTML = String(shut ? PLAN_SHUT : cta(plan, { yearly }));
+      card.querySelector("[data-do]").innerHTML = String(shut ? planShut() : cta(plan, { yearly }));
       const faces = card.querySelector("[data-faces]");
       const wanted = plan.seat_price ? Math.min(people, 5) : 1;
       if (faces && faces.children.length !== wanted) faces.innerHTML = String(planFaces(wanted));

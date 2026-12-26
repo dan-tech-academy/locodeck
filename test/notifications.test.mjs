@@ -4,6 +4,7 @@
 // can fail to go out, and another request can act at a chosen moment.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { emailsTo, waitForEmails } from "./local-emails.mjs";
 import { BASE, call, join, newProject, signUp } from "./strings-api.mjs";
@@ -385,6 +386,28 @@ test("emails: as they go out, with the headers for one press", { skip: NO_SQLITE
   assert.ok(html.includes("&#60;img src=x&#62;") && html.includes(`href="${off}"`), html);
   // no address of anybody
   assert.ok(!/user-\d@example/.test(`${subject}${text}${html}`));
+});
+
+test("emails: in the language of whoever gets them", { skip: NO_SQLITE }, async (t) => {
+  const { sent, write, later, run } = stocked();
+  run("UPDATE users SET language = 'vi' WHERE id = 'user-2'");
+  const ASSETS = { fetch: async ({ url }) => new Response(readFileSync(new URL(`../public${new URL(url).pathname}`, import.meta.url))) };
+  await write("user-1", { key: "a", text: "@User2 @User3 look" });
+  assert.equal(await later(WAITED, { ASSETS }), 2);
+  const to = Object.fromEntries(sent.map((email) => [email.to, email]));
+  assert.equal(to["user-3@example.com"].subject, "You were named in a comment on a");
+  const { subject, text, html } = to["user-2@example.com"];
+  assert.equal(subject, "Bạn được nhắc đến trong bình luận ở a");
+  assert.match(text, /^Core nhắc đến bạn ở a trong Core:\n\n> @User2 @User3 look\n/);
+  assert.ok(html.startsWith('<!doctype html>\n<html lang="vi" dir="ltr">'), html);
+
+  // files that cannot be read cost the language and not the email
+  const said = t.mock.method(console, "error", () => {});
+  run("UPDATE users SET language = 'xx' WHERE id = 'user-2'");
+  await write("user-1", { key: "a", text: "@User2 again" });
+  assert.equal(await later(WAITED, { ASSETS }), 1);
+  assert.equal(sent.at(-1).subject, "You were named in a comment on a");
+  assert.equal(said.mock.callCount(), 0);
 });
 
 test("emails: an instance without https has the link and no header for one press", { skip: NO_SQLITE }, async () => {

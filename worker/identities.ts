@@ -9,6 +9,7 @@
 import { Hono } from "hono";
 import { RECENT_MINUTES, connectedAccounts, createPat, requireSessionUser, signedInRecently } from "./auth.ts";
 import type { ConnectedAccount } from "./auth.ts";
+import { ownLanguageOf } from "./i18n.ts";
 import { checkSignupBudget, limitAuthAttempt } from "./limits.ts";
 import { codeMailer } from "./login-code.ts";
 import type { NewSession } from "./login-code.ts";
@@ -55,7 +56,7 @@ identityRoutes.post("/providers/:provider", async (c) => {
   const id = requireProvider(c.env, c.req.param("provider"));
   await limitAuthAttempt(c, "login");
   const person = await provenPerson(c, id, await jsonObject(c));
-  const session = (await logIn(c.env.DB, id, person)) ?? (await signUp(c.env, id, person));
+  const session = (await logIn(c.env.DB, id, person)) ?? (await signUp(c.env, id, person, ownLanguageOf(c.req)));
   return json(session);
 });
 
@@ -74,7 +75,7 @@ async function logIn(db: D1Database, provider: ProviderId, person: Person): Prom
   return { user, token: pat.token, created: false };
 }
 
-async function signUp(env: Bindings, provider: ProviderId, person: Person): Promise<NewSession> {
+async function signUp(env: Bindings, provider: ProviderId, person: Person, language: string | null): Promise<NewSession> {
   const db = env.DB;
   const { email, name, subject, label } = person;
   if (!email) throw noVerifiedEmail(providerName(provider));
@@ -86,10 +87,10 @@ async function signUp(env: Bindings, provider: ProviderId, person: Person): Prom
   const [made] = await db.batch([
     db
       .prepare(
-        `INSERT INTO users (id, email, name, password_hash) SELECT ?1, ?2, ?3, ''
+        `INSERT INTO users (id, email, name, password_hash, language) SELECT ?1, ?2, ?3, '', ?6
          WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ?4 AND subject = ?5) ON CONFLICT (email) DO NOTHING`,
       )
-      .bind(id, email, name, provider, subject),
+      .bind(id, email, name, provider, subject, language),
     ...(billingEnabled(env) ? accountPlanInserts(db, id) : []),
     db
       .prepare("INSERT INTO identities (provider, subject, user_id, label, created_at) SELECT ?1, ?2, id, ?4, ?5 FROM users WHERE id = ?3")

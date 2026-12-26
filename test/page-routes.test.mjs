@@ -1,6 +1,7 @@
 // The routes of the public pages (worker/pages/routes.ts) with settings the test servers do not have:
 // another address, an operator whose name holds markup, a payment provider that does not answer. They
 // run in this process, so no server is needed; test/public-pages.test.mjs has the pages as sent.
+import "./speak.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

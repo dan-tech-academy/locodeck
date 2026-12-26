@@ -1,6 +1,7 @@
 // Small reusable widgets rendered as markup: copy buttons, code, empty and error states, chips,
 // switches, and buttons that ask "Sure?". Global behaviour (copy, tooltips) is installed once
 // through installGlobalUi().
+import { speaks, t } from "../i18n.js";
 import { html, raw, esc, nextId } from "./dom.js";
 import { icon } from "./icons.js";
 import { BILLING_HREF, isPlanLimit, planLimitTitle, planLimitActionLabel } from "../plans.js";
@@ -43,7 +44,7 @@ export function setBusy(btn, busy, label = "") {
 const ARM_MS = 350;
 const asked = new WeakMap();
 
-export function sure(btn, what = "", ask = "Sure?") {
+export function sure(btn, what = "", ask = t("sure.ask")) {
   const before = asked.get(btn);
   if (before) {
     if (Date.now() - before.at < ARM_MS) return false;
@@ -66,7 +67,7 @@ export function sure(btn, what = "", ask = "Sure?") {
   btn.classList.add("is-armed");
   if (text) text.textContent = ask;
   if (what || label) btn.setAttribute("aria-label", `${ask} ${what || label}`);
-  announce(`${ask} Press again to confirm`);
+  announce(t("sure.again", { ask }));
   btn.addEventListener("blur", takeBack, { signal: away.signal });
   btn.addEventListener(
     "keydown",
@@ -99,7 +100,7 @@ export function unask(btn) {
 
 // ---------- copy ----------
 
-export function copyButton(text, { label = "Copy", size = "", variant = "text", withLabel = false } = {}) {
+export function copyButton(text, { label = t("do.copy"), size = "", variant = "text", withLabel = false } = {}) {
   return html`<button type="button" class="btn btn--${variant}${size ? ` btn--${size}` : ""}${withLabel ? "" : " btn--icon"} copy-btn" data-copy="${text}" aria-label="${label}" ${withLabel ? "" : html`data-tip="${label}"`}>${icon("copy")}${withLabel ? html`<span>${label}</span>` : ""}</button>`;
 }
 
@@ -171,7 +172,7 @@ export function highlight(code, lang) {
 
 // Code with its copy button inside. A single line stands in a pill; `tall` keeps the lines of a
 // longer one.
-export function codeBlock(code, { lang = "shell", label = "Copy", tall = code.includes("\n") } = {}) {
+export function codeBlock(code, { lang = "shell", label = t("do.copy"), tall = code.includes("\n") } = {}) {
   return html`<div class="cmd${tall ? " cmd--tall" : ""}"><pre class="codebox" tabindex="0"><code>${raw(highlight(code, lang))}</code></pre>${copyButton(code, { label })}</div>`;
 }
 
@@ -196,7 +197,7 @@ export function isSeatSuspended(err) {
 }
 
 const retryButton = (loud) =>
-  html`<button type="button" class="btn btn--lg${loud ? " btn--primary" : ""}" data-action="retry">${icon("refresh-cw")}<span>Try again</span></button>`;
+  html`<button type="button" class="btn btn--lg${loud ? " btn--primary" : ""}" data-action="retry">${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button>`;
 
 export function errorState(err, { retry = true, page = false } = {}) {
   if (isSeatSuspended(err)) {
@@ -205,9 +206,9 @@ export function errorState(err, { retry = true, page = false } = {}) {
       icon: "lock",
       shape: "cookie12",
       palette: "off",
-      title: "Access paused",
-      text: err.message || "The project's owner has fewer seats than people on the team.",
-      actions: html`<a class="btn btn--primary btn--lg" href="#/projects">Go to projects</a>${retry ? retryButton(false) : ""}`,
+      title: t("paused.title"),
+      text: err.message || t("paused.seats"),
+      actions: html`<a class="btn btn--primary btn--lg" href="#/projects">${t("paused.go")}</a>${retry ? retryButton(false) : ""}`,
     });
   }
   const limited = isPlanLimit(err);
@@ -216,8 +217,8 @@ export function errorState(err, { retry = true, page = false } = {}) {
     icon: limited ? "credit-card" : "alert-triangle",
     shape: "sunny",
     palette: limited ? "amber" : "",
-    title: limited ? planLimitTitle(err) : "Didn’t load",
-    text: err?.message || "Unknown error",
+    title: limited ? planLimitTitle(err) : t("oops.load"),
+    text: err?.message || t("oops.unknown"),
     actions: html`${limited ? upgradeAction({ size: "lg", label: planLimitActionLabel(err) }) : ""}${retry ? retryButton(!limited) : ""}`,
   });
 }
@@ -227,13 +228,13 @@ export function errorState(err, { retry = true, page = false } = {}) {
 // The way out of every plan_limit refusal: the Plan page, where the account upgrades, buys
 // credits or adds seats. Every place that shows an API error offers it through errorState(),
 // errorDetail(), the dialog error and toastError(), so no view has to know about plans.
-export function upgradeAction({ size = "sm", label = "Upgrade" } = {}) {
+export function upgradeAction({ size = "sm", label = t("do.upgrade") } = {}) {
   return html`<a class="btn btn--primary${size ? ` btn--${size}` : ""}" href="${BILLING_HREF}">${label}</a>`;
 }
 
 // What an error box or a short inline line says. A plan_limit error also gets the way to the plan
 // page.
-export function errorDetail(err, { inline = false, fallback = "Something went wrong. Try again." } = {}) {
+export function errorDetail(err, { inline = false, fallback = t("oops.again") } = {}) {
   const message = typeof err === "string" ? err : err?.message || fallback;
   if (!isPlanLimit(err)) return html`${message}`;
   const label = planLimitActionLabel(err);
@@ -274,7 +275,7 @@ export const fieldError = (field, message) => Object.assign(new Error(message), 
 
 // Lines that swim while something loads.
 export function bones(n = 3) {
-  return html`<div class="bones" role="status" aria-label="Loading">${Array.from({ length: n }, () => raw("<i></i>"))}</div>`;
+  return html`<div class="bones" role="status" aria-label="${t("doing.loading")}">${Array.from({ length: n }, () => raw("<i></i>"))}</div>`;
 }
 
 // ---------- shares and chips ----------
@@ -354,16 +355,17 @@ export function installGlobalUi() {
     if (!b) return;
     e.preventDefault();
     const ok = await copyText(b.getAttribute("data-copy") || "");
-    const label = b.getAttribute("aria-label") || "Copy";
+    if (!speaks()) return;
+    const label = b.getAttribute("aria-label") || t("do.copy");
     const idle = b.innerHTML;
     if (ok) {
       b.dataset.copied = "true";
-      b.setAttribute("data-tip", "Copied");
+      b.setAttribute("data-tip", t("copy.done"));
       b.querySelector(".icon")?.replaceWith(document.createRange().createContextualFragment(String(icon("check"))));
-      announce("Copied to clipboard");
+      announce(t("copy.said"));
       if (tipFor === b) showTip(b);
     } else {
-      announce("Copy failed. Select the text and copy it manually.");
+      announce(t("copy.byHand"));
     }
     setTimeout(() => {
       if (!b.isConnected) return;

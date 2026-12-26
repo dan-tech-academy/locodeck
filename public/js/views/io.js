@@ -1,8 +1,9 @@
 // Files: a file goes in on one side and comes out on the other. What a file is stands there before anything
 // is written, and what comes out before it is saved. Whoever writes in no language only takes files out.
 import { api, projectPath, enc } from "../api.js";
+import { t } from "../i18n.js";
 import { baseLanguage } from "../session.js";
-import { debounce, downloadText, esc, fmtNumber, html, plural, setHtml } from "../ui/dom.js";
+import { debounce, downloadText, esc, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { copyButton, errorBox, highlight, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
@@ -42,16 +43,16 @@ function press(group, btn) {
   for (const b of group.querySelectorAll("[aria-pressed]")) b.setAttribute("aria-pressed", String(b === btn));
 }
 
-const bar = (slug) => pageBar({ title: "Files", actions: html`<a class="btn btn--block btn--lg" href="#/p/${enc(slug)}/delivery">${icon("send")}<span>Delivery</span></a>` });
+const bar = (slug) => pageBar({ title: t("shell.files"), actions: html`<a class="btn btn--block btn--lg" href="#/p/${enc(slug)}/delivery">${icon("send")}<span>${t("delivery.title")}</span></a>` });
 
 export async function render(ctx) {
   const { slug } = ctx.params;
-  ctx.setTitle("Files");
+  ctx.setTitle(t("shell.files"));
   setHtml(ctx.root, html`${bar(slug)}<div class="io"><div class="tile bone"></div><div class="tile bone"></div></div>`);
   const loaded = await openProject(ctx);
   if (!loaded) return;
   const [project] = loaded;
-  ctx.setTitle("Files", project.name);
+  ctx.setTitle(t("shell.files"), project.name);
   const base = baseLanguage(project);
   const languages = [base, ...project.languages.filter((l) => l !== base)].filter(Boolean);
   // where a file can go in
@@ -65,13 +66,13 @@ export async function render(ctx) {
     html`${bar(slug)}
       <div class="io${mine.length ? "" : " io--out"}">
         ${mine.length ? html`<form class="tile tile--lang l-peri drop" data-in novalidate></form>` : ""}
-        <section class="tile out" aria-label="Take out">
-          <div class="out__top"><h2 class="t-display">Take out</h2><div data-out-langs></div></div>
-          <div class="codebox" role="region" tabindex="0" aria-label="What the file holds" data-body></div>
+        <section class="tile out" aria-label="${t("files.out")}">
+          <div class="out__top"><h2 class="t-display">${t("files.out")}</h2><div data-out-langs></div></div>
+          <div class="codebox" role="region" tabindex="0" aria-label="${t("files.body")}" data-body></div>
           ${formatPicker("json")}
-          <div class="out__only"><div class="group" role="group" aria-label="Texts">${OUT_STATES.map((s) => html`<button type="button" class="btn" data-state="${s.id}" aria-pressed="${String(!s.id)}">${icon(s.icon)}<span>${s.name}</span></button>`)}</div>
-            <label class="mini-field">Namespace<input name="namespace" placeholder="all" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" data-out-ns /></label>
-            <button type="button" class="btn btn--sm" data-out-tags aria-haspopup="dialog" aria-expanded="false">${icon("tag")}<span>Tags</span></button><span class="out__held" data-out-held></span></div>
+          <div class="out__only"><div class="group" role="group" aria-label="${t("files.texts")}">${OUT_STATES.map((s) => html`<button type="button" class="btn" data-state="${s.id}" aria-pressed="${String(!s.id)}">${icon(s.icon)}<span>${s.name}</span></button>`)}</div>
+            <label class="mini-field">${t("word.namespace")}<input name="namespace" placeholder="${t("files.allNamespaces")}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" data-out-ns /></label>
+            <button type="button" class="btn btn--sm" data-out-tags aria-haspopup="dialog" aria-expanded="false">${icon("tag")}<span>${t("word.tags")}</span></button><span class="out__held" data-out-held></span></div>
           ${errorBox({ box: true, attrs: "data-out-oops" })}
           <div class="row"><button type="button" class="btn btn--primary btn--lg" data-save disabled>${icon("download")}<span data-file></span></button><span data-command></span><span class="out__left" data-out-left></span></div>
         </section>
@@ -92,22 +93,22 @@ export async function render(ctx) {
   const look = fileLook({ slug, mine: () => mine, shut: () => shut, namespace: () => namespace, createKeys, signal: ctx.signal, paint: () => paintLook() });
 
   const pad = (inside, shape) =>
-    html`<button type="button" class="drop__pad" data-choose aria-label="Choose a file"><span class="shape s-${shape}">${inside}</span></button>`;
+    html`<button type="button" class="drop__pad" data-choose aria-label="${t("files.chooseOne")}"><span class="shape s-${shape}">${inside}</span></button>`;
 
   const paintIdle = () =>
     setHtml(
       into,
-      html`${wave(26, "xl")}<h2 class="t-display">Drop in</h2>${pad(icon("upload"), "arch")}
-        <div class="row"><button type="button" class="btn btn--lang btn--lg" data-choose>Choose file</button><span class="t-label drop__kinds">${KINDS.join(", ")}</span></div>${fileInput}`,
+      html`${wave(26, "xl")}<h2 class="t-display">${t("files.in")}</h2>${pad(icon("upload"), "arch")}
+        <div class="row"><button type="button" class="btn btn--lang btn--lg" data-choose>${t("files.choose")}</button><span class="t-label drop__kinds">${KINDS.join(", ")}</span></div>${fileInput}`,
     );
   const paintReady = () =>
     setHtml(
       into,
       html`${wave(26, "xl")}<h2 class="t-head drop__name" tabindex="-1">${look.file.name}</h2>${pad(html`<b data-short></b>`, "cookie4")}
         <div class="stack"><div data-look></div>
-          <label class="mini-field">Namespace<input name="namespace" value="${namespace}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+          <label class="mini-field">${t("word.namespace")}<input name="namespace" value="${namespace}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
           ${errorBox({ box: true })}
-          <div class="row"><button type="submit" class="btn btn--lang btn--lg"><span data-as></span></button><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${fileInput}`,
+          <div class="row"><button type="submit" class="btn btn--lang btn--lg"><span data-as></span></button><button type="button" class="btn btn--text btn--lg" data-reset>${t("files.another")}</button></div></div>${fileInput}`,
     );
   // what is known of the file, each time that something about it changes
   function paintLook() {
@@ -122,9 +123,9 @@ export async function render(ctx) {
     const figure = (n, name) => html`<div><dt>${name}</dt><dd class="num">${fmtNumber(n)}</dd></div>`;
     setHtml(
       into,
-      html`${wave(100, "xl")}<h2 class="t-display" tabindex="-1">${plural(res.total_entries, "string")} in</h2>${pad(icon("check"), "cookie12")}
-        <div class="stack"><dl class="tally">${figure(res.inserted, "new")}${figure(res.updated, "changed")}${figure(res.unchanged, "same")}${res.skipped ? figure(res.skipped, "not in the project") : ""}${res.created_keys && res.created_keys !== res.inserted ? figure(res.created_keys, res.created_keys === 1 ? "key added" : "keys added") : ""}${res.languages > 1 ? figure(res.languages, "languages") : ""}</dl>${leftOutNote(res.left_out)}
-          <div class="row"><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">See strings</a><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${fileInput}`,
+      html`${wave(100, "xl")}<h2 class="t-display" tabindex="-1">${t("bring.done", { n: res.total_entries })}</h2>${pad(icon("check"), "cookie12")}
+        <div class="stack"><dl class="tally">${figure(res.inserted, t("files.tally.new"))}${figure(res.updated, t("files.tally.changed"))}${figure(res.unchanged, t("files.tally.same"))}${res.skipped ? figure(res.skipped, t("files.tally.notThere")) : ""}${res.created_keys && res.created_keys !== res.inserted ? figure(res.created_keys, t("files.tally.keys", { n: res.created_keys })) : ""}${res.languages > 1 ? figure(res.languages, t("files.tally.languages")) : ""}</dl>${leftOutNote(res.left_out)}
+          <div class="row"><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">${t("files.see")}</a><button type="button" class="btn btn--text btn--lg" data-reset>${t("files.another")}</button></div></div>${fileInput}`,
     );
     into.querySelector("h2").focus({ preventScroll: true });
   };
@@ -181,7 +182,7 @@ export async function render(ctx) {
     const water = into.querySelector(".wave").style;
     const tags = look.tags();
     showErrorBox(oops, null);
-    setBusy(btn, true, "Importing");
+    setBusy(btn, true, t("doing.importing"));
     hold(true);
     water.setProperty("--level", 40);
     try {
@@ -215,7 +216,7 @@ export async function render(ctx) {
   const outOops = $("[data-out-oops]");
   const paintDeck = () => {
     const { many } = formatOf(out.format);
-    setHtml($("[data-out-langs]"), many ? deck(languages, (tag) => out.many.has(tag), "Languages to take out") : deck(languages, (tag) => tag === out.tag, "Language to take out"));
+    setHtml($("[data-out-langs]"), many ? deck(languages, (tag) => out.many.has(tag), t("files.outLanguages")) : deck(languages, (tag) => tag === out.tag, t("files.outLanguage")));
   };
   paintDeck();
   // The languages asked for: one tag, a list of some, or null for all that there are.
@@ -252,7 +253,7 @@ export async function render(ctx) {
     const { data, left_out: leftOut = [] } = kept.get(body.dataset.query);
     const lines = data.split("\n");
     setHtml($("[data-out-left]"), leftOutNote(leftOut));
-    const more = lines.length > SHOWN_LINES ? `\n<i>${esc(`${fmtNumber(lines.length - SHOWN_LINES)} more lines`)}</i>` : "";
+    const more = lines.length > SHOWN_LINES ? `\n<i>${esc(t("files.moreLines", { n: lines.length - SHOWN_LINES }))}</i>` : "";
     const { bytes, ext } = formatOf(out.format);
     body.innerHTML = (bytes ? String(sheet(data, SHOWN_LINES)) : highlight(lines.slice(0, SHOWN_LINES).join("\n"), /json|xcstrings|arb/.test(ext) ? "json" : "")) + more;
   };
@@ -276,7 +277,7 @@ export async function render(ctx) {
     body.dataset.query = query;
     setHtml($("[data-out-held]"), html`${filterChips(out.tagged)}`);
     setHtml($("[data-out-left]"), "");
-    setHtml($("[data-command]"), copyButton(command(), { label: "Copy command", withLabel: true, variant: "text", size: "lg" }));
+    setHtml($("[data-command]"), copyButton(command(), { label: t("files.copyCommand"), withLabel: true, variant: "text", size: "lg" }));
     showErrorBox(outOops, null);
     paintSave();
     if (!kept.has(query)) {

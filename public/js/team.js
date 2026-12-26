@@ -1,7 +1,7 @@
 // Team helpers shared by the team, invites, projects and settings views: labels built from the
 // role, owner and project fields of the API. They only build strings, so they also run in Node for
 // tests.
-import { plural } from "./ui/dom.js";
+import { t } from "./i18n.js";
 
 // A project the signed-in user works in as a member of its owner's team. Projects listed before
 // teams existed carry no role and are the user's own.
@@ -16,9 +16,9 @@ export function ownedProjects(projects) {
 
 // "Owner", or "Member, owned by Dan" for a project shared with the user.
 export function roleLabel(project) {
-  if (!isMemberProject(project)) return "Owner";
+  if (!isMemberProject(project)) return t("team.owner");
   const owner = String(project.owner?.name ?? "").trim();
-  return owner ? `Member, owned by ${owner}` : "Member";
+  return owner ? t("team.memberOf", { owner }) : t("team.member");
 }
 
 // The ID of a project whose name another one in the list has too, which is what tells the two apart;
@@ -28,15 +28,19 @@ export function twinId(project, projects) {
   return projects.some((p) => p.slug !== project.slug && name(p) === name(project)) ? project.slug : "";
 }
 
+// What the server calls people who are gone (worker/core.ts, worker/mentions.ts): no name, but words of ours.
+const GONE = { "Deleted account": "word.deletedAccount", "Former member": "word.formerMember", someone: "word.someone" };
+export const nameSaid = (name) => (Object.hasOwn(GONE, name) ? t(GONE[name]) : String(name ?? "").trim());
+
 // A person as a list shows them: their name, or their email when they have no name.
 export function personLabel(person) {
-  return String(person?.name ?? "").trim() || String(person?.email ?? "").trim() || "Someone";
+  return String(person?.name ?? "").trim() || String(person?.email ?? "").trim() || t("word.someone");
 }
 
 // "app-mobile, web" from [{ slug, name }], by name; "No projects" for none.
 export function projectNames(projects) {
   const names = (Array.isArray(projects) ? projects : []).map((p) => String(p?.name || p?.slug || "").trim()).filter(Boolean);
-  return names.length ? names.join(", ") : "No projects";
+  return names.length ? names.join(", ") : t("team.noProjects");
 }
 
 // The link the owner sends an invited person: the API's `url`, which holds the invite's secret.
@@ -60,20 +64,21 @@ export function invitePage(id, token = "") {
 // "Dan invited you to 2 projects", for an invite of GET /v1/invites.
 export function inviteTitle(invite) {
   const count = Array.isArray(invite?.projects) ? invite.projects.length : 0;
-  return `${personLabel(invite?.owner)} invited you to ${count ? plural(count, "project") : "their team"}`;
+  const who = personLabel(invite?.owner);
+  return count ? t("team.invitedTo", { who, n: count }) : t("team.invitedToTeam", { who });
 }
 
 // "Created by Ana" for a project API key or webhook a member of the owner's team created; empty for
 // one the owner created, or one from before creators were recorded.
 export function creatorLabel(item) {
-  const name = String(item?.created_by?.name ?? "").trim();
-  return name ? `Created by ${name}` : "";
+  const name = nameSaid(item?.created_by?.name);
+  return name ? t("team.createdBy", { name }) : "";
 }
 
 // Why a paused key or webhook does nothing: the member who created it has no access to the project
 // now. `what` is "key" or "webhook".
 export function pausedReason(item, what) {
-  const who = String(item?.created_by?.name ?? "").trim() || "the person who created it";
-  const effect = what === "key" ? "Requests with it are refused" : "Nothing is delivered to it";
-  return `${effect} while ${who} has no access to this project.`;
+  const who = nameSaid(item?.created_by?.name);
+  if (who) return t(what === "key" ? "team.paused.key" : "team.paused.webhook", { who });
+  return t(what === "key" ? "team.paused.keyNobody" : "team.paused.webhookNobody");
 }

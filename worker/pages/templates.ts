@@ -1,6 +1,7 @@
 // How a page of site/ looks. Each kind has a layout and a color: a format or a feature opens with its
 // sample or its picture, a comparison with both prices and the reasons, a docs page stands beside the menu, and
 // a guide reads as one column.
+import "../i18n.ts";
 import { html, raw, esc } from "../../public/js/ui/dom.js";
 import { icon } from "../../public/js/ui/icons.js";
 import { langShape } from "../../public/js/ui/look.js";

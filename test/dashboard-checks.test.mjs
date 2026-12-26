@@ -1,6 +1,7 @@
 // The checks in the dashboard: what they found under a text and how it is put right there, the filter for
 // them, the page that counts them by kind, reading by AI with a stand-in for the model, and their settings.
 // What needs no page runs in Node, the rest in Chromium (test/browser-dashboard.mjs).
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { call } from "./strings-api.mjs";

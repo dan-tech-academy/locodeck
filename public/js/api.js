@@ -1,5 +1,8 @@
 // Thin fetch wrappers for the locodeck REST API (/v1). The token is a user PAT kept in
 // localStorage. Errors carry { status, code, details } from the API error envelope.
+import { ownLanguage, t } from "./i18n.js";
+import { inOwnWords } from "./errors.js";
+
 const TOKEN_KEY = "locodeck_token";
 let unauthorizedHandler = null;
 let refusedHandler = null;
@@ -41,18 +44,24 @@ export class ApiError extends Error {
 export const isRefused = (err) => err?.status === 403 && Boolean(err.details?.permission);
 
 function authHeaders(extra = {}) {
-  const t = getToken();
-  return { ...(t ? { authorization: `Bearer ${t}` } : {}), ...extra };
+  const token = getToken();
+  // An account gets this language, and so do the emails that a request causes. Without one the browser says
+  // itself what it asks for.
+  const language = ownLanguage();
+  return { ...(language ? { "accept-language": language } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra };
 }
 
 // `token` is what the request was sent with: by now this browser may have signed in again.
 async function toError(res, token) {
   const j = await res.json().catch(() => null);
-  const e = new ApiError(j?.error?.message || `Request failed (HTTP ${res.status})`, {
+  const said = j?.error?.message;
+  const e = new ApiError(said ? await inOwnWords(said) : t("oops.request", { status: String(res.status) }), {
     status: res.status,
     code: j?.error?.code || "http",
     details: j?.error?.details,
   });
+  // as the server wrote it, for whoever looks for something in it
+  e.said = said;
   if (res.status === 401 && token && token === getToken() && unauthorizedHandler) unauthorizedHandler(e);
   return e;
 }
@@ -62,7 +71,7 @@ async function send(path, init) {
     return await fetch(path, init);
   } catch (e) {
     if (e?.name === "AbortError") throw e;
-    throw new ApiError("Cannot reach the server. Check your connection and try again.", { code: "network" });
+    throw new ApiError(t("oops.network"), { code: "network" });
   }
 }
 

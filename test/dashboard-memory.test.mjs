@@ -1,6 +1,7 @@
 // The memory in the dashboard: what it has beside a string, what it filled by itself, what AI read for a text,
 // and the page of the account with the translations from files. What needs no page runs in Node, the rest in
 // Chromium (test/browser-dashboard.mjs).
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

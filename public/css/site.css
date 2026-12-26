@@ -3,7 +3,7 @@
  * (let an app in, same code, join a team, delete the account).
  */
 
-.view--bare { min-height: 100dvh; padding: var(--gap); }
+.view--bare { min-height: calc(100dvh - var(--foot, 0px)); padding: var(--gap); }
 .view--bare .tile { padding: var(--pad); border-radius: var(--r-xxl); }
 
 .site { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
@@ -16,6 +16,8 @@
 
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 16px 16px; color: var(--on-surface-variant); }
 .foot > span:first-child { margin-inline-end: auto; font-weight: 600; }
+#app:has(> .foot--bare) { --foot: 52px; }
+.foot--bare { justify-content: flex-end; height: var(--foot); margin-top: calc(-1 * var(--gap)); padding-block: 0; }
 
 /* what only someone signed in sees, and what only a visitor does (index.html, js/api.js) */
 :root:not([data-signed-in]) .when-in, :root[data-signed-in] .when-out { display: none; }
@@ -208,7 +210,7 @@
 
 /* ---------- sign up, log in, a new password ---------- */
 
-.gate { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 7fr); align-items: stretch; gap: var(--gap); min-height: calc(100dvh - 2 * var(--gap)); }
+.gate { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 7fr); align-items: stretch; gap: var(--gap); min-height: calc(100dvh - 2 * var(--gap) - var(--foot, 0px)); }
 .view--bare .gate__form { display: flex; flex-direction: column; align-items: stretch; justify-content: space-between; gap: 32px; padding: 36px 48px; }
 .gate__form > .logo { align-self: flex-start; }
 .auth { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; width: 100%; max-width: 500px; }
@@ -258,7 +260,7 @@
 
 /* ---------- pages that ask one question ---------- */
 
-.ask { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: stretch; gap: var(--gap); min-height: calc(100dvh - 2 * var(--gap)); }
+.ask { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: stretch; gap: var(--gap); min-height: calc(100dvh - 2 * var(--gap) - var(--foot, 0px)); }
 .ask__say { display: flex; flex-direction: column; align-items: stretch; gap: 32px; }
 .ask__say > .logo { align-self: flex-start; }
 .ask__q { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin-block: auto; }

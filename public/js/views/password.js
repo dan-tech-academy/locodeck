@@ -1,6 +1,7 @@
 // A lost password: #/forgot emails a link, #/reset?token=... is where the link leads and sets the
 // new one, which signs in here and logs the account out everywhere else.
 import { api, setToken } from "../api.js";
+import { rich, t } from "../i18n.js";
 import { navigate } from "../router.js";
 import { clearSession, getAuthConfig } from "../session.js";
 import { html } from "../ui/dom.js";
@@ -11,20 +12,20 @@ import { emailField, emailProblem, fieldError, legalLinks, markField, markPage, 
 export async function render(ctx) {
   const reset = ctx.route.pattern === "/reset";
   const token = ctx.query.get("token") || "";
-  ctx.setTitle(reset ? "New password" : "Reset password");
+  ctx.setTitle(t(reset ? "password.new" : "password.reset"));
   const [config, legal] = await Promise.all([getAuthConfig(), legalLinks()]);
   if (ctx.signal.aborted) return;
 
-  const foot = html`<a class="btn btn--text btn--sm" href="#/login">Log in</a>${legal}`;
+  const foot = html`<a class="btn btn--text btn--sm" href="#/login">${t("do.logIn")}</a>${legal}`;
   const page = (body, look) => markPage(ctx, body, { ...look, foot });
   const say = (title, text, action, look) => sayPage(ctx, { title, text, action, ...look, foot });
-  const askAgain = html`<a class="btn btn--primary btn--xl btn--wide" href="#/forgot">Get a new link</a>`;
-  const expired = () => say("This link is used up.", "It works once, for one hour.", askAgain, { palette: "off", glyph: "clock", shape: "cookie12" });
+  const askAgain = html`<a class="btn btn--primary btn--xl btn--wide" href="#/forgot">${t("password.newLink")}</a>`;
+  const expired = () => say(t("password.expired.title"), t("password.expired.text"), askAgain, { palette: "off", glyph: "clock", shape: "cookie12" });
 
   if (reset) {
     if (!token) return expired();
     const slot = page(
-      html`<form class="auth" novalidate><h1 class="t-display">New password.</h1>${passwordField({ label: "New password", fresh: true })}${fieldError("password")}${errorBox({ attrs: "data-form-error" })}<button type="submit" class="btn btn--primary btn--xl btn--wide">Save</button></form>`,
+      html`<form class="auth" novalidate><h1 class="t-display">${t("password.newTitle")}</h1>${passwordField({ label: t("password.new"), fresh: true })}${fieldError("password")}${errorBox({ attrs: "data-form-error" })}<button type="submit" class="btn btn--primary btn--xl btn--wide">${t("do.save")}</button></form>`,
       { palette: "mint", glyph: "lock", shape: "cookie6" },
     );
     const form = slot.querySelector("form");
@@ -38,12 +39,12 @@ export async function render(ctx) {
         e.preventDefault();
         if (!markField(form, password, newPasswordProblem(password.value))) return password.focus();
         showErrorBox(form.querySelector("[data-form-error]"), null);
-        setBusy(submit, true, "Saving");
+        setBusy(submit, true, t("doing.saving"));
         try {
           const res = await api("/v1/auth/password/reset", { method: "POST", body: { token, password: password.value } });
           clearSession();
           setToken(res.token);
-          toast("Password saved", { detail: "You are logged out everywhere else." });
+          toast(t("password.saved"), { detail: t("password.savedText") });
           navigate("#/projects", { replace: true });
         } catch (err) {
           if (ctx.signal.aborted) return;
@@ -61,7 +62,7 @@ export async function render(ctx) {
   }
 
   if (!config.password_reset) {
-    say("No email here.", "This copy of locodeck cannot send a link. Ask the person who runs it.", html`<a class="btn btn--primary btn--xl btn--wide" href="#/login">Log in</a>`, {
+    say(t("password.noEmail.title"), t("password.noEmail.text"), html`<a class="btn btn--primary btn--xl btn--wide" href="#/login">${t("do.logIn")}</a>`, {
       palette: "off",
       glyph: "mail",
       shape: "cookie12",
@@ -70,7 +71,7 @@ export async function render(ctx) {
   }
 
   const slot = page(
-    html`<form class="auth" novalidate><h1 class="t-display">Lost your password?</h1>${emailField(typed.email)}${fieldError("email")}${errorBox({ attrs: "data-form-error" })}<button type="submit" class="btn btn--primary btn--xl btn--wide">Email me a link</button></form>`,
+    html`<form class="auth" novalidate><h1 class="t-display">${t("password.lost")}</h1>${emailField(typed.email)}${fieldError("email")}${errorBox({ attrs: "data-form-error" })}<button type="submit" class="btn btn--primary btn--xl btn--wide">${t("password.send")}</button></form>`,
     { palette: "sky", glyph: "mail", shape: "square" },
   );
   const form = slot.querySelector("form");
@@ -91,13 +92,13 @@ export async function render(ctx) {
       e.preventDefault();
       if (!markField(form, email, emailProblem(email.value))) return email.focus();
       showErrorBox(form.querySelector("[data-form-error]"), null);
-      setBusy(submit, true, "Sending");
+      setBusy(submit, true, t("doing.sending"));
       const address = email.value.trim();
       try {
         await api("/v1/auth/password/forgot", { method: "POST", body: { email: address } });
         if (ctx.signal.aborted) return;
         // the same answer for every address, so nobody learns who has an account
-        say("Check your email.", html`If <strong>${address}</strong> has an account, a link is on its way. It works once, for one hour.`, "", {
+        say(t("emailCode.checkInbox"), rich("password.sent", { email: address, b: (words) => html`<strong>${words}</strong>` }), "", {
           palette: "mint",
           glyph: "mail",
           shape: "sunny",

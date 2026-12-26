@@ -1,6 +1,7 @@
 // Files in and out of the dashboard: what a file is before anything is written, a request for each language
 // and each part of it, and what comes out in every format. The pages are driven in Chromium through
 // Playwright (test/browser-dashboard.mjs) and are skipped without it.
+import "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FILE_FORMATS, fileFormat } from "../worker/formats/index.ts";

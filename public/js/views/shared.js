@@ -1,8 +1,9 @@
 // What several project views share: names of languages, the languages to pick from, filling with machine
 // translation, and loading the project a page is about.
 import { api, projectPath, enc } from "../api.js";
+import { dateLocale, language, t } from "../i18n.js";
 import { getProject, ensureListed, invalidateProject } from "../session.js";
-import { fmtNumber, fold, html, plural, setHtml, slugify } from "../ui/dom.js";
+import { fold, html, setHtml, slugify } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape } from "../ui/look.js";
 import { coverageParts, emptyState } from "../ui/widgets.js";
@@ -12,34 +13,35 @@ import { outcome } from "./undo.js";
 
 // ---------- names ----------
 
-const inEnglish = names("en");
-
+const namesIn = new Map();
 function names(locale) {
   try {
-    return new Intl.DisplayNames([locale], { type: "language" });
+    if (!namesIn.has(locale)) namesIn.set(locale, new Intl.DisplayNames([locale], { type: "language" }));
+    return namesIn.get(locale);
   } catch {
     return null;
   }
 }
 
-// "Vietnamese" for vi; the tag itself when it stands for no known language.
-export function languageName(tag) {
+// "Vietnamese" for vi, in the language of the page or in `locale`; the tag itself when it stands for no
+// known language.
+export function languageName(tag, locale = language()) {
   try {
-    return inEnglish?.of(tag) || tag;
+    return names(locale)?.of(tag) || tag;
   } catch {
     return tag;
   }
 }
 
 // "Tiếng Việt" for vi: the name as its own readers write it. Without data for the language the
-// browser would answer in another one, so that falls back to English.
+// browser would answer in another one, so that falls back to English: the name is stored for the whole team.
 export function nativeName(tag) {
   try {
-    if (!Intl.DisplayNames.supportedLocalesOf([tag]).length) return languageName(tag);
+    if (!Intl.DisplayNames.supportedLocalesOf([tag]).length) return languageName(tag, "en");
     const name = names(tag)?.of(tag);
-    return name && !sameAsTag(name, tag) ? name.replace(/^\p{Ll}/u, (c) => c.toLocaleUpperCase(tag)) : languageName(tag);
+    return name && !sameAsTag(name, tag) ? name.replace(/^\p{Ll}/u, (c) => c.toLocaleUpperCase(tag)) : languageName(tag, "en");
   } catch {
-    return languageName(tag);
+    return languageName(tag, "en");
   }
 }
 
@@ -64,7 +66,7 @@ const COMMON_TAGS = [
 
 export const TAG_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
 
-const offer = (tag) => ({ tag, name: nativeName(tag), english: languageName(tag) });
+const offer = (tag) => ({ tag, name: nativeName(tag), english: languageName(tag, "en"), here: languageName(tag) });
 
 // The languages the browser is set to, which are the likeliest ones someone here writes in.
 export function ownLanguages() {
@@ -72,7 +74,7 @@ export function ownLanguages() {
   return [...new Set(own.map((t) => String(t).split("-")[0].toLowerCase()))].filter((t) => TAG_RE.test(t) && COMMON_TAGS.some((c) => c.split("-")[0] === t));
 }
 
-// Languages that match what was typed, in English, in the language itself or by tag. A project can
+// Languages that match what was typed, in the language of the page, in English, in the language itself or by tag. A project can
 // hold any tag, so one that is on no list is offered too (`typed`): at once when it names a known
 // language, else only when nothing listed matches.
 export function languageOffers(q = "", { exclude = [], limit = 0, first = [] } = {}) {
@@ -81,7 +83,7 @@ export function languageOffers(q = "", { exclude = [], limit = 0, first = [] } =
   const found = [...new Set([...first, ...COMMON_TAGS])]
     .filter((t) => !taken.has(t.toLowerCase()))
     .map(offer)
-    .filter((o) => !text || fold(`${o.name} ${o.english} ${o.tag}`).includes(text));
+    .filter((o) => !text || fold(`${o.name} ${o.here} ${o.english} ${o.tag}`).includes(text));
   const typed = TAG_RE.test(text) ? canonicalTag(q.trim()) : "";
   if (typed && !taken.has(typed.toLowerCase()) && !found.some((o) => o.tag === typed) && (!found.length || languageName(typed) !== typed)) {
     found.push({ ...offer(typed), typed: true });
@@ -103,8 +105,8 @@ function canonicalTag(tag) {
 export function languageMenu({ exclude = [], first = [], picked = null, onPick }) {
   const item = (o) => ({
     label: o.name,
-    description: sameAsTag(o.english, o.name) ? "" : o.english,
-    keywords: o.tag,
+    description: sameAsTag(o.here, o.name) ? "" : o.here,
+    keywords: `${o.english} ${o.tag}`,
     lead: langShape(o.tag),
     ...(picked ? { type: "checkbox", checked: picked.includes(o.tag) } : {}),
     onSelect: (on) => onPick(o, on),
@@ -112,7 +114,7 @@ export function languageMenu({ exclude = [], first = [], picked = null, onPick }
   return {
     items: languageOffers("", { exclude, first }).map(item),
     search: true,
-    searchPlaceholder: "Name or tag",
+    searchPlaceholder: t("languages.find"),
     other: (text) => {
       const typed = languageOffers(text, { exclude, first }).find((o) => o.typed);
       return typed ? item(typed) : null;
@@ -235,24 +237,24 @@ export async function addString(slug, { key = "", text = "", ...rest }) {
 function enoughForToday(err) {
   const { metric, scope, limit, resets_at } = err.details || {};
   const resumes = Date.parse(resets_at);
-  const time = Number.isFinite(resumes) ? new Date(resumes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  const time = Number.isFinite(resumes) ? new Date(resumes).toLocaleTimeString(language() === "en" ? [] : dateLocale(), { hour: "numeric", minute: "2-digit" }) : "";
   if (metric === "writes") {
-    return { title: "Enough changes for today", detail: `${err.message}${time ? ` That is ${time} your time.` : ""}` };
+    return { title: t("quota.changes"), detail: time ? t("quota.changesUntil", { message: err.message, time }) : err.message };
   }
-  const who = scope === "account" ? "This project’s account" : "This server";
-  return { title: "Enough AI for today", detail: `${who} has used its ${fmtNumber(limit)} characters.${time ? ` More at ${time}.` : ""}` };
+  const what = t(scope === "account" ? "quota.account" : "quota.server", { n: Number(limit) || 0 });
+  return { title: t("quota.ai"), detail: time ? t("quota.more", { what, time }) : what };
 }
 
 // What to say when AI did not do what it was asked for; `title` where the error has no words of its own.
-export function mtErrorMessage(err, title = "Didn’t fill") {
+export function mtErrorMessage(err, title = t("ai.notFilled")) {
   if (isPlanLimit(err)) return { title: planLimitTitle(err), detail: err.message };
   if (err?.code === "quota_exceeded") return enoughForToday(err);
-  if (err?.code === "rate_limited") return { title: "Too fast", detail: err.message };
+  if (err?.code === "rate_limited") return { title: t("ai.tooFast"), detail: err.message };
   if (err?.code === "mt_unavailable" || err?.status === 503 || err?.status === 502) {
-    return { title: "AI is not answering", detail: "Your strings are unchanged." };
+    return { title: t("ai.silent"), detail: t("ai.unchanged") };
   }
-  if (err?.status === 403) return { title: "Not allowed", detail: err.message };
-  return { title, detail: err?.message || "Unknown error" };
+  if (err?.status === 403) return { title: t("ai.notAllowed"), detail: err.message };
+  return { title, detail: err?.message || t("oops.unknown") };
 }
 
 // The model works through one namespace at a time, so this finds the first one, not among `done`,
@@ -344,8 +346,8 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
 // from AI, and some had no answer.
 export const saysFilled = (filled, remembered, failed) =>
   [
-    remembered ? `${remembered === filled ? "All" : fmtNumber(remembered)} from the memory` : "",
-    failed ? `${plural(failed, "text stays", "texts stay")} missing, as the AI had no answer` : "",
+    remembered ? (remembered === filled ? t("ai.allFromMemory") : t("ai.fromMemory", { n: remembered })) : "",
+    failed ? t("ai.noAnswer", { n: failed }) : "",
   ]
     .filter(Boolean)
     .join(". ");
@@ -445,10 +447,10 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
 // The loud button that fills every gap of `langs` (the figures of GET /stats): what it does now, and
 // how it looks. A language marked `stuck` has gaps the machine cannot fill. `mode` is the filler's.
 export function fillAllState(langs, mode = "") {
-  if (mode) return { mode, text: mode === "stopping" ? "Stopping" : "Stop" };
+  if (mode) return { mode, text: t(mode === "stopping" ? "fill.stopping" : "do.stop") };
   const missing = langs.reduce((n, l) => n + (l.stuck ? 0 : coverageParts(l).missing), 0);
-  if (missing) return { mode: "fill", text: `Fill ${fmtNumber(missing)} missing` };
-  return langs.some((l) => coverageParts(l).missing) ? { mode: "none", text: "" } : { mode: "done", text: "Nothing missing" };
+  if (missing) return { mode: "fill", text: t("fill.missing", { n: missing }) };
+  return langs.some((l) => coverageParts(l).missing) ? { mode: "none", text: "" } : { mode: "done", text: t("fill.done") };
 }
 
 export function fillAllMarkup(next) {
@@ -480,9 +482,9 @@ export function notFoundProject() {
     page: true,
     icon: "search",
     palette: "violet",
-    title: "Nothing here",
-    text: "It is gone, or not shared with you.",
-    actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>`,
+    title: t("gone.title"),
+    text: t("gone.text"),
+    actions: html`<a class="btn btn--lang btn--lg" href="#/projects">${t("word.projects")}</a>`,
   });
 }
 
@@ -499,7 +501,7 @@ export async function openProject(ctx, ...paths) {
   } catch (e) {
     if (e?.status !== 404) throw e;
     if (!ctx.signal.aborted) {
-      ctx.setTitle("Nothing here");
+      ctx.setTitle(t("gone.title"));
       setHtml(ctx.root, notFoundProject());
     }
     return null;

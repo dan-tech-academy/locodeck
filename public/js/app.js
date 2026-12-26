@@ -3,12 +3,16 @@
 // requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
+import { loadSentences } from "./errors.js";
+import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, startLanguage, t } from "./i18n.js";
+import { languageFoot, openLanguages } from "./language-list.js";
+import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
-import { clearSession, getAuthConfig, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData } from "./session.js";
+import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
-import { html, setHtml } from "./ui/dom.js";
+import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
 import { refusedDetail } from "./rights.js";
 
@@ -67,13 +71,17 @@ defineRoute("/sign-in", view("sign-in"), { section: "sign-in" });
 defineRoute("/connect/:provider", view("connect"), { layout: "bare" });
 defineRoute("/delete-account", view("delete-account"), { layout: "bare" });
 
-const shell = createShell({
-  onLogout: async () => {
-    await logout();
-    toast("Logged out", { type: "info" });
-    navigate("#/login", { replace: true });
-  },
-});
+// It is made when it is first needed, in the language of then.
+let shell = null;
+const openShell = () =>
+  (shell ??= createShell({
+    onLogout: async () => {
+      await logout();
+      toast(t("app.loggedOut"), { type: "info" });
+      navigate("#/login", { replace: true });
+    },
+    onLanguage: pickLanguage,
+  }));
 
 let current = null;
 let seq = 0;
@@ -97,6 +105,68 @@ async function redirectOf(path, query, route) {
   return route.public ? "" : `#/login?next=${encodeURIComponent(currentHash())}`;
 }
 
+// ---------- the language ----------
+
+// A page that the Worker sent has the language of its address. Everything else has the one of whoever reads.
+const pageLanguage = document.documentElement.lang;
+let spoken = "";
+
+// While the texts are on their way somebody can go on or choose another language: then nothing changes here.
+async function speak(path, isNewest) {
+  const served = path === page;
+  const wanted = served ? pageLanguage : readerLanguage();
+  // what the server says shows in English where these do not come
+  const sentences = served || wanted === BASE ? null : readTexts(wanted, ["errors"]).catch(() => {});
+  const [texts] = await Promise.all([readTexts(wanted, served ? ["common"] : ["common", "app"]), sentences]);
+  if (!isNewest()) return;
+  startLanguage(wanted, texts);
+  if (!served) await loadSentences();
+  if (!isNewest() || wanted === spoken) return;
+  spoken = wanted;
+  shell?.unmount();
+  shell = null;
+}
+
+// Kept in this browser and with the account, and the page is drawn again in it. What stands in the form of a page
+// in front of the app is typed there again.
+async function pickLanguage(tag) {
+  const isHere = tag === language() && tag === readerLanguage();
+  keepLanguage(tag);
+  if (!isHere) {
+    // not the code of an email, which is sent as soon as it is whole
+    const typed = [...app.querySelectorAll('.auth [name]:not([autocomplete="one-time-code"])')].map(({ name, autocomplete, value }) => ({ name, autocomplete, value }));
+    await render();
+    for (const { name, autocomplete, value } of typed) {
+      // a password to log in with is another field than a new one
+      const field = app.querySelector(`.auth [name="${name}"][autocomplete="${autocomplete}"]`);
+      if (!value || !field || field.value) continue;
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+  // another one can have been chosen by now
+  if (getToken() && readerLanguage() === tag) await tellLanguage(tag);
+}
+
+// Once for each account that opens the app here: a language that was chosen before signing in goes to the
+// account, and otherwise the page takes the one the account has.
+let settledFor = "";
+async function settleLanguage() {
+  const token = getToken();
+  if (settledFor === token) return;
+  settledFor = token;
+  // the account can be told while it is asked here
+  const untold = isUntold();
+  const me = await getMe();
+  if (untold || isUntold()) return tellLanguage(readerLanguage());
+  // what stands here can be what somebody else has left, whose account it was in
+  if (!me.language) return browserLanguage() === readerLanguage() ? tellLanguage(readerLanguage()) : undefined;
+  if (!isLanguage(me.language) || me.language === readerLanguage()) return;
+  keepLanguage(me.language, { told: true });
+  // what somebody has begun by now is worth more: the next page has the language then
+  if (me.language !== spoken && !holdsText() && !document.querySelector("dialog[open]")) await render();
+}
+
 async function render() {
   const mySeq = ++seq;
   closeMenu();
@@ -116,6 +186,17 @@ async function render() {
     navigate(elsewhere, { replace: true });
     return;
   }
+  // on its way with the texts; what goes wrong with it is said below
+  route?.view().catch(() => {});
+  try {
+    await speak(path, () => mySeq === seq);
+  } catch (e) {
+    console.warn(e);
+    // Without its texts a page has no words of its own. One that the Worker sent has them.
+    if (mySeq === seq && !(firstRender && path === page)) setHtml(app, html`<p class="noscript">locodeck did not load. <a class="link" href="${location.href}" onclick="location.reload()">Load it again</a></p>`);
+    return;
+  }
+  if (mySeq !== seq) return;
 
   // a page that is left with a text still tries to save it
   const saves = Boolean(current) && holdsText();
@@ -124,11 +205,11 @@ async function render() {
   const layout = route?.layout || "shell";
   let container;
   if (layout === "shell") {
-    shell.mount(app);
+    openShell().mount(app);
     shell.update({ section: route?.section || "", slug: match?.params.slug || "" });
     container = shell.content;
   } else {
-    shell.unmount();
+    shell?.unmount();
     container = app;
   }
   // the shell brings its own <main>, and a page the Worker sent is there already
@@ -136,7 +217,10 @@ async function render() {
   const root = drawn || document.createElement(layout === "shell" ? "div" : "main");
   if (!drawn) {
     root.className = layout === "shell" ? "view" : "view view--bare";
-    container.replaceChildren(root);
+    // a page of the app that people see before they are in it has a foot, like the public ones; not the
+    // window that edits a text on somebody's site
+    const foot = layout === "bare" && route.public && !route.site && path !== "/edit";
+    container.replaceChildren(root, ...(foot ? [el(languageFoot())] : []));
   }
   if (!firstRender) window.scrollTo(0, 0);
 
@@ -167,24 +251,27 @@ async function render() {
 
   try {
     if (!route) {
-      ctx.setTitle("Page not found");
+      ctx.setTitle(t("app.noPage"));
       setHtml(
         root,
-        emptyState({ page: true, icon: "search", palette: "violet", title: "Nothing here", actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>` }),
+        emptyState({ page: true, icon: "search", palette: "violet", title: t("gone.title"), actions: html`<a class="btn btn--lang btn--lg" href="#/projects">${t("word.projects")}</a>` }),
       );
       return;
     }
     const mod = await route.view();
     if (mySeq !== seq) return;
     await mod.render(ctx);
+    if (layout === "shell") settleLanguage().catch((err) => console.warn(err));
     if (!firstRender && layout === "shell" && !root.contains(document.activeElement) && !document.querySelector("dialog[open]")) {
       shell.content.focus({ preventScroll: true });
     }
   } catch (e) {
     if (controller.signal.aborted || e?.name === "AbortError" || mySeq !== seq) return;
     if (e?.status === 401) return;
+    // a page that the Worker sent can be read without what makes it move
+    if (ctx.served) return void console.warn(e);
     // a paused member is expected, not a failure: the page names the project it explains
-    if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle("Access paused", match.params.slug);
+    if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle(t("paused.title"), match.params.slug);
     else console.warn(e);
     setHtml(root, errorState(e, { page: true }));
   } finally {
@@ -200,7 +287,7 @@ onUnauthorized(() => {
   if (matchRoute(parseHash().path)?.route.public) return;
   if (!expiredNotice) {
     expiredNotice = true;
-    toast("Your session ended", { type: "info", detail: "Log in again to continue." });
+    toast(t("app.sessionEnded"), { type: "info", detail: t("app.logInAgain") });
     setTimeout(() => {
       expiredNotice = false;
     }, 4000);
@@ -250,12 +337,14 @@ onRefused((err, slug) => {
   drawAgain();
   getProject(slug)
     .then(refusedDetail, () => err.message)
-    .then((detail) => toast("You can’t do that now", { type: "error", detail }));
+    .then((detail) => toast(t("app.cantNow"), { type: "error", detail }));
   return true;
 });
 
 // In place, so what is typed or runs there goes on. A page of no project may show something of every one.
 onTakenBack((slug) => (current && (current.ctx.params.slug ?? slug) === slug ? current.ctx.refresh?.() : undefined));
+
+on(app, "click", "[data-languages]", (_, btn) => openLanguages(btn, { onPick: pickLanguage }));
 
 installGlobalUi();
 startRouter(render, { page: page || "/" });

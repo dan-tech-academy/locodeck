@@ -1,6 +1,7 @@
 // Session-level caches: the signed-in user, the project list, project details, the account's
 // billing state, and the instance settings the dashboard reads once per page load.
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
+import { isUntold, keepLanguage, readerLanguage, t } from "./i18n.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
@@ -43,6 +44,30 @@ export function getMe() {
   }
   return mePromise;
 }
+
+/** Stores the language of the signed-in account, which its emails are written in. */
+export async function setMyLanguage(language) {
+  const token = getToken();
+  const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
+  // somebody else can have signed in since
+  if (getToken() === token) mePromise = Promise.resolve(user);
+}
+
+/**
+ * The same for the one that this browser has now, which counts as told once the account has it. One goes after the
+ * other, so the last that is chosen is the last that is stored.
+ */
+export function tellLanguage(tag) {
+  const token = getToken();
+  telling = telling.then(async () => {
+    // another one can have been chosen by now, or somebody else be signed in
+    if (readerLanguage() !== tag || getToken() !== token) return;
+    await setMyLanguage(tag);
+    if (readerLanguage() === tag) keepLanguage(tag, { told: true });
+  }).catch((err) => console.warn(err));
+  return telling;
+}
+let telling = Promise.resolve();
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
 // is on, whether a lost password can be reset by email, whether a code by email and which of Google and
@@ -126,7 +151,7 @@ export function listProjects({ force = false } = {}) {
 export async function ensureListed(slug) {
   let list = await listProjects();
   if (!list.some((p) => p.slug === slug)) list = await listProjects({ force: true });
-  if (!list.some((p) => p.slug === slug)) throw new ApiError(`Project '${slug}' not found`, { status: 404, code: "not_found" });
+  if (!list.some((p) => p.slug === slug)) throw new ApiError(t("project.notThere", { slug }), { status: 404, code: "not_found" });
 }
 
 export function getProject(slug, { force = false } = {}) {
@@ -270,6 +295,8 @@ export function startSession(token) {
   const before = getToken();
   clearSession();
   setToken(token);
+  // what was chosen before signing in, also on a page that leads to no other one of the app
+  if (isUntold()) tellLanguage(readerLanguage());
   if (before) fetch("/v1/auth/logout", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${before}` } }).catch(() => {});
 }
 
