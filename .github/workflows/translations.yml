@@ -34,8 +34,9 @@ jobs:
 
       - uses: actions/checkout@v6
         with:
-          # the newest files, also when an old run is started again
+          # the newest files, also when an old run is started again, and what they were since the last one
           ref: main
+          fetch-depth: 0
 
       # refs/locodeck/synced is what the last run left: a commit with the texts of the project, on top of the main
       # that it read. It tells what changed here since then, however many runs were skipped or failed.
@@ -50,7 +51,9 @@ jobs:
             name=$(basename "$folder")
             locodeck push --file "public/locales/$name/en.json" --lang en --namespace "$name" --format flat-json
           done
-          if git fetch --depth=2 origin +refs/locodeck/synced:refs/locodeck/synced; then node scripts/push-changed-texts.mjs refs/locodeck/synced; fi
+          # before the first run there is none, and this fetches nothing
+          git fetch origin "+refs/locodeck/*:refs/locodeck/*"
+          if git rev-parse --quiet --verify refs/locodeck/synced; then node scripts/push-changed-texts.mjs refs/locodeck/synced; fi
           for folder in public/locales/*/; do
             name=$(basename "$folder")
             locodeck push --missing --prune --dir "public/locales/$name" --namespace "$name" --format flat-json
@@ -81,16 +84,18 @@ jobs:
           fi
 
       # a mistake in a translation turns the run red, with the pull request open
+      - name: Check the project
+        if: env.HAS_KEY == 'true'
+        env:
+          LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
+        run: node cli/bin/locodeck.mjs qa
       - uses: actions/setup-node@v6
         if: env.HAS_KEY == 'true'
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Check
+      - name: Check the files
         if: env.HAS_KEY == 'true'
-        env:
-          LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
         run: |
-          node cli/bin/locodeck.mjs qa
           npm ci
           node --test test/texts.test.mjs test/error-texts.test.mjs test/page-languages.test.mjs

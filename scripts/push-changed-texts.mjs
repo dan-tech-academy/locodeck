@@ -14,18 +14,22 @@ import { BASE, LANGUAGES } from "../public/js/languages.js";
 const ROOT = new URL("../", import.meta.url).pathname;
 
 /**
- * The texts to send: those that changed here since the files were `before`, while the project still has what stood
- * here then. One that the project had after that sync (`synced`) came from there, in its pull request, and is no
- * change of ours.
+ * The texts to send: those that changed here since the last sync, while nobody changed them in the project.
+ * `before` is what stood here then and `synced` what the project had after it, which came here in a pull
+ * request, so having that now is no change of ours. `since` is what stood here in between, from the oldest to the
+ * newest: a run that stopped halfway has sent some of it.
  */
-export const toSend = ({ before, synced, now, there }) =>
-  Object.fromEntries(Object.entries(now).filter(([key, text]) => key in before && before[key] !== text && synced[key] !== text && there[key] === before[key]));
+export const toSend = ({ before, synced, since = [], now, there }) =>
+  Object.fromEntries(
+    Object.entries(now).filter(([key, text]) => {
+      const [has, ours] = [there[key], text !== before[key] && text !== synced[key]];
+      return ours && has !== undefined && has !== text && (has === synced[key] || since.some((texts) => texts[key] === has));
+    }),
+  );
 
+const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 1e8 }).trim();
 // A file as it was at a commit; one that was not there yet has no texts.
-function at(commit, file) {
-  const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 1e8 });
-  return git("ls-tree", "--name-only", commit, file).trim() ? JSON.parse(git("show", `${commit}:${file}`)) : {};
-}
+const at = (commit, file) => (git("ls-tree", "--name-only", commit, file) ? JSON.parse(git("show", `${commit}:${file}`)) : {});
 
 function send(commit) {
   const locodeck = (...args) => execFileSync("node", [join(ROOT, "cli/bin/locodeck.mjs"), ...args], { cwd: ROOT, stdio: ["ignore", "inherit", "inherit"] });
@@ -35,11 +39,12 @@ function send(commit) {
       for (const tag of Object.keys(LANGUAGES).filter((tag) => tag !== BASE)) {
         const file = `public/locales/${namespace}/${tag}.json`;
         const [before, synced, now] = [at(`${commit}^`, file), at(commit, file), JSON.parse(readFileSync(join(ROOT, file), "utf8"))];
-        if (!Object.keys(now).some((key) => key in before && before[key] !== now[key])) continue;
+        if (!Object.keys(now).some((key) => before[key] !== now[key] && synced[key] !== now[key])) continue;
+        const since = git("log", "--reverse", "--format=%H", `${commit}^..HEAD`, "--", file).split("\n").filter(Boolean).map((then) => at(then, file));
         const copy = join(folder, `${namespace}-${tag}.json`);
         const how = ["--file", copy, "--lang", tag, "--namespace", namespace, "--format", "flat-json"];
         locodeck("pull", ...how);
-        const texts = toSend({ before, synced, now, there: JSON.parse(readFileSync(copy, "utf8")) });
+        const texts = toSend({ before, synced, since, now, there: JSON.parse(readFileSync(copy, "utf8")) });
         if (!Object.keys(texts).length) continue;
         writeFileSync(copy, JSON.stringify(texts));
         locodeck("push", ...how);

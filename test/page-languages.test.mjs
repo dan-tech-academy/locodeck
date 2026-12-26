@@ -179,9 +179,12 @@ test("a text keeps its key while its words stay, and gets another with other wor
 test("a translation that would break a page, or lead somewhere else, is not taken", () => {
   const english = "Run `locodeck pull`, then read [the CLI](/docs/cli).";
   assert.equal(fits(english, "Chạy `locodeck pull`, rồi đọc [CLI](/docs/cli)."), true);
-  for (const own of ["**Chạy** `locodeck pull` [CLI](/docs/cli)", "Chạy <b>`locodeck pull`</b> [CLI](/docs/cli)", "Chạy `locodeck pull [CLI](/docs/cli)", "1. Chạy `locodeck pull` [CLI](/docs/cli)", "Chạy `locodeck pull` [CLI](/docs/cli)\n\nHai", "Chạy `locodeck push` [CLI](/docs/cli)", "Chạy `locodeck pull` [CLI](javascript:location='//evil.example')", "Chạy `locodeck pull`"]) {
+  for (const own of ["**Chạy** `locodeck pull` [CLI](/docs/cli)", "Chạy <b>`locodeck pull`</b> [CLI](/docs/cli)", "Chạy `locodeck pull [CLI](/docs/cli)", "1. Chạy `locodeck pull` [CLI](/docs/cli)", "Chạy `locodeck pull` [CLI](/docs/cli)\n\nHai", "Chạy `locodeck pull` [CLI](/docs/cli)\u2028", "Chạy `locodeck push` [CLI](/docs/cli)", "Chạy `locodeck pull` [CLI](javascript:location='//evil.example')", "Chạy `locodeck pull`"]) {
     assert.equal(fits(english, own), false, own);
   }
+  const settings = "{{#SITE_CONTACT}}Write to {{SITE_CONTACT}}.{{/SITE_CONTACT}}";
+  assert.equal(fits(settings, "{{#SITE_CONTACT}}Viết cho {{SITE_CONTACT}}.{{/SITE_CONTACT}}"), true);
+  assert.equal(fits(settings, "{{/SITE_CONTACT}}Viết cho {{SITE_CONTACT}}.{{#SITE_CONTACT}}"), false);
   const owner = { origin: "https://flawed.example.com", site: { operator: "Ana Example", contact: null, country: null, status_url: null } };
   const { lead } = siteLibrary(owner).at("/docs/cli");
   mock.method(console, "error", () => {});

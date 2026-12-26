@@ -225,10 +225,19 @@ test("the first language somebody asks for that locodeck speaks", () => {
 });
 
 test("a translation that changed here goes to locodeck, but not over what somebody wrote there", () => {
-  const before = { same: "a", changed: "b", both: "c", gone: "d" };
-  const now = { same: "a", changed: "b2", both: "c2", added: "e" };
-  assert.deepEqual(toSend({ before, synced: before, now, there: { same: "a", changed: "b", both: "c3", gone: "d" } }), { changed: "b2" });
-  assert.deepEqual(toSend({ before, synced: before, now, there: { changed: "b2" } }), {}, "it is there already");
-  // the pull request with it was merged, after the translator had gone back to the text of before
-  assert.deepEqual(toSend({ before, synced: { ...before, changed: "b2" }, now, there: { changed: "b" } }), {});
+  const send = (texts) => toSend({ before: { x: "old" }, synced: { x: "old" }, now: { x: "new" }, there: { x: "old" }, ...texts });
+  assert.deepEqual(send({}), { x: "new" });
+  assert.deepEqual(send({ now: { x: "old" } }), {}, "nothing changed here");
+  assert.deepEqual(send({ there: { x: "new" } }), {}, "it is there already");
+  assert.deepEqual(send({ there: { x: "theirs" } }), {}, "somebody changed it there in the meantime");
+  assert.deepEqual(send({ there: {} }), {}, "one that is missing there goes up without this");
+  // the project had another text already, which came in a pull request
+  const synced = { x: "theirs" };
+  assert.deepEqual(send({ synced, there: synced }), { x: "new" }, "it was put right in the pull request");
+  assert.deepEqual(send({ synced, now: synced }), {}, "the pull request was merged, and the translator had gone back");
+  assert.deepEqual(send({ synced, now: { x: "old" }, there: synced }), {}, "the pull request is open");
+  // a run sent the first of two changes and stopped before its end
+  assert.deepEqual(send({ since: [{ x: "first" }, { x: "new" }], there: { x: "first" } }), { x: "new" });
+  assert.deepEqual(send({ before: {}, synced: {}, since: [{ x: "first" }], there: { x: "first" } }), { x: "new" }, "also of a text that is new");
+});
 });

@@ -78,7 +78,8 @@ function fixedIn(text: string): string {
   return JSON.stringify([
     inner.flatMap((part) => (part.type === "code" ? [part.text] : [])).sort(),
     parts.flatMap((part) => (part.type === "link" ? [part.href] : [])).sort(),
-    (text.match(/\{\{[#^/]?SITE_\w+\}\}/g) ?? []).sort(),
+    // in their order, as one opens what another closes
+    text.match(/\{\{[#^/]?SITE_\w+\}\}/g) ?? [],
   ]);
 }
 
@@ -92,7 +93,7 @@ const kindsIn = (line: string): string => parseBlocks(line).map((block) => (bloc
  */
 export function fits(english: string, own: string): boolean {
   try {
-    return !/[\r\n]/.test(own) && kindsIn(own) === kindsIn(english) && fixedIn(own) === fixedIn(english);
+    return !/[\r\n\u2028\u2029]/.test(own) && kindsIn(own) === kindsIn(english) && fixedIn(own) === fixedIn(english);
   } catch {
     // markup that no page may have
     return false;

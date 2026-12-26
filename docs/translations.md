@@ -51,7 +51,7 @@ These texts are a project on locodeck.app, where translators work on them. [One 
 
 - English comes from this repository. When it changes on `main`, it goes to the project, and an English text that was edited there is overwritten.
 - Translations come from the project, every weekday in a pull request. One that it lacks is taken from here.
-- A translation that changes here on `main` replaces the one there. If somebody changed it there in the meantime, theirs stays and comes back.
+- A translation that changes here on `main`, or in that pull request before it is merged, replaces the one there. If somebody changed it there since the last run, theirs stays and comes back.
 - A translation of a page that lost its link, its `code` or its shape is not shown: the page has the English there until it is put right (`fits` in `worker/pages/words.ts`). The workflow finds it too, as the tests of the texts run in it.
 - Keys come from the English files. Any other key goes to the trash of the project.
 
