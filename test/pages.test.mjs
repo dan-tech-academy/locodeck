@@ -1,6 +1,6 @@
 // The pages in site/ as they are written (site/README.md): each one is read the way the Worker reads it,
 // and held to what search engines, menus and share images need of it. No server is needed.
-import "./speak.mjs";
+import { textsOf } from "./speak.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -145,8 +145,9 @@ test("the example on top of the SDK runs as it stands, in a classic script", () 
 });
 
 test("the Developers page names the button of the sign-in page as that page does", () => {
-  const button = /data-action="approve"[^>]*>([^<]+)<\/button>/.exec(read("public/js/views/device.js"))[1];
-  assert.ok(read("public/js/views/developers.js").includes(`"opens a page here, you press ${button}"`), button);
+  const key = /data-action="approve"[^>]*>\$\{t\("([^"]+)"\)\}<\/button>/.exec(read("public/js/views/device.js"))[1];
+  assert.ok(read("public/js/views/developers.js").includes(`t("connect.opensPage", { button: t("${key}") })`), key);
+  const button = textsOf("app", "en")[key];
   assert.ok(read("site/docs/cli.md").includes(`press ${button}.`));
 });
 
