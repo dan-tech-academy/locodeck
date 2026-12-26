@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 
-export const VERSION = "0.15.0";
+export const VERSION = "0.15.1";
 
 // Fields are assigned in the constructor rather than declared as parameter properties, so that
 // Node can load this module by stripping the types, as the tests that run without a server do.
@@ -24,12 +24,37 @@ export function err(status: number, code: string, message: string, details?: unk
   return new ApiError(status, code, message, details);
 }
 
+// D1 refuses what comes after more work than it does in ten seconds. The request that hears of it may have written
+// before: then only something that it read afterwards was refused.
+const OVERLOAD_SECONDS = 10;
+
+/** What to answer when the database is overloaded, or null for any other error. */
+export function overloadOf(e: unknown): ApiError | null {
+  if (!(e instanceof Error) || !/D1 DB is overloaded/.test(e.message)) return null;
+  // those that were refused together do not all come back at once
+  const seconds = OVERLOAD_SECONDS + Math.floor(Math.random() * 6);
+  return new ApiError(503, "overloaded", `The database has too much to do at the moment. Wait ${seconds} seconds, and look whether a change went in before you make it again.`, { retry_after: seconds }, {
+    "retry-after": String(seconds),
+  });
+}
+
 export function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: { "content-type": "application/json; charset=utf-8" },
   });
 }
+
+/** What the API answers when a request fails, in the shape that every error has. */
+export function errorResponse(e: unknown, path: string): Response {
+  const refusal = e instanceof ApiError ? e : overloadOf(e);
+  if (refusal !== e) console.error(JSON.stringify({ level: "error", path, message: messageOf(e), stack: refusal || !(e instanceof Error) ? undefined : e.stack }));
+  if (!refusal) return json({ error: { code: "internal", message: "Internal error" } }, 500);
+  const res = json({ error: { code: refusal.code, message: refusal.message, details: refusal.details } }, refusal.status);
+  for (const [name, value] of Object.entries(refusal.headers ?? {})) res.headers.set(name, value);
+  return res;
+}
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // Lets work go on after the answer is sent, or when the client has gone: Cloudflare may stop a request
 // at either. Work that can fail handles its own failure.
@@ -53,6 +78,26 @@ export const toItsEnd: MiddlewareHandler = (c, next) => {
 
 export function uuid(): string {
   return crypto.randomUUID();
+}
+
+let made = { ms: 0, n: 0 };
+
+/**
+ * An ID for the rows that a request can make thousands of: strings, texts and their history. It is a UUID that begins
+ * with the time and a counter (version 7), so that what is made together stands together in the tables and their
+ * indexes. With random IDs each row goes to a page of its own: an import of 2,000 texts then reads and writes seven
+ * times as many pages, and every other request waits for that.
+ */
+export function rowId(): string {
+  // the clock of a Worker stands still while it computes, and can go back between two requests
+  const ms = Math.max(Date.now(), made.ms);
+  made = ms > made.ms ? { ms, n: 0 } : { ms, n: made.n + 1 };
+  // the counter has 18 bits, and goes on in the next millisecond
+  if (made.n >= 1 << 18) made = { ms: ms + 1, n: 0 };
+  const time = made.ms.toString(16).padStart(12, "0");
+  const high = (made.n >> 6).toString(16).padStart(3, "0");
+  const low = (0x80 | (made.n & 0x3f)).toString(16);
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${high}-${low}${crypto.randomUUID().slice(21)}`;
 }
 
 const te = new TextEncoder();

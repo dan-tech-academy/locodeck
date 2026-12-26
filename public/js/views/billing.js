@@ -267,7 +267,7 @@ export async function accountAfterConflict(account, err) {
 // reached the server (502 with details.unconfirmed), the server failed on the way, which may have been
 // after the charge, or its own answer never reached the page, also when a proxy's error page did.
 export const mayHaveCharged = (err) =>
-  err?.details?.unconfirmed === true || ["network", "internal"].includes(err?.code) || (err?.code === "http" && err.status >= 500);
+  err?.details?.unconfirmed === true || ["network", "internal", "overloaded"].includes(err?.code) || (err?.code === "http" && err.status >= 500);
 
 // Whether the account is on the plan a switch was to, paid the way it was to be: what a wait for that
 // switch ends with, and not with a seat added meanwhile.

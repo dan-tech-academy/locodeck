@@ -869,8 +869,10 @@ test("a call that a limit or an error ends half-way says what is done and how to
   assert.deepEqual([waiting.changed, waiting.next_cursor], [499, "abc"]);
   assert.equal(
     waiting.note,
-    'Not all of it is done yet. Wait 7 seconds, as the rate limit is reached, then call bulk_update again with the same arguments, operation "op-1" and cursor "abc".',
+    'Not all of it is done yet. Wait 7 seconds, then call bulk_update again with the same arguments, operation "op-1" and cursor "abc".',
   );
+  const busy = await bulkUpdate(ending(refusal("overloaded", { retry_after: 12 }), page), "", args);
+  assert.match(busy.note, /Wait 12 seconds, then call bulk_update again/);
   const used = refusal("quota_exceeded");
   await assert.rejects(bulkUpdate(ending(used, page), "", args), {
     message: 'Refused (quota_exceeded) Before that, 499 were changed: undo_operation with operation "op-1" takes them back.',

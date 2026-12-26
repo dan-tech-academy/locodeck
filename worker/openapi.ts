@@ -314,6 +314,7 @@ type ResponseName =
   | "AccountExists"
   | "ConnectConflict"
   | "DatabaseUnavailable"
+  | "Overloaded"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable"
@@ -763,7 +764,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, seat_suspended, not_found,",
               "conflict, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
-              "mt_unavailable, storage_unavailable, database_unavailable, limit_reached, too_large, would_be_empty or internal.",
+              "mt_unavailable, storage_unavailable, database_unavailable, overloaded, limit_reached, too_large, would_be_empty or internal.",
             ),
             examples: ["validation"],
           },
@@ -2289,6 +2290,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "brackets against the base text, and within the text. symbol_mismatch: %, currency, arrows, emoji and the like.",
       "link_mismatch: a URL or an email address. repeated_word: the same word twice in a row. length_outlier: longer than 5",
       "times the base text plus 40 characters. glossary_term: a word of the glossary whose translation is not used.",
+      "Words in the address of a link do not count, and in Markdown code only those that are never translated.",
       "spelling and grammar: what AI found when it was asked to read the text.",
     ),
   },
@@ -2596,8 +2598,9 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "integer",
         minimum: 0,
         description: text(
-          "Imports at most 2000 strings of the file, from this one on: 0 first, then next_offset of each answer with",
-          "the same file, until that is null. Without it, a file with more than 2000 distinct keys is refused with 400.",
+          "Imports a part of the file, from this string on: 0 first, then next_offset of each answer with the same",
+          "file, until that is null. A part has at most 500 strings, and 2000 in a dry run. Without it, a file with",
+          "more than 2000 distinct keys is refused with 400.",
         ),
       },
       only_missing: {
@@ -4638,6 +4641,23 @@ const responses: Record<ResponseName, JsonObject> = {
     description: "The database did not answer (code database_unavailable), so most of the API does not work now.",
     content: errorContent({
       noAnswer: errorExample("No answer", "database_unavailable", "The database does not answer"),
+    }),
+  },
+  Overloaded: {
+    description: text(
+      "The database has more to do than it can do at the moment (code overloaded). Wait the number of seconds in",
+      "Retry-After (also details.retry_after), then send the import again: what is in stays as it is. See Errors in the API description.",
+    ),
+    headers: {
+      "Retry-After": { description: "Seconds to wait before sending the request again.", schema: { type: "integer", minimum: 1 } },
+    },
+    content: errorContent({
+      overloaded: errorExample(
+        "Too much at once",
+        "overloaded",
+        "The database has too much to do at the moment. Wait 10 seconds, and look whether a change went in before you make it again.",
+        { retry_after: 10 },
+      ),
     }),
   },
   StorageUnavailable: {
@@ -6819,7 +6839,8 @@ const paths: JsonObject = {
         "Upserts the entries of a file into one language and namespace, creating missing keys. Every key is checked",
         "before anything is written. A text that is no ICU message rejects the whole file in json, flat-json, csv, po",
         "and xliff; in the other formats left_out names it and the rest goes in. One request writes at most 2000",
-        "distinct keys: a file with more goes in with offset, part by part. When a key appears twice, the last entry",
+        "distinct keys. A file with more goes in with offset, 500 at a time, and that is kinder to everybody else for",
+        "any file of more than 500. When a key appears twice, the last entry",
         "wins. Keys, translations and history of a request are written in one transaction: when the request fails,",
         "nothing is written. 409 means other requests kept creating the same keys meanwhile;",
         "send the request again. Idempotent: the counters report what changed, unchanged texts keep their review",
@@ -6872,7 +6893,7 @@ const paths: JsonObject = {
         },
         part: {
           summary: "The second part of a large file",
-          value: { language: "en", format: "yaml", offset: 2000, data: "home:\n  start: Start\n" },
+          value: { language: "en", format: "yaml", offset: 500, data: "home:\n  start: Start\n" },
         },
         onlyMissing: {
           summary: "Fill only what is missing",
@@ -6898,6 +6919,7 @@ const paths: JsonObject = {
         },
       }),
       errors: [400, 402, 404, 409, 413],
+      extraResponses: { "503": responseRef("Overloaded") },
       responses: {
         "200": jsonResponse(
           "Import counters, or what a dry run without language tells about the file.",
@@ -8629,7 +8651,13 @@ function describeApi(origin: string): string {
       "`email_unverified` (403), `account_exists` (409), `expired` (410) and `provider_unavailable` (502) when",
       "signing in with Google or GitHub, `sign_in_again` (403) when connecting one, `last_method` (409) when",
       "disconnecting one, `billing_disabled` (404) and",
-      "`billing_unavailable` (502) for billing, and `internal` (500).",
+      "`billing_unavailable` (502) for billing, `overloaded` (503) and `internal` (500).",
+    ),
+    text(
+      "Any call can get 503 `overloaded` when the database has more to do than it can do at the moment, with",
+      "`Retry-After` (seconds, also in `details.retry_after`). Wait that long. What only reads, an export and an import can",
+      "then be sent again as they are, and the CLI does that by itself. Any other write may have been done already, so look",
+      "before you send it again.",
     ),
     "## Rate limits",
     text(

@@ -87,6 +87,9 @@ function fileData({ id, binary, contentType }: FileFormat, value: unknown, field
 
 // How many strings one request writes
 const IMPORT_MAX = 2000;
+// A file that goes in part by part does so in smaller ones: a part is one transaction, and nobody else gets an
+// answer from the database before it is through.
+const IMPORT_PART = 500;
 
 // The format that the request names, or the one that the name of the file and what is in it tell.
 async function importFormat(db: D1Database, project: Project, body: Record<string, unknown>): Promise<FileFormat> {
@@ -200,7 +203,8 @@ transferRoutes.post("/:slug/import", async (c) => {
   if (offset === null && all.length > IMPORT_MAX) {
     throw err(400, "validation", `Too many entries in one request (max ${IMPORT_MAX}); split the file and import in chunks, or send offset and import it part by part`);
   }
-  const entries = await asStored(c.env.DB, project, format, data, file, all.slice(offset ?? 0, (offset ?? 0) + IMPORT_MAX), lang, base.tag, isPlural);
+  const most = offset === null || dryRun ? IMPORT_MAX : IMPORT_PART;
+  const entries = await asStored(c.env.DB, project, format, data, file, all.slice(offset ?? 0, (offset ?? 0) + most), lang, base.tag, isPlural);
 
   // Whoever may not edit the project writes to the strings that are there, and leaves what describes them.
   const edits = may(project.access, "edit");

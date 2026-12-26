@@ -7,7 +7,7 @@ import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.15.0";
+const VERSION = "0.15.1";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -157,15 +157,18 @@ function loadLink() {
 // A 429 with code rate_limited means a credential or address used up its allowance for a window of
 // a few seconds (Retry-After): wait that long and send the request again, a few times. Any other
 // 429 is final, such as quota_exceeded: a daily limit (machine translation characters or database
-// rows written) that lasts until 00:00 UTC.
-const RATE_LIMIT_RETRIES = 5;
+// rows written) that lasts until 00:00 UTC. A 503 with code overloaded means that the database had too
+// much to do. The instance may have begun by then, so only a request that can come twice (`again`) goes out again.
+const MAX_RETRIES = 5;
 const MAX_RETRY_WAIT_SECONDS = 60;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const isOverloaded = (res, body) => res.status === 503 && body?.error?.code === "overloaded";
+
 // seconds to wait before sending again, or null when the response is final
-function rateLimitWait(res, body, attempt) {
-  if (res.status !== 429 || attempt >= RATE_LIMIT_RETRIES) return null;
-  if ((body?.error?.code ?? "rate_limited") !== "rate_limited") return null;
+function retryWait(res, body, attempt, again) {
+  const isLimited = res.status === 429 && (body?.error?.code ?? "rate_limited") === "rate_limited";
+  if (attempt >= MAX_RETRIES || !(isLimited || (again && isOverloaded(res, body)))) return null;
   const header = res.headers.get("retry-after");
   const seconds = header !== null && header.trim() !== "" ? Number(header) : Number(body?.error?.details?.retry_after);
   if (!Number.isFinite(seconds) || seconds < 0 || seconds > MAX_RETRY_WAIT_SECONDS) return null;
@@ -230,10 +233,11 @@ function apiErrorMessage(res, body, jsonMode) {
 // What was done before an error, behind its message.
 const withDone = (message, after) => (after ? `${message.replace(/\.$/, "")}. ${after}` : message);
 
-// Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
+// Sends a request and waits when the instance says to. Dies on a network error, a redirect or any other
 // failure, except for the statuses in `allow`, which the caller handles. `about` names the file the
-// request is about, for the message of a refusal, and `after` says what was done before it.
-async function request(url, init, { baseUrl, jsonMode, allow = [], about, after, operation }) {
+// request is about, for the message of a refusal, and `after` says what was done before it. `again` says that the
+// request may come twice, as one that only reads may.
+async function request(url, init, { baseUrl, jsonMode, allow = [], about, after, operation, again = (init?.method ?? "GET") === "GET" }) {
   requireSecureInstance(url, jsonMode);
   const tell = (message) => withDone(message, after);
   for (let attempt = 0; ; attempt++) {
@@ -246,13 +250,13 @@ async function request(url, init, { baseUrl, jsonMode, allow = [], about, after,
     if (isRedirect(res)) die(tell(redirectMessage(url, res)), 2, jsonMode, { code: "redirected", details: withOperation(undefined, operation) });
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
-    const wait = rateLimitWait(res, j, attempt);
+    const wait = retryWait(res, j, attempt, again);
     if (wait === null) {
       const message = apiErrorMessage(res, j, jsonMode);
       die(tell(about && res.status === 400 ? `${about}: ${message}` : message), 1, jsonMode, { code: j?.error?.code || "http", details: withOperation(j?.error?.details, operation) });
     }
     progress("");
-    process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
+    process.stderr.write(`note: ${isOverloaded(res, j) ? `${baseUrl} has too much to do` : `rate limited by ${baseUrl}`}; retrying in ${wait}s\n`);
     await sleep(wait * 1000);
   }
 }
@@ -262,7 +266,7 @@ const withOperation = (details, operation) => (operation ? { ...details, operati
 
 // The response body, or null for a status in `allow`. A request that names an operation goes on with it, so an
 // error leaves that one half done.
-async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after, operation = body?.operation }) {
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after, operation = body?.operation, again = method === "GET" || body?.dry_run === true }) {
   const res = await request(
     `${baseUrl}${path}`,
     {
@@ -273,7 +277,7 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { baseUrl, jsonMode, allow, about, after, operation },
+    { baseUrl, jsonMode, allow, about, after, operation, again },
   );
   if (!res.ok) return null;
   return raw ? res.text() : res.json().catch(() => null);
@@ -769,11 +773,12 @@ function filesDir(format, flags, link, namespace) {
   return flags.dir || (!elsewhere && link.dir) || defaultDir(format, namespace);
 }
 
-// ---------- files with more strings than one import takes ----------
+// ---------- files with many strings ----------
 
-// The most strings an instance takes in one import (worker/routes/transfer.ts). A file with more goes
-// up in parts.
-const IMPORT_MAX = 2000;
+// The most strings of one part. An instance takes 2,000 in one import (worker/routes/transfer.ts), but it writes
+// them in one go, and all others have to wait meanwhile. A dry run writes nothing, and reads the project once a part.
+const PART_MAX = 500;
+const DRY_PART_MAX = 2000;
 
 // From FORMATS_VERSION on an instance takes the parts out of a file itself, by an offset. The formats that
 // older ones read come apart here, so that such a file goes up to them too.
@@ -943,15 +948,15 @@ const LARGE_FILES = new Map([
 // What to send for a file, one import each. Strings with the same key go into the same part, in their
 // order, so the instance decides between them as it does in a whole file. A file that cannot be read
 // here goes up as it is, and the instance says what is wrong with it.
-function importParts(format, data) {
+function importParts(format, data, most) {
   const file = LARGE_FILES.get(format)?.(data);
   if (!file) return [data];
   const sizes = new Map();
   for (const { key, entries = 1 } of file.strings) sizes.set(key, (sizes.get(key) ?? 0) + entries);
   const partOf = new Map();
-  let [last, room] = [0, IMPORT_MAX];
+  let [last, room] = [0, most];
   for (const [key, size] of sizes) {
-    if (size > room && room < IMPORT_MAX) [last, room] = [last + 1, IMPORT_MAX];
+    if (size > room && room < most) [last, room] = [last + 1, most];
     partOf.set(key, last);
     room -= size;
   }
@@ -1592,6 +1597,7 @@ async function pullInto({ flags, only, format, dir, namespace, project, token, b
   for (const { lang, file } of targets) {
     const now = fileThere(file, format, jsonMode);
     const res = await call("POST", `${api}/export`, {
+      again: true,
       token,
       baseUrl,
       jsonMode,
@@ -1630,13 +1636,8 @@ async function pullInto({ flags, only, format, dir, namespace, project, token, b
 
 // The project's languages, or null when this credential may not list them.
 async function listLanguages(project, { token, baseUrl, jsonMode }) {
-  requireSecureInstance(baseUrl, jsonMode);
-  const res = await fetch(`${baseUrl}/v1/projects/${encodeURIComponent(project)}/languages`, {
-    headers: { authorization: `Bearer ${token}` },
-    redirect: "manual",
-  }).catch(() => null);
-  if (!res?.ok) return null;
-  return (await res.json().catch(() => null))?.data ?? null;
+  const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/languages`, { token, baseUrl, jsonMode, allow: [401, 403, 404] });
+  return res?.data ?? null;
 }
 
 // What a push keeps, deletes or only shows.
@@ -1792,33 +1793,37 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   for (const { file } of files) {
     if (contents.has(file)) continue;
     const { format: as, data } = readEntries(file, layout.since || flags.file ? format : await formatFor(instance, file, flags.format, linkedFormat), jsonMode);
-    // `parts` is null where the instance takes them out of the file
+    // `whole` where the instance takes the parts out of the file
     const isNew = LAYOUTS[as]?.since === FORMATS_VERSION || (as === "csv" && isTable(data));
     if (isNew) await requireInstanceVersion(FORMATS_VERSION, as === "csv" ? `a CSV file with other columns than key,text (${file})` : `push of ${file} as ${as}`, instance);
-    contents.set(file, { format: as, data, parts: isNew ? null : importParts(as, data) });
+    contents.set(file, { format: as, data, whole: isNew });
     if (!flags.format && isBranch(data) && looksLikeI18next(data)) {
       process.stderr.write(`note: ${file} looks like a file of i18next. As JSON its plurals and {{placeholders}} are texts like any other: to have them checked and translated as such, use --format i18next\n`);
     }
   }
   files = files.map((f) => ({ ...f, ...contents.get(f.file) }));
   const large = new Set();
-  const sayLarge = (file, parts) => {
-    if (parts > 1 && !large.has(file)) process.stderr.write(`note: ${file} has more than ${IMPORT_MAX} strings, so it goes up in ${parts} parts\n`);
+  const sayLarge = (file, parts, most) => {
+    if (parts > 1 && !large.has(file)) process.stderr.write(`note: ${file} has more than ${most} strings, so it goes up in ${parts} parts\n`);
     large.add(file);
   };
-  for (const { file, parts } of files) if (parts) sayLarge(file, parts.length);
-  const send = async ({ file, lang, format, data, parts }, options) => {
+  // How many parts an instance takes of a file, which its first answer tells
+  const partsOf = ({ total_entries: total, next_offset: most }) => (most ? Math.ceil(total / most) : 1);
+  const send = async ({ file, lang, format, data, whole }, options) => {
+    const parts = whole ? null : importParts(format, data, options.dry_run ? DRY_PART_MAX : PART_MAX);
+    if (parts && !options.dry_run) sayLarge(file, parts.length, PART_MAX);
     const answers = [];
     // the next part, or the string that it starts at
     let next = 0;
     while (next !== null) {
       const sent = answers.length;
       const strings = parts ? answers.reduce((n, answer) => n + answer.total_entries, 0) : next;
-      const all = parts ? parts.length : Math.ceil((answers[0]?.total_entries ?? 0) / IMPORT_MAX);
+      const all = parts ? parts.length : partsOf(answers[0] ?? {});
       const after =
         `${sent} of the ${all} parts of ${file} ${sent === 1 ? "is" : "are"} in, with ${count(strings, "string")}. ` +
         "Once that is solved, run the same push again for the rest: what is in stays as it is";
       const answer = await call("POST", `${api}/import`, {
+        again: true,
         token,
         baseUrl,
         jsonMode,
@@ -1829,7 +1834,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
       answers.push(answer);
       if (parts) next = sent + 1 < parts.length ? sent + 1 : null;
       else next = answer.next_offset;
-      if (!parts) sayLarge(file, Math.ceil(answer.total_entries / IMPORT_MAX));
+      if (!parts && !options.dry_run) sayLarge(file, partsOf(answers[0]), answers[0].next_offset);
     }
     return wholeAnswer(answers);
   };
@@ -3860,9 +3865,10 @@ commands.mcp = async ({ flags }) => {
         } catch {
           failure = null;
         }
-        const wait = rateLimitWait(res, failure, attempt);
+        // such an answer comes before a tool runs
+        const wait = retryWait(res, failure, attempt, true);
         if (wait === null) break;
-        log(`rate limited; retrying in ${wait}s`);
+        log(`${isOverloaded(res, failure) ? "the instance has too much to do" : "rate limited"}; retrying in ${wait}s`);
         await sleep(wait * 1000);
       }
       const contentType = res.headers.get("content-type") || "";

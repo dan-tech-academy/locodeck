@@ -41,7 +41,7 @@ import { missingPage, pageRoutes } from "./pages/routes.ts";
 import { READ_UNITS, WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords, wordsPerRun } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { ApiError, VERSION, err, json } from "./util.ts";
+import { VERSION, err, errorResponse, json } from "./util.ts";
 
 export const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -129,15 +129,7 @@ app.use("/v1/*", async (c, next) => {
   }
 });
 
-app.onError((e, c) => {
-  if (e instanceof ApiError) {
-    const res = json({ error: { code: e.code, message: e.message, details: e.details } }, e.status);
-    for (const [name, value] of Object.entries(e.headers ?? {})) res.headers.set(name, value);
-    return res;
-  }
-  console.error(JSON.stringify({ level: "error", message: e instanceof Error ? e.message : String(e), stack: e instanceof Error ? e.stack : undefined }));
-  return json({ error: { code: "internal", message: "Internal error" } }, 500);
-});
+app.onError((e, c) => errorResponse(e, c.req.path));
 
 app.get("/v1/health", (c) => json({ ok: true, version: VERSION }));
 // Whether the database answers too, for whoever watches the instance from outside: /v1/health never asks it.

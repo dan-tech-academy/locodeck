@@ -912,3 +912,33 @@ test("the words of a glossary are found as people write them, the longer one fir
   assert.deepEqual(termsIn("", terms), []);
   assert.deepEqual(termsIn("text", [{ term: " " }]), []);
 });
+
+test("the words of a glossary do not count in Markdown code and in the address of a link", () => {
+  const terms = ["string", "member", "password", "成员"].map((term) => ({ term }));
+  const found = (text) => termsIn(text, terms).map(({ start, end }) => text.slice(start, end));
+  for (const [text, words] of [
+    ["`strings.xml` has the strings", ["strings"]],
+    ["send `{email, password}` with the password", ["password"]],
+    ["``a `string` in`` a string", ["string"]],
+    ["```\nstring\n\nmember\n```\nmember", ["member"]],
+    ["[Rights](/docs/teams#what-members-can-do) of a member", ["member"]],
+    ["[a member](/teams_(member)_b \"every member\")", ["member", "member"]],
+    ["![member](/member.png)", ["member"]],
+    ["https://example.com/member?string=1 and www.example.com/member. A member", ["member"]],
+    ["请访问https://example.com。成员", ["成员"]],
+    // none of these is code or an address
+    ["it`s a member", ["member"]],
+    ["one ` and `` two member", ["member"]],
+    ["one ` sign\n\na member\n\nand ` one more", ["member"]],
+    ["one ` sign\r\n\r\na member\r\n\r\nand ` one more", ["member"]],
+    ["a list (member, string)", ["member", "string"]],
+  ])
+    assert.deepEqual(found(text), words, text);
+  // what is never translated has to come back, in code too, but not in an address
+  const kept = termsIn("Push `main` to main, see [main](/main) and https://example.com/main", [{ term: "main", keep: true }, { term: "push", keep: false }]);
+  assert.deepEqual(kept.map(({ start }) => start), [0, 6, 15, 26]);
+  // signs that begin code and never end it take no time
+  const start = performance.now();
+  for (const text of ["` ``".repeat(20_000), "](".repeat(30_000), "`\n\n".repeat(20_000), "` ".repeat(3) + "\n ".repeat(30_000), Array.from({ length: 300 }, (_, i) => "`".repeat(i + 1)).join(" ")]) found(text);
+  assert.ok(performance.now() - start < 1000);
+});

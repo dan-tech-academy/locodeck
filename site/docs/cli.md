@@ -170,7 +170,7 @@ These switches need an instance with version 0.3.0 or newer, `--tag` one with 0.
 
 ### Large files
 
-One import takes up to 2,000 strings. A file with more goes up in parts, in every format, and you get one answer for the whole file. `--missing`, `--prune` and `--dry-run` work as for a small file.
+A file with more than 500 strings goes up in parts, in every format, so that nobody else has to wait for a large push. You get one answer for the whole file. `--missing`, `--prune` and `--dry-run` work as for a small file.
 
 If a part fails, such as one with a bad entry, the parts before it stay in. The message says how many those are and what went wrong. Solve that and run the same push again: what is in counts as `unchanged`.
 
@@ -486,7 +486,7 @@ Every command but `mcp` takes `--json`. An error is then printed on stdout as `{
 | `1` | It failed: the instance refused, the network failed, a file could not be read, you answered no. Or `qa` found an error. |
 | `2` | Wrong usage, or the CLI refused to guess: `base_url_required`, `insecure_base_url`, `redirected`, `replace_required`, `yes_required` |
 
-When the instance answers 429 `rate_limited`, the CLI waits as long as it is told and tries again, up to five times. The limits are in [plans and limits](/docs/plans-and-limits#rate-limits).
+When the instance answers 429 `rate_limited`, the CLI waits as long as it is told and tries again, up to five times. For a 503 `overloaded` it does so in a push, a pull and whatever only reads. Any other command stops there, as it may have been done already, and so does `push --prune` when it deletes. The limits are in [plans and limits](/docs/plans-and-limits#rate-limits).
 
 ## After an instance moved
 

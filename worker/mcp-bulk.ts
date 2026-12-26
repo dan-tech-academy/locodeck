@@ -43,15 +43,16 @@ const counted = ({ skipped, ...rest }: Bulk) => ({ ...rest, skipped_count: skipp
 type ApiError = { code?: string; details?: { retry_after?: number; key?: string; permission?: string } };
 const errorOf = (e: unknown): ApiError => (e instanceof ToolFailure && (e.data as { error?: ApiError } | undefined)?.error) || {};
 
-// How long to wait when a request was refused for its rate limit, or null for any other error.
+// How long to wait when a request was refused for its rate limit or because the database has too much to do, or
+// null for any other error.
 function secondsToWait(e: unknown): number | null {
   const { code, details } = errorOf(e);
-  return code === "rate_limited" ? (details?.retry_after ?? 10) : null;
+  return code === "rate_limited" || code === "overloaded" ? (details?.retry_after ?? 10) : null;
 }
 
 /**
  * Runs `step` from `cursor` on, until it has nothing left or `more` says that the call has done enough, and
- * answers where to go on. A rate limit that is met on the way ends it there; to any other error, `done` adds
+ * answers where to go on. Having to wait on the way ends it there; to any other error, `done` adds
  * what the steps before it did. `begun` is whether a step that fails did something too.
  */
 async function goThrough(
@@ -80,7 +81,7 @@ const goOn = (tool: string, { next, wait }: { next: string | null; wait: number 
   next === null
     ? {}
     : {
-        note: `Not all of it is done yet. ${wait ? `Wait ${wait} seconds, as the rate limit is reached, then call` : "Call"} ${tool} again with the same arguments${operation && tool === "bulk_update" ? `, operation "${operation}"` : ""} and cursor "${next}".`,
+        note: `Not all of it is done yet. ${wait ? `Wait ${wait} seconds, then call` : "Call"} ${tool} again with the same arguments${operation && tool === "bulk_update" ? `, operation "${operation}"` : ""} and cursor "${next}".`,
       };
 
 // The filter as it was meant. An empty text is refused here, as the lists that fill reads pass it over, and every

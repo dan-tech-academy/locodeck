@@ -122,6 +122,7 @@ A project has at most 10 [deliveries](/docs/delivery#limits), each up to 25 MB, 
 
 - 429 `rate_limited`: too many requests. `Retry-After` and `details.retry_after` say how many seconds to wait. The CLI and `locodeck mcp` wait and try up to five times, and the dashboard waits while it fills a language.
 - 429 `quota_exceeded`: the day's characters, rows or comments are used up, or the login codes of 24 hours. The day's figures start again at 00:00 UTC. For those, `details.metric` says `mt_characters`, `writes` or `comments`, and `details.scope` says `account` or `instance`.
+- 503 `overloaded`: the database of the whole instance has too much to do at the moment. `Retry-After` says how many seconds to wait. The CLI does that for you in a push, a pull and whatever only reads. `locodeck mcp` waits too, and so does the dashboard while it brings in a file or fills a language. Any other write may have been done already, so look before you repeat it.
 - Too many password reset links: the page says the same as always, and no email comes.
 - Too many emails about comments: people see the comment at the bell alone.
 
