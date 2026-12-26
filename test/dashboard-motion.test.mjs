@@ -62,6 +62,47 @@ test("a page that is not here yet leaves the one before in its place, and one th
   await s.close();
 });
 
+test("a long page that is left stands still over the next one, and costs no more than what is seen of it", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`key.${String(i).padStart(2, "0")}`, { en: `Text ${i}`, vi: `Chữ ${i}` }])));
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true });
+  const { page } = s;
+  await s.row("key.59").locator(".cell").waitFor();
+  for (const [from, to] of [[0, "/settings"], [1200, "/settings"], [1200, "#/sign-in"]]) {
+    await page.evaluate((y) => scrollTo(0, y), from);
+    await page.waitForTimeout(300);
+    const seen = await page.evaluate(
+      (href) =>
+        new Promise((done) => {
+          const old = document.querySelector(".page > .view");
+          const lines = [...old.querySelectorAll(".srow")];
+          const where = () => lines.map((x) => x.getBoundingClientRect()).map(({ top, height }) => [Math.round(top), Math.round(height)]);
+          const was = where();
+          const isInSight = was.map(([top, height]) => top + height > 1 && top < innerHeight - 1);
+          // one that only touches the edge can be either
+          const isEdge = was.map(([top, height]) => Math.abs(top + height) <= 1 || Math.abs(top - innerHeight) <= 1);
+          const languages = [];
+          new MutationObserver((all) => languages.push(...all.map((x) => x.attributeName))).observe(document.documentElement, { attributeFilter: ["lang", "dir"] });
+          location.hash = href;
+          const look = () => {
+            if (!old.closest("[inert]")) return requestAnimationFrame(look);
+            const now = where();
+            const skipped = lines.map((x) => getComputedStyle(x).contentVisibility === "hidden");
+            done({ moved: lines.filter((_, i) => isInSight[i] && String(now[i]) !== String(was[i])).length, inSight: isInSight.filter(Boolean).length, wrong: skipped.filter((x, i) => !isEdge[i] && x === isInSight[i]).length, languages });
+          };
+          requestAnimationFrame(look);
+        }),
+      to.startsWith("#") ? to : `#/p/${world.slug}${to}`,
+    );
+    assert.ok(seen.inSight > 5 && seen.inSight < 30, `${seen.inSight} lines in sight`);
+    assert.deepEqual([seen.moved, seen.wrong, seen.languages], [0, 0, []], `from ${from} to ${to}`);
+    await page.waitForFunction(() => !document.querySelector("[inert] .srow"));
+    await page.goBack();
+    await s.row("key.59").locator(".cell").waitFor();
+    assert.equal(await page.locator('.srow[style*="content-visibility"]').count(), 0, "the page itself comes back whole");
+  }
+  await s.close();
+});
+
 test("a page is made ready while the pointer rests on its link, once", { skip: SKIP }, async () => {
   const world = await newWorld(TRIP);
   const s = await open(world.owner, world.slug, "", { motion: true, before: slowly });

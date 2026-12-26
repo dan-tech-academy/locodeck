@@ -232,6 +232,14 @@ let ready = { hash: "", at: 0 };
 // one where some of them are only known once others are read.
 const needsOf = async (mod, match, query) => (await mod?.needs?.({ params: match.params, query })) ?? [];
 
+// What had to be waited for is drawn right after a frame was painted: drawing a page for the first time is long enough
+// without what is over of the frame that its data came in. A page that nobody sees has no frames.
+const nextFrame = () =>
+  new Promise((go) => {
+    requestAnimationFrame(() => setTimeout(go));
+    setTimeout(go, 40);
+  });
+
 // Resolves to these paths once they are here. Whatever goes wrong goes wrong again in the page, which has words for
 // it, and this has no answer then.
 async function gather(mod, match, query) {
@@ -244,6 +252,7 @@ async function gather(mod, match, query) {
     // what was changed a moment ago is asked for once the server has it
     if (paths.length && writing()) await allSent();
     await Promise.allSettled(paths.map(ask));
+    if (paths.length) await nextFrame();
     return from;
   } catch {
     return null;
@@ -273,6 +282,21 @@ function pin(root, at) {
   Object.assign(root.style, place, { zIndex: "calc(var(--z-rail) + 1)", top: "0", height: "100dvh", overflow: "hidden" });
   root.scrollTop = -at.top;
 }
+
+// What nobody sees of `root`, such as the lines of a long list below the window, and how tall each is.
+function outOfSight(root) {
+  const all = [];
+  for (const x of root.children) {
+    const { top, bottom, height } = x.getBoundingClientRect();
+    if (!height || (top >= 0 && bottom <= innerHeight)) continue;
+    if (top >= innerHeight || bottom <= 0) all.push([x, height]);
+    else all.push(...outOfSight(x));
+  }
+  return all;
+}
+// The browser goes through everything on a page that is laid over another one. Of these it only has to know how much
+// room they take.
+const skip = (all) => all.forEach(([x, height]) => Object.assign(x.style, { contentVisibility: "hidden", boxSizing: "border-box", height: `${height}px` }));
 
 // The rail comes back with the next page that has one.
 function unpin(root) {
@@ -466,6 +490,7 @@ async function render() {
   const leaves = layout !== "shell" && shell?.mounted ? shell.root : (onTop ?? old);
   const at = leaves?.getBoundingClientRect();
   const places = placesIn(old);
+  const unseen = old && leaves.contains(old) ? outOfSight(old) : [];
   // the page could be used until now, and the rail goes on
   closeAll(layout === "shell" ? shell?.root.querySelector(".rail") : null);
   // a page that is left with a text still tries to save it
@@ -500,7 +525,10 @@ async function render() {
       x.remove();
     }
     container.prepend(root, ...(foot ? [foot] : []));
-    if (leaves?.isConnected) pin(leaves, at);
+    if (leaves?.isConnected) {
+      pin(leaves, at);
+      skip(unseen);
+    }
   }
   if (!firstRender) window.scrollTo(0, 0);
 
