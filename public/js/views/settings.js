@@ -486,8 +486,14 @@ export async function render(ctx) {
     let taken = stored();
     // one that was refused while the page was on its way out, and waits for the next visit
     let lost = null;
-    // what was refused is there again on each visit, until it is stored or somebody takes it back
+    // what was refused is there again on each visit, also after the tab was loaded anew, until it is stored or somebody
+    // takes it back
     let isRefused = false;
+    const keepRefused = () => {
+      const now = input.value.trim();
+      if (now === stored() || (needed && !now)) dropText(place);
+      else keepText(place, { text: now, over: stored() });
+    };
     const check = () => {
       const now = input.value.trim();
       const isFocused = document.activeElement === save;
@@ -504,6 +510,8 @@ export async function render(ctx) {
         await answer;
         Object.assign(of() ?? {}, { [name]: text });
         if (sent === mine) sent = null;
+        // one that was typed after it, and left with the page, is still kept
+        if (!signal.aborted || keptText(place)?.text === text) dropText(place);
         if (signal.aborted) return;
         input.defaultValue = taken = text;
         isRefused = false;
@@ -513,7 +521,10 @@ export async function render(ctx) {
         if (sent === mine) sent = null;
         isRefused = true;
         if (ctx.isLeft) keepText(place, { text: (lost = text), over: stored() });
-        if (!signal.aborted) check();
+        else if (!signal.aborted) {
+          keepRefused();
+          check();
+        }
         notStored(err, failed, signal);
       }
     };
@@ -521,16 +532,24 @@ export async function render(ctx) {
       const now = input.value.trim();
       if (now === (sent ? sent.text : stored()) || now === lost) return;
       if (leaves) put(now);
-      else if (isRefused && now) keepText(place, { text: now, over: stored() });
+      else if (isRefused) keepRefused();
     };
     signal.addEventListener("abort", keep, { once: true });
-    input.addEventListener("input", check, { signal });
+    input.addEventListener(
+      "input",
+      () => {
+        if (isRefused) keepRefused();
+        check();
+      },
+      { signal },
+    );
     input.addEventListener(
       "keydown",
       (e) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit();
         if (e.key !== "Escape") return;
         input.value = stored();
+        dropText(place);
         check();
       },
       { signal },
@@ -546,7 +565,6 @@ export async function render(ctx) {
     // what was typed on a visit before and could not be stored
     const left = keptText(place);
     if (left) {
-      dropText(place);
       isRefused = true;
       input.value = left.text;
       // so that the page knows it as a text that somebody typed

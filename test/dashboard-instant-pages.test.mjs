@@ -312,6 +312,49 @@ test("the settings show a choice at once, and a text that was not stored stays i
   await s.close();
 });
 
+test("what the settings could not store is in its field again after the tab was loaded anew, until it is stored or taken back", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const { owner, slug } = world;
+  const mood = moody();
+  const s = await open(owner, slug, "/settings", { mayFail: true, before: mood.before });
+  const { page } = s;
+  const field = { name: now(page, "[data-name] input"), about: now(page, "[data-about] textarea") };
+  const save = (what) => now(page, `[data-${what}] button`);
+  const anew = async () => {
+    await page.reload();
+    await field.about.waitFor();
+  };
+  const was = await field.name.inputValue();
+  mood.fails = "500";
+
+  // refused after the page was left
+  await field.name.fill("Ferries");
+  await save("name").click();
+  await goTo(page, "#/projects");
+  await s.message("Didn’t rename");
+  await goTo(page, `#/p/${slug}/settings`);
+  assert.equal(await field.name.inputValue(), "Ferries");
+  await anew();
+  assert.equal(await field.name.inputValue(), "Ferries");
+  // refused in front of whoever typed it, who then goes on typing
+  await field.about.fill("Tickets");
+  await save("about").click();
+  await s.message("Didn’t save");
+  await field.about.fill("Tickets for ferries");
+  await anew();
+  assert.deepEqual([await field.name.inputValue(), await field.about.inputValue()], ["Ferries", "Tickets for ferries"]);
+
+  mood.fails = "";
+  await save("about").click();
+  await holds(() => world.project.ok("GET", ""), (it) => it.about === "Tickets for ferries");
+  await field.name.press("Escape");
+  await holds(() => page.evaluate(() => sessionStorage.getItem("locodeck_unsaved")), (kept) => kept === null);
+  await anew();
+  assert.deepEqual([await field.name.inputValue(), await field.about.inputValue()], [was, "Tickets for ferries"]);
+  assert.equal(await save("name").isVisible(), false);
+  await s.close();
+});
+
 test("a right on the team, a switch of the notifications and a mark at the bell show at once", { skip: SKIP, timeout: 120_000 }, async () => {
   const world = await newWorld(TRIP);
   const linh = await world.join("Linh", "translate", ["vi"]);
