@@ -85,7 +85,7 @@ Yes, with `locodeck settings --auto-mt on`. It covers texts of the base language
 
 ### Will it overwrite my translations?
 
-No. Fill and `locodeck translate` skip every string that has a text.
+No. Fill on a language and `locodeck translate` skip every string that has a text. Only Fill in a text that you opened writes that one anew.
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 

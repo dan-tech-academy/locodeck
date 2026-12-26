@@ -9,7 +9,7 @@
   "ai-translation.questions.0ef9yt1": "To Cloudflare, and on locodeck.app also to Anthropic, OpenAI or Google, and to the next of them when one gives no answer. None of them trains AI on your texts: see [Privacy](/privacy).",
   "ai-translation.questions.0ltf9su": "Will it overwrite my translations?",
   "ai-translation.questions.0rghgw9": "Yes. On locodeck.app they have the last word on what Fill writes, up to a [daily limit](#what-it-costs), and you need no key or account with any of them. You can also connect your own agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server): it reads your code too and uses no AI credits.",
-  "ai-translation.questions.0uxb6j6": "No. Fill and `locodeck translate` skip every string that has a text.",
+  "ai-translation.questions.0v40flz": "No. Fill on a language and `locodeck translate` skip every string that has a text. Only Fill in a text that you opened writes that one anew.",
   "ai-translation.questions.178gw02": "Is AI translation good enough to publish?",
   "ai-translation.questions.1dp7oeb": "Can I use frontier models from Anthropic, OpenAI or Google?",
   "ai-translation.questions.1ho8a4i": "Can new strings be translated on their own?",

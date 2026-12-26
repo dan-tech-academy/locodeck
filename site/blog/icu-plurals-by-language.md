@@ -63,7 +63,7 @@ A few rows surprise people:
 - French and Hindi put 0 in `one`. So does Brazilian Portuguese, but not the Portuguese of Portugal.
 - French, Spanish and Italian use `many` for exact millions, because a word comes in between: "1.000.000 de archivos".
 - Czech and Lithuanian use `many` only for decimals. Polish and Russian keep `other` for them.
-- In Latvian, `zero` is also 10 to 20.
+- In Latvian, `zero` is also 10 to 20, and then 30, 40 and every ten.
 
 ## Ask your own runtime
 
