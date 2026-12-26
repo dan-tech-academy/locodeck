@@ -1,7 +1,7 @@
 // Session-level caches: the signed-in user, the project list, project details, the account's
 // billing state, and the instance settings the dashboard reads once per page load.
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
-import { t } from "./i18n.js";
+import { isUntold, keepLanguage, readerLanguage, t } from "./i18n.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
@@ -51,6 +51,17 @@ export async function setMyLanguage(language) {
   const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
   // somebody else can have signed in since
   if (getToken() === token) mePromise = Promise.resolve(user);
+}
+
+/** The same for one that this browser has chosen, which counts as told once the account has it. */
+export async function tellLanguage(tag) {
+  try {
+    await setMyLanguage(tag);
+    // another one can have been chosen by now
+    if (readerLanguage() === tag) keepLanguage(tag, { told: true });
+  } catch (err) {
+    console.warn(err);
+  }
 }
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
@@ -279,6 +290,8 @@ export function startSession(token) {
   const before = getToken();
   clearSession();
   setToken(token);
+  // what was chosen before signing in, also on a page that leads to no other one of the app
+  if (isUntold()) tellLanguage(readerLanguage());
   if (before) fetch("/v1/auth/logout", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${before}` } }).catch(() => {});
 }
 
