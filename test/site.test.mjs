@@ -24,8 +24,11 @@ const ANSWERS = {
   "/pricing": [302, "/#/pricing"],
   "/terms": [302, "/#/terms"],
   "/privacy": [302, "/#/privacy"],
+  "/vi": [302, "/"],
+  "/vi/pricing": [302, "/#/pricing"],
+  "/vi/privacy": [302, "/#/privacy"],
   // this instance does not say who runs it, so it has none of these
-  ...Object.fromEntries(["/index.md", "/pricing.md", "/docs", "/docs.md", "/docs/cli", "/docs/cli.md", "/formats/json", "/features/cli", "/compare/tolgee", "/blog", "/sitemap.xml", "/llms.txt", "/llms-full.txt"].map((path) => [path, [404, undefined]])),
+  ...Object.fromEntries(["/index.md", "/pricing.md", "/docs", "/docs.md", "/docs/cli", "/docs/cli.md", "/formats/json", "/features/cli", "/compare/tolgee", "/blog", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/vi/index.md", "/vi/docs", "/vi/docs/cli", "/vi/docs/cli.md", "/vi/llms.txt"].map((path) => [path, [404, undefined]])),
 };
 
 // A request over node:http, which can name another host than the server's own.

@@ -4,6 +4,9 @@ Every page of the hosted site that is mostly text is one Markdown file here. The
 page, its `.md` version for AI readers, its line in `llms.txt` and `sitemap.xml`, its structured data and
 the title on its share image, so all of them say the same.
 
+These files are the English. The other languages are in `public/locales/`, and `node scripts/site-texts.mjs` has to
+run after every change here: [how the texts of the pages are translated](../docs/translations.md#the-pages-of-site).
+
 | Folder | Address | What a page answers |
 |---|---|---|
 | `docs/` | `/docs/<name>` | How do I do this with locodeck? |

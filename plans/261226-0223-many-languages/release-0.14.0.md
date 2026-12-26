@@ -25,6 +25,10 @@ Part of [plan.md](plan.md). How texts are kept and written is in [docs/translati
 
 - Two reviews by readers who did not write it, one of the core and the Worker, one of the views. Nothing that blocks. What they found is put right: an account whose language locodeck does not speak was stored as English, a language that arrived late could replace the one that is spoken, a public page was wiped where a file of texts did not come, the walk through the screens did not see a missing text, and the name of a language could be stored in the language of whoever added it.
 
+## Live
+
+On locodeck.app since 2026-12-26, 04:40 UTC, as [#85](https://github.com/dan-tech-academy/locodeck/pull/85), Worker version `5fcaf54e-a2f1-4a1a-b210-9a0793cf67df`. The database was saved before migration 0023. The version was opened at the real address in both languages before it got visitors, and again afterwards.
+
 ## The way back
 
 Give the traffic back to the version of 0.13.0 (it begins with `96f4c8f3`). The new column can stay.

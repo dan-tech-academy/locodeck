@@ -4,7 +4,7 @@ description: Push strings.xml, fill in the gaps with AI and pull every language 
 heading: strings.xml, in every language.
 label: Android strings.xml
 summary: Plurals, arrays and comments stay put.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/mobile-files, /features/ai-translation, /blog/android-plurals-strings-xml
 ---
 
@@ -45,12 +45,12 @@ Polish needs four plural forms, so `values-pl/strings.xml` gets four:
 </plurals>
 ```
 
-In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} …}`. AI writes a sentence for every form the language has, so an English `one` and `other` become the four of Polish.
+In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} many {%d minut} other {%d minuty}}`. AI writes a sentence for every form the language has, so an English `one` and `other` become the four of Polish.
 
 ## What stays as it is
 
 - Comments, order and spacing
-- Placeholders such as `%1$s`, tags such as `<b>`, and CDATA sections
+- Placeholders such as `%1$s`, tags such as `<b>…</b>`, and CDATA sections
 - Strings marked `translatable="false"` and references such as `@string/app_name`
 - `string-array` items, which become `days[0]`, `days[1]` and so on
 
@@ -75,7 +75,7 @@ Yes. `push` reads every `values-<lang>/strings.xml`. Add the languages first, wi
 
 ### Is AI good enough to translate an Android app?
 
-Good enough for a first draft. It reads the key, your notes and your glossary but never sees the screen, so have a person read the result before you ship.
+Good enough for a first draft. It reads the key, your notes and your glossary, and sees the screen only where a string has a screenshot, so have a person read the result before you ship.
 
 ### How large can strings.xml be?
 

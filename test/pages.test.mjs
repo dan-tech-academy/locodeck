@@ -7,11 +7,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { KIND_IDS, PATHS, anchorsOf, library, plain } from "../worker/pages/library.ts";
 import { minutesOf, parseBlocks, parsePage, pieces, questionsOf, textOf, withLinks } from "../worker/pages/markdown.ts";
-import { HOME_FAQ } from "../public/js/views/landing.js";
-import { PRICING_FAQ } from "../public/js/views/pricing.js";
+import { homeFaq } from "../public/js/views/landing.js";
+import { pricingFaq } from "../public/js/views/pricing.js";
 import { WELCOME_CREDITS as WELCOME_SHOWN, priceLabel, priceList } from "../public/js/plans.js";
 import { PLANS, WELCOME_CREDITS } from "../worker/plans.ts";
-import { RECORD, cards } from "../scripts/share-images.mjs";
+import { RECORD, allCards } from "../scripts/share-images.mjs";
+import { LANGUAGES, addressIn } from "../public/js/languages.js";
 
 const ROOT = new URL("../", import.meta.url);
 const read = (file) => readFileSync(new URL(file, ROOT), "utf8");
@@ -80,9 +81,9 @@ test("the prices in the questions are those of the plans", () => {
   const listed = Object.fromEntries(priceList({ plans: Object.values(PLANS) }).plans.map((plan) => [plan.id, plan]));
   const month = (id) => listed[id].price.amount / 100;
   const words = (id) => PLANS[id].words.toLocaleString("en-US");
-  const home = HOME_FAQ.find(({ question }) => question === "What does it cost?").answer;
+  const home = homeFaq().find(({ question }) => question === "What does it cost?").answer;
   assert.equal(home, `Free for one person up to ${words("free")} words, with every feature. Plus is $${month("plus")} a month for ${words("plus")} words, and Pro is $${month("pro")} a month without a word limit.`);
-  const answers = PRICING_FAQ.map(({ answer }) => answer);
+  const answers = pricingFaq().map(({ answer }) => answer);
   assert.equal(WELCOME_SHOWN, WELCOME_CREDITS, "the pricing page tells what the Worker gives");
   const start = WELCOME_CREDITS.toLocaleString("en-US");
   assert.ok(answers[0].includes(`${words("free")} words and ${PLANS.free.monthly_credits} AI credits a month for one person, ${start} more credits to start with`), answers[0]);
@@ -91,10 +92,12 @@ test("the prices in the questions are those of the plans", () => {
   assert.equal(answers[4], `Yes, by ${100 - Math.round((listed.pro.yearly.price.amount / listed.pro.price.amount / 12) * 100)}%. Plus is ${both("plus")}, and Pro is ${both("pro")}.`);
 });
 
-test("every page has the share image that shows its heading", () => {
-  const now = JSON.parse(JSON.stringify(cards()));
-  assert.deepEqual(JSON.parse(readFileSync(RECORD, "utf8")), now, "a heading or a look changed: run node scripts/share-images.mjs");
-  assert.deepEqual(Object.keys(now).sort(), [...site.pages.map((page) => page.path), "/home", "/pricing", "/terms", "/privacy"].sort());
+test("every page has the share image that shows its heading, in every language", () => {
+  const record = JSON.parse(readFileSync(RECORD, "utf8"));
+  assert.deepEqual(record, JSON.parse(JSON.stringify(allCards())), "a heading or a look changed: run node scripts/share-images.mjs");
+  const now = Object.assign({}, ...Object.values(record));
+  const paths = [...site.pages.map((page) => page.path), "/home", "/pricing", "/terms", "/privacy"];
+  assert.deepEqual(Object.keys(now).sort(), Object.keys(LANGUAGES).flatMap((tag) => paths.map((path) => addressIn(tag, path))).sort());
   const sizeOf = (file) => {
     const png = readFileSync(new URL(file, ROOT));
     return [png.toString("latin1", 1, 4), png.readUInt32BE(16), png.readUInt32BE(20)];

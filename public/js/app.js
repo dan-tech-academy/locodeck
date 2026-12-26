@@ -4,10 +4,11 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { loadSentences } from "./errors.js";
-import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, startLanguage, t } from "./i18n.js";
-import { languageFoot, openLanguages } from "./language-list.js";
+import { browserLanguage, isUntold, keepLanguage, language, readTexts, readerLanguage, speaks, startLanguage, t, takeLanguage } from "./i18n.js";
+import { installPageLanguages, languageFoot, openLanguages } from "./language-list.js";
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
+import { hrefIn } from "./site.js";
 import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
@@ -18,6 +19,7 @@ import { refusedDetail } from "./rights.js";
 
 const clean = withoutPolarToken(location.href);
 if (clean) history.replaceState(history.state, "", clean);
+takeLanguage();
 
 const app = document.getElementById("app");
 // the public page the Worker sent with this document, if it sent one, and its title
@@ -112,15 +114,15 @@ const pageLanguage = document.documentElement.lang;
 let spoken = "";
 
 // While the texts are on their way somebody can go on or choose another language: then nothing changes here.
-async function speak(path, isNewest) {
-  const served = path === page;
-  const wanted = served ? pageLanguage : readerLanguage();
-  // what the server says shows in English where these do not come
-  const sentences = served || wanted === BASE ? null : readTexts(wanted, ["errors"]).catch(() => {});
-  const [texts] = await Promise.all([readTexts(wanted, served ? ["common"] : ["common", "app"]), sentences]);
+async function speak(path, route, isNewest) {
+  const wanted = path === page ? pageLanguage : readerLanguage();
+  // What the server says is met behind the log-in and in front of it, not on a page to read. It shows in
+  // English where these texts do not come.
+  const sentences = route?.site || wanted === BASE ? null : readTexts(wanted, ["errors"]).catch(() => {});
+  const [texts] = await Promise.all([readTexts(wanted, ["common", route?.site ? "site" : "app"]), sentences]);
   if (!isNewest()) return;
   startLanguage(wanted, texts);
-  if (!served) await loadSentences();
+  if (!route?.site) await loadSentences();
   if (!isNewest() || wanted === spoken) return;
   spoken = wanted;
   shell?.unmount();
@@ -189,7 +191,7 @@ async function render() {
   // on its way with the texts; what goes wrong with it is said below
   route?.view().catch(() => {});
   try {
-    await speak(path, () => mySeq === seq);
+    await speak(path, route, () => mySeq === seq);
   } catch (e) {
     console.warn(e);
     // Without its texts a page has no words of its own. One that the Worker sent has them.
@@ -345,6 +347,22 @@ onRefused((err, slug) => {
 onTakenBack((slug) => (current && (current.ctx.params.slug ?? slug) === slug ? current.ctx.refresh?.() : undefined));
 
 on(app, "click", "[data-languages]", (_, btn) => openLanguages(btn, { onPick: pickLanguage }));
+installPageLanguages();
+
+// A public page that the app links to opens in the language of the app. The Worker writes the links of its
+// pages that way; here each one gets it before anybody can see where it leads or follow it.
+for (const type of ["pointerover", "focusin", "click"]) {
+  app.addEventListener(
+    type,
+    (e) => {
+      if (!speaks()) return;
+      const a = e.target.closest?.('a[href^="/"]:not([hreflang])');
+      const href = a?.getAttribute("href");
+      if (a && hrefIn(language(), href) !== href) a.setAttribute("href", hrefIn(language(), href));
+    },
+    { capture: true },
+  );
+}
 
 installGlobalUi();
 startRouter(render, { page: page || "/" });

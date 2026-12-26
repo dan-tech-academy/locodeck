@@ -1,6 +1,10 @@
 // The document around a public page: its title, the tags search engines, chat apps and AI readers look
 // for, and its structured data. A page of the dashboard's own (home, pricing, terms, privacy) stands in
 // public/index.html, so the app starts the same way everywhere; a page of site/ gets a small one.
+// All of it is in the language that is spoken while it is written, with the addresses of that language.
+import { language } from "../../public/js/i18n.js";
+import { BASE, LANGUAGES, addressIn, directionOf } from "../../public/js/languages.js";
+import { hrefIn } from "../../public/js/site.js";
 import { html, raw } from "../../public/js/ui/dom.js";
 import shell from "../../public/index.html";
 import type { Site } from "../site.ts";
@@ -8,7 +12,7 @@ import type { Site } from "../site.ts";
 export type Markup = { toString(): string };
 
 export type Head = {
-  // the address below the origin: "/docs/cli"
+  // the address below the origin, without its language: "/docs/cli"
   path: string;
   title: string;
   description: string;
@@ -26,7 +30,27 @@ export type Head = {
 export type Owner = { origin: string; site: Site };
 
 export const SITE_NAME = "locodeck";
-export const ogImage = (path: string): string => `/og${path === "/" ? "/home" : path}.png`;
+export const ogImage = (path: string, tag: string = language()): string => `/og${addressIn(tag, path === "/" ? "/home" : path)}.png`;
+/** The address of a page in the language that is spoken. */
+export const addressOf = (path: string, { origin }: Owner, tag: string = language()): string => `${origin}${addressIn(tag, path)}`;
+
+// "vi_VN" for vi, as og:locale wants it
+const localeOf = (tag: string): string => {
+  const { language: spoken, region } = new Intl.Locale(tag).maximize();
+  return `${spoken}_${region}`;
+};
+const others = (): string[] => Object.keys(LANGUAGES).filter((tag) => tag !== language());
+
+// The same page in every language, for search engines. Whoever reads none of them gets the English one.
+const alternates = (path: string, owner: Owner): Markup =>
+  html`${Object.keys(LANGUAGES).map((tag) => html`<link rel="alternate" hreflang="${tag}" href="${addressOf(path, owner, tag)}" />
+    `)}<link rel="alternate" hreflang="x-default" href="${addressOf(path, owner, BASE)}" />`;
+
+// What a page of public/index.html says about its language, and every link of a page that leads to another
+// one, to the same language. Links that name a language themselves are left alone.
+const spoken = (document: string): string => put(document, /<html lang="en">/, () => `<html lang="${language()}"${directionOf(language()) === "rtl" ? ' dir="rtl"' : ""}>`);
+const linked = (markup: Markup): Markup =>
+  raw(String(markup).replace(/<a [^>]*>/g, (tag) => (tag.includes(" hreflang=") ? tag : tag.replace(/ href="(\/[^"]*)"/, (_, href) => ` href="${hrefIn(language(), href)}"`))));
 
 // Home already has the name in its title.
 export const fullTitle = ({ path, title }: Pick<Head, "path" | "title">): string => (path === "/" ? title : `${title} | ${SITE_NAME}`);
@@ -34,17 +58,20 @@ export const fullTitle = ({ path, title }: Pick<Head, "path" | "title">): string
 // Inside a script element only "<" could end it or start a comment.
 const script = (value: unknown): Markup => raw(JSON.stringify(value).replace(/</g, "\\u003c"));
 
-function headTags(head: Head, { origin }: Owner): Markup {
-  const url = `${origin}${head.path === "/" ? "/" : head.path}`;
+function headTags(head: Head, owner: Owner): Markup {
+  const { origin } = owner;
+  const url = addressOf(head.path, owner);
   const image = `${origin}${ogImage(head.path)}`;
   const { type = "website" } = head;
   return html`<title>${fullTitle(head)}</title>
     <meta name="description" content="${head.description}" />
     <link rel="canonical" href="${url}" />
-    ${head.markdown ? html`<link rel="alternate" type="text/markdown" href="${origin}${head.markdown}" />` : ""}
+    ${alternates(head.path, owner)}
+    ${head.markdown ? html`<link rel="alternate" type="text/markdown" href="${addressOf(head.markdown, owner)}" />` : ""}
     <meta property="og:type" content="${type}" />
     <meta property="og:site_name" content="${SITE_NAME}" />
-    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale" content="${localeOf(language())}" />
+    ${others().map((tag) => html`<meta property="og:locale:alternate" content="${localeOf(tag)}" />`)}
     <meta property="og:url" content="${url}" />
     <meta property="og:title" content="${head.title}" />
     <meta property="og:description" content="${head.description}" />
@@ -77,14 +104,14 @@ function put(document: string, where: RegExp, replacement: () => string): string
 // The dashboard lives behind the # of the home page, so its addresses must never show the page that
 // was sent with it. The old addresses of the pages (#/pricing) lead to the ones they have now, and a
 // visitor who is signed in goes to their projects.
-const start = (page: string): Markup => raw(`<script>
+const start = (page: string, home: string): Markup => raw(`<script>
       {
         const to = (/^#(\\/[^?]*)/.exec(location.hash)?.[1] ?? "").replace(/(.)\\/$/, "$1");
         const root = document.documentElement;
         ${page === "/"
-          ? `if (["/pricing", "/terms", "/privacy"].includes(to)) location.replace(to);
+          ? `if (["/pricing", "/terms", "/privacy"].includes(to)) location.replace("${addressIn(language(), "")}" + to);
         else if ((to && to !== "/") || "signedIn" in root.dataset) root.dataset.app = "";`
-          : `if (to && to !== "${page}") location.replace("/" + location.hash);`}
+          : `if (to && to !== "${page}") location.replace("${home}" + location.hash);`}
       }
     </script>
     `);
@@ -92,12 +119,12 @@ const start = (page: string): Markup => raw(`<script>
 // `served` is what the app would ask the API for before it could draw the page (public/js/session.js).
 export function appDocument(head: Head, owner: Owner, { main, served, modules }: { main: Markup; served: object; modules: string[] }): string {
   let document = put(shell, GENERIC_HEAD, () => `${headTags(head, owner)}\n    `);
-  document = put(document, BEFORE_STYLES, () => String(start(head.path)));
+  document = put(document, BEFORE_STYLES, () => String(start(head.path, hrefIn(language(), "/#/").slice(0, -2))));
   document = put(document, /(?=<\/head>)/, () => modules.map((path) => `  <link rel="modulepreload" href="${path}" />\n  `).join(""));
   return put(
-    document,
+    spoken(document),
     PLACEHOLDER,
-    () => String(html`<div id="app"><main class="view view--bare" id="served-page">${main}</main></div>
+    () => String(html`<div id="app"><main class="view view--bare" id="served-page">${linked(main)}</main></div>
     <script type="application/json" id="served">${script({ page: head.path, ...served })}</script>`),
   );
 }
@@ -116,11 +143,11 @@ const opening = (): string => {
 
 export function readingDocument(head: Head | null, owner: Owner, body: Markup, title = ""): string {
   const tags = head ? String(headTags(head, owner)) : String(html`<title>${title} | ${SITE_NAME}</title>\n    <meta name="robots" content="noindex" />`);
-  return `${opening().replace("|HEAD|", () => tags)}${STYLES.map((name) => `<link rel="stylesheet" href="/css/${name}.css" />`).join("\n    ")}
+  return `${spoken(opening()).replace("|HEAD|", () => tags)}${STYLES.map((name) => `<link rel="stylesheet" href="/css/${name}.css" />`).join("\n    ")}
     <script type="module" src="/js/page.js"></script>
   </head>
   <body>
-    <div class="view view--bare">${body}</div>
+    <div class="view view--bare">${linked(body)}</div>
   </body>
 </html>
 `;
@@ -129,6 +156,7 @@ export function readingDocument(head: Head | null, owner: Owner, body: Markup, t
 // ---------- structured data ----------
 
 const REPO = "https://github.com/dan-tech-academy/locodeck";
+const homeOf = (owner: Owner): string => addressOf("/", owner);
 
 export const organization = ({ origin }: Owner): object => ({
   "@type": "Organization",
@@ -144,41 +172,41 @@ export const website = ({ origin }: Owner): object => ({
   "@id": `${origin}/#website`,
   name: SITE_NAME,
   url: `${origin}/`,
-  inLanguage: "en",
+  inLanguage: Object.keys(LANGUAGES),
   publisher: { "@id": `${origin}/#organization` },
 });
 
 export type Offer = { name: string; price: string; priceCurrency: string; interval: string | null };
 
-export const software = ({ origin }: Owner, description: string, offers: Offer[]): object => ({
+export const software = (owner: Owner, description: string, offers: Offer[]): object => ({
   "@type": "SoftwareApplication",
-  "@id": `${origin}/#software`,
+  "@id": `${owner.origin}/#software`,
   name: SITE_NAME,
   description,
-  url: `${origin}/`,
-  image: `${origin}${ogImage("/")}`,
+  url: homeOf(owner),
+  image: `${owner.origin}${ogImage("/")}`,
   applicationCategory: "DeveloperApplication",
   operatingSystem: "Web, macOS, Linux, Windows",
   license: `${REPO}/blob/main/LICENSE`,
   sameAs: [REPO],
-  publisher: { "@id": `${origin}/#organization` },
+  publisher: { "@id": `${owner.origin}/#organization` },
   offers: offers.map(({ name, price, priceCurrency, interval }) => ({
     "@type": "Offer",
     name,
     price,
     priceCurrency,
-    url: `${origin}/pricing`,
+    url: addressOf("/pricing", owner),
     ...(interval ? { priceSpecification: { "@type": "UnitPriceSpecification", price, priceCurrency, billingDuration: 1, unitCode: interval === "year" ? "ANN" : "MON" } } : {}),
   })),
 });
 
-export const faqPage = ({ origin }: Owner, path: string, questions: { question: string; answer: string }[]): object => ({
+export const faqPage = (owner: Owner, path: string, questions: { question: string; answer: string }[]): object => ({
   "@type": "FAQPage",
-  "@id": `${origin}${path}#questions`,
+  "@id": `${addressOf(path, owner)}#questions`,
   mainEntity: questions.map(({ question, answer }) => ({ "@type": "Question", name: question, acceptedAnswer: { "@type": "Answer", text: answer } })),
 });
 
-export const breadcrumbs = ({ origin }: Owner, trail: [name: string, path: string][]): object => ({
+export const breadcrumbs = (owner: Owner, trail: [name: string, path: string][]): object => ({
   "@type": "BreadcrumbList",
-  itemListElement: [[SITE_NAME, "/"], ...trail].map(([name, path], i) => ({ "@type": "ListItem", position: i + 1, name, item: `${origin}${path}` })),
+  itemListElement: [[SITE_NAME, "/"], ...trail].map(([name, path], i) => ({ "@type": "ListItem", position: i + 1, name, item: addressOf(path, owner) })),
 });

@@ -8,8 +8,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { library } from "../worker/pages/library.ts";
-import { HOME_FAQ } from "../public/js/views/landing.js";
-import { PRICING_FAQ } from "../public/js/views/pricing.js";
+import { homeFaq } from "../public/js/views/landing.js";
+import { pricingFaq } from "../public/js/views/pricing.js";
+import { LANGUAGES, addressIn } from "../public/js/languages.js";
 import { formatMoney, priceLabel, priceList } from "../public/js/plans.js";
 import { PLANS } from "../worker/plans.ts";
 
@@ -99,8 +100,8 @@ test("the structured data says what the page shows", { skip: SKIP }, () => {
   assert.deepEqual(kind("/", "Organization").map((o) => [o.name, o.url]), [["locodeck", `${BASE}/`]]);
   assert.equal(kind("/", "WebSite").length, 1);
   assert.equal(kind("/", "SoftwareApplication").length, 1);
-  assert.deepEqual(questions("/"), HOME_FAQ.map(({ question, answer }) => [question, answer]));
-  assert.deepEqual(questions("/pricing"), PRICING_FAQ.map(({ question, answer }) => [question, answer]));
+  assert.deepEqual(questions("/"), homeFaq().map(({ question, answer }) => [question, answer]));
+  assert.deepEqual(questions("/pricing"), pricingFaq().map(({ question, answer }) => [question, answer]));
   for (const page of site.pages) {
     const crumbs = kind(page.path, "BreadcrumbList")[0].itemListElement;
     assert.deepEqual(crumbs.map((c) => c.position), crumbs.map((_, i) => i + 1), page.path);
@@ -197,8 +198,10 @@ test("robots.txt, the sitemap and the lists for AI assistants name every page", 
   const [robots, sitemap, llms, full] = await Promise.all(["/robots.txt", "/sitemap.xml", "/llms.txt", "/llms-full.txt"].map((path) => get(path, {})));
   assert.equal(robots.text, `User-agent: *\nAllow: /\n\nSitemap: ${BASE}/sitemap.xml\n`);
   assert.equal(sitemap.headers.get("content-type"), "application/xml; charset=utf-8");
-  assert.deepEqual([...sitemap.text.matchAll(/<loc>([^<]*)<\/loc>/g)].map(([, loc]) => loc).sort(), PATHS.map((path) => `${BASE}${path}`).sort());
-  assert.equal([...sitemap.text.matchAll(/<lastmod>20\d\d-\d\d-\d\d<\/lastmod>/g)].length, PATHS.length);
+  // each in every language
+  const addresses = Object.keys(LANGUAGES).flatMap((tag) => PATHS.map((path) => `${BASE}${addressIn(tag, path)}`));
+  assert.deepEqual([...sitemap.text.matchAll(/<loc>([^<]*)<\/loc>/g)].map(([, loc]) => loc).sort(), addresses.sort());
+  assert.equal([...sitemap.text.matchAll(/<lastmod>20\d\d-\d\d-\d\d<\/lastmod>/g)].length, addresses.length);
   assert.match(llms.text, /^# locodeck\n\n> /);
   for (const page of site.pages.filter((p) => !p.hub)) {
     assert.ok(llms.text.includes(`](${BASE}${page.path}.md)`), `llms.txt has ${page.path}`);
@@ -335,6 +338,8 @@ test("a page can be read, and copied from, where the texts for its script do not
   }
   await page.goto(`${BASE}/docs/cli`);
   await page.waitForLoadState("networkidle");
+  await page.locator(".tongues > summary").click();
+  assert.equal(await page.locator('.tongues a[hreflang="vi"]').isVisible(), true, "the languages are links");
   await page.getByRole("button", { name: "Copy as Markdown" }).click();
   await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("# "));
   const box = page.locator(".cmd").first();

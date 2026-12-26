@@ -1,12 +1,15 @@
 // The front page: a small app in six languages. Its strings open for editing where they stand, and
 // the language's water rises with every one that gets a translation, as in the dashboard. The Worker
 // sends the page as it looks at first (landingPage), and the browser makes it move.
+import { formatter, language, rich, t } from "../i18n.js";
+import { formatMoney, priceList, teamPrice } from "../plans.js";
 import { getAuthConfig } from "../session.js";
 import { REPO_URL, card, faqSection, siteFoot, siteTop } from "../site.js";
 import { html, on } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langLook, langShape, wave } from "../ui/look.js";
 
+// The sample app: its strings are the same whatever language the page is in.
 const KEYS = {
   greeting: ["home.greeting", "Good morning"],
   next: ["home.next", "Next bus"],
@@ -21,38 +24,33 @@ const ALL = Object.keys(KEYS);
 
 // `gaps` are the strings a language starts without.
 const LANGS = [
-  { tag: "en", en: "English", name: "English", gaps: [], text: Object.fromEntries(ALL.map((k) => [k, KEYS[k][1]])) },
+  { tag: "en", name: "English", gaps: [], text: Object.fromEntries(ALL.map((k) => [k, KEYS[k][1]])) },
   {
     tag: "vi",
-    en: "Vietnamese",
     name: "Tiếng Việt",
     gaps: ["remind", "seats"],
     text: { greeting: "Chào buổi sáng", next: "Chuyến tới", eta: "{min} phút nữa", remind: "Nhắc tôi", stops: "Các trạm", seats: "Còn chỗ", map: "Bản đồ", tickets: "Vé" },
   },
   {
     tag: "ja",
-    en: "Japanese",
     name: "日本語",
     gaps: ["remind", "stops", "seats", "tickets"],
     text: { greeting: "おはようございます", next: "次のバス", eta: "あと{min}分", remind: "通知する", stops: "停留所一覧", seats: "空席あり", map: "地図", tickets: "きっぷ" },
   },
   {
     tag: "es",
-    en: "Spanish",
     name: "Español",
     gaps: [],
     text: { greeting: "Buenos días", next: "Próximo bus", eta: "en {min} min", remind: "Avísame", stops: "Paradas", seats: "Asientos libres", map: "Mapa", tickets: "Billetes" },
   },
   {
     tag: "de",
-    en: "German",
     name: "Deutsch",
     gaps: ["remind"],
     text: { greeting: "Guten Morgen", next: "Nächster Bus", eta: "in {min} Min.", remind: "Erinnere mich", stops: "Alle Haltestellen", seats: "Plätze frei", map: "Karte", tickets: "Tickets" },
   },
   {
     tag: "fr",
-    en: "French",
     name: "Français",
     gaps: ["eta", "remind", "stops", "seats", "tickets"],
     text: { greeting: "Bonjour", next: "Prochain bus", eta: "dans {min} min", remind: "Me prévenir", stops: "Tous les arrêts", seats: "Places libres", map: "Plan", tickets: "Billets" },
@@ -78,18 +76,24 @@ const FORMATS = [
 // n is the moment a line appears, so a run reads in the order it happens
 const at = (n, content) => html`<span class="in" style="--n:${n}">${content}</span>`;
 const row = (n, source, target, glyph, cls = "") =>
-  html`<div class="line in${cls}" style="--n:${n}"><span>${source}</span><span${target ? html` lang="ja"` : html` class="muted"`}>${target || "Missing"}${glyph}</span></div>`;
+  html`<div class="line in${cls}" style="--n:${n}"><span lang="en">${source}</span><span${target ? html` lang="ja"` : html` class="muted"`}>${target || t("home.ways.missing")}${glyph}</span></div>`;
 
 export const WAYS = {
-  Dashboard: html`${row(0, "Good morning", "おはようございます", icon("check-double"))}
+  get Dashboard() {
+    return html`${row(0, "Good morning", "おはようございます", icon("check-double"))}
     ${row(1, "Next bus", "次のバス", icon("check"))}
-    ${row(2, "Remind me", "通知する", html`<span class="btn btn--lang btn--sm" aria-hidden="true">Save</span>`, " is-open")}
+    ${row(2, "Remind me", "通知する", html`<span class="btn btn--lang btn--sm" aria-hidden="true">${t("do.save")}</span>`, " is-open")}
     ${row(3, "All stops", "停留所一覧", icon("sparkle"))}
-    ${row(4, "Seats free", "", icon("plus"))}`,
-  Terminal: html`<pre class="codebox">${at(0, html`<b>$ locodeck push</b>`)}${at(1, html`<i>en: 8 entries, 8 new keys, 8 inserted</i>`)}${at(3, html`<b>$ locodeck translate --lang ja</b>`)}${at(4, html`<i>ja: 8 translated, 0 still missing</i>`)}${at(6, html`<b>$ locodeck pull</b>`)}${at(7, html`<i>wrote locales/ja.json</i>`)}</pre>`,
-  "AI agent": html`<p class="bubble bubble--me in" style="--n:0">Add Japanese and fill it in.</p>
-    <div class="chips in" style="--n:3">${["add_language", "machine_translate", "run_qa"].map((t) => html`<span class="chip">${icon("check")}${t}</span>`)}</div>
-    <p class="bubble bubble--it in" style="--n:6">Done. Japanese has 8 of 8 strings.</p>`,
+    ${row(4, "Seats free", "", icon("plus"))}`;
+  },
+  get Terminal() {
+    return html`<pre class="codebox">${at(0, html`<b>$ locodeck push</b>`)}${at(1, html`<i>en: 8 entries, 8 new keys, 8 inserted</i>`)}${at(3, html`<b>$ locodeck translate --lang ja</b>`)}${at(4, html`<i>ja: 8 translated, 0 still missing</i>`)}${at(6, html`<b>$ locodeck pull</b>`)}${at(7, html`<i>wrote locales/ja.json</i>`)}</pre>`;
+  },
+  get "AI agent"() {
+    return html`<p class="bubble bubble--me in" style="--n:0">${t("home.ways.ask")}</p>
+    <div class="chips in" style="--n:3">${["add_language", "machine_translate", "run_qa"].map((tool) => html`<span class="chip">${icon("check")}${tool}</span>`)}</div>
+    <p class="bubble bubble--it in" style="--n:6">${t("home.ways.answer")}</p>`;
+  },
 };
 
 const HELLO = [
@@ -101,31 +105,40 @@ const HELLO = [
 ];
 
 // Pages people come for with one kind of file or one way to work in mind.
-const DOORS = [
+const doors = () => [
   ["/formats/android-strings-xml", "Android", "strings.xml", "lime", "cookie9", "code"],
   ["/formats/xcstrings", "iOS", ".xcstrings, .strings", "sky", "pentagon", "code"],
   ["/formats/flutter-arb", "Flutter", ".arb", "peri", "gem", "code"],
-  ["/features/mcp-server", "AI agents", "MCP server", "violet", "clover", "bot"],
-  ["/features/cli", "Terminal", "One small CLI", "mint", "cookie6", "terminal"],
-  ["/features/github-actions", "GitHub Actions", "Translations by pull request", "amber", "sunny", "github"],
-  ["/features/in-context-editing", "In your app", "Alt + click to edit", "pink", "flower", "cursor"],
-  ["/features/review", "Review", "Approve, reject, history", "coral", "cookie4", "check-double"],
+  ["/features/mcp-server", t("home.doors.agents"), t("home.doors.agents.text"), "violet", "clover", "bot"],
+  ["/features/cli", t("home.doors.terminal"), t("home.doors.terminal.text"), "mint", "cookie6", "terminal"],
+  ["/features/github-actions", "GitHub Actions", t("home.doors.actions.text"), "amber", "sunny", "github"],
+  ["/features/in-context-editing", t("home.doors.inApp"), t("home.doors.inApp.text"), "pink", "flower", "cursor"],
+  ["/features/review", t("home.doors.review"), t("home.doors.review.text"), "coral", "cookie4", "check-double"],
 ];
 
 // What no plan leaves out.
-const EVERYWHERE = ["AI translation", "QA checks", "Translation memory", "Glossary", "In-context editing", "Screenshots", "Delivery within a minute", "MCP server", "CLI and API", "Webhooks", "Undo and trash"];
-
-export const HOME_FAQ = [
-  { question: "Is locodeck open source?", answer: "Yes, under the MIT license. The hosted version and the one you run yourself on Cloudflare are the same code." },
-  { question: "Does it work with Claude Code and Cursor?", answer: "Yes. locodeck is a remote MCP server. Add its address, sign in, and your agent reads, writes and checks translations." },
-  { question: "Which AI translates?", answer: "On locodeck.app, a frontier model from Anthropic, OpenAI or Google has the last word, on every plan, without a key of your own and up to a daily limit. It knows your screenshots, notes and glossary. You can also connect your own agent over MCP, and it uses no AI credits." },
-  { question: "What does it cost?", answer: "Free for one person up to 20,000 words, with every feature. Plus is $9 a month for 100,000 words, and Pro is $29 a month without a word limit." },
-  { question: "Which files can it read?", answer: "19 formats: JSON, i18next, YAML, Rails, Java .properties, .NET .resx, CSV, Excel, PO, XLIFF, and the files of Android, iOS, Flutter and Compose apps. It writes them back too." },
-  { question: "How is it different from Tolgee?", answer: "Every feature is on every plan, the free one too: QA checks, a translation memory over all your projects, and changes that reach your app within a minute. Five people with 100,000 words pay $45 a month, against $119 on Tolgee's Translate plan in December 2026." },
+const everywhere = () => [
+  t("home.every.ai"), t("home.every.checks"), t("home.every.memory"), t("word.glossary"), t("home.every.inApp"), t("home.every.screenshots"),
+  t("home.every.delivery"), t("home.every.mcp"), t("home.every.api"), t("home.every.webhooks"), t("home.every.undo"),
 ];
 
+// What the questions tell of the plans: the words they hold (worker/plans.ts) and the list prices.
+const WORDS = { free: 20_000, plus: 100_000 };
+const [PLUS, PRO] = priceList({ plans: [{ id: "plus" }, { id: "pro" }] }).plans;
+const money = ({ amount, currency }) => formatMoney(amount, currency);
+
+export const homeFaq = () => [
+  { question: t("home.faq.open.q"), answer: t("home.faq.open.a") },
+  { question: t("home.faq.agents.q"), answer: t("home.faq.agents.a") },
+  { question: t("home.faq.ai.q"), answer: t("home.faq.ai.a") },
+  { question: t("home.faq.cost.q"), answer: t("home.faq.cost.a", { freeWords: WORDS.free, plus: money(PLUS.price), plusWords: WORDS.plus, pro: money(PRO.price) }) },
+  { question: t("home.faq.files.q"), answer: t("home.faq.files.a") },
+  { question: t("home.faq.tolgee.q"), answer: t("home.faq.tolgee.a", { words: WORDS.plus, ours: money(teamPrice(PLUS, { people: 5 }).price), theirs: formatMoney(11900, "usd") }) },
+];
+
+// `items` are [id, label], or [id] where that is the label too.
 const group = (label, attr, items, chosen, size = "") =>
-  html`<div class="group" role="group" aria-label="${label}">${items.map((name) => html`<button type="button" class="btn${size}" data-${attr}="${name}" aria-pressed="${name === chosen ? "true" : "false"}">${name}</button>`)}</div>`;
+  html`<div class="group" role="group" aria-label="${label}">${items.map(([id, name = id]) => html`<button type="button" class="btn${size}" data-${attr}="${id}" aria-pressed="${id === chosen ? "true" : "false"}">${name}</button>`)}</div>`;
 
 // What every language has at first.
 const firstTexts = () => Object.fromEntries(LANGS.map((l) => [l.tag, Object.fromEntries(ALL.filter((k) => !l.gaps.includes(k)).map((k) => [k, l.text[k]]))]));
@@ -133,19 +146,22 @@ const shareOf = (texts) => Math.round((Object.keys(texts).length / ALL.length) *
 const FIRST_LANG = LANGS[1];
 const FIRST_FORMAT = "XLIFF";
 
+const nameOf = (tag) => formatter(Intl.DisplayNames, language(), { type: "language" }).of(tag);
+
 // How a string of the sample app shows: its text, and in English while it has none in this language.
 function shown(lang, texts, key) {
   const text = (texts[key] ?? KEYS[key][1]).replace("{min}", "4");
   const missing = texts[key] === undefined;
-  return { text, missing, lang: missing ? "en" : lang.tag, label: missing ? `${text}. Missing in ${lang.en}, add it` : `${text}. Edit` };
+  return { text, missing, lang: missing ? "en" : lang.tag, label: missing ? t("home.string.missing", { text, language: nameOf(lang.tag) }) : t("home.string.edit", { text }) };
 }
-const langLabel = (l, percent) => `${l.tag.toUpperCase()} ${percent}%, ${l.en}`;
-const fillLabel = (left) => html`${icon(left ? "sparkle" : "check")}<span>${left ? `Fill ${left} missing` : `All ${ALL.length} done`}</span>`;
+const langLabel = (l, percent) => `${l.tag.toUpperCase()} ${percent}%, ${nameOf(l.tag)}`;
+const nextLabel = (l) => t("home.nextLanguage", { language: l.name });
+const fillLabel = (left) => html`${icon(left ? "sparkle" : "check")}<span>${left ? t("home.fill", { n: left }) : t("home.filled", { n: ALL.length })}</span>`;
 const formatBody = (name) => FORMATS.find(([n]) => n === name)[1];
 
 const min = html`<span class="hole">{min}</span>`;
-export const catchDemo = (fixed) => html`<div class="catch__demo"><p>in ${min} min</p><p><span lang="ja">あと${fixed ? min : ""}分</span>${fixed ? html`<span class="chip chip--good">${icon("check")}Good</span>` : html`<span class="chip chip--warn">${icon("alert-triangle")}{min} missing</span>`}</p></div>`;
-const catchTile = (fixed) => html`<h2 class="t-display">${fixed ? "Found it." : "Lost a {min}?"}</h2>${catchDemo(fixed)}<button type="button" class="btn btn--ink btn--lg" data-fix="${fixed ? "" : "yes"}">${fixed ? "Break it again" : "Put it back"}</button>`;
+export const catchDemo = (fixed) => html`<div class="catch__demo"><p lang="en">in ${min} min</p><p><span lang="ja">あと${fixed ? min : ""}分</span>${fixed ? html`<span class="chip chip--good">${icon("check")}${t("home.catch.good")}</span>` : html`<span class="chip chip--warn">${icon("alert-triangle")}${t("home.catch.missing", { name: "{min}" })}</span>`}</p></div>`;
+const catchTile = (fixed) => html`<h2 class="t-display">${fixed ? t("home.catch.found") : t("home.catch.lost", { name: "{min}" })}</h2>${catchDemo(fixed)}<button type="button" class="btn btn--ink btn--lg" data-fix="${fixed ? "" : "yes"}">${fixed ? t("home.catch.again") : t("home.catch.fix")}</button>`;
 
 // The page as it looks before anyone touches it. `site` is who runs the instance.
 export function landingPage(site) {
@@ -162,12 +178,12 @@ export function landingPage(site) {
       ${siteTop({ page: "/", tone: "lang", cls: "" })}
       <div class="hero__grid">
         <div class="hero__say">
-          <h1 class="t-hero">Your app in<br><button type="button" class="hero__lang" data-next lang="${lang.tag}" aria-label="${lang.name}, next language">${lang.name}</button></h1>
-          <div class="deck" role="group" aria-label="Language">${LANGS.map((l) => {
+          <h1 class="t-hero">${rich("home.title", { language: html`<br><button type="button" class="hero__lang" data-next lang="${lang.tag}" aria-label="${nextLabel(lang)}">${lang.name}</button>` })}</h1>
+          <div class="deck" role="group" aria-label="${t("word.language")}">${LANGS.map((l) => {
             const percent = shareOf(texts[l.tag]);
             return html`<button type="button" class="lang l-${langLook(l.tag).palette}" data-lang="${l.tag}" aria-pressed="${String(l === lang)}" aria-label="${langLabel(l, percent)}">${langShape(l.tag, { level: percent, own: false })} <span class="num" data-share>${percent}%</span></button>`;
           })}</div>
-          <a class="btn btn--lang btn--xl" href="/#/signup"><span>Start free</span>${icon("arrow-right")}</a>
+          <a class="btn btn--lang btn--xl" href="/#/signup"><span>${t("site.start")}</span>${icon("arrow-right")}</a>
         </div>
         <div class="hero__app">
           <div class="phone">
@@ -180,9 +196,9 @@ export function landingPage(site) {
             <div class="phone__seat">${str("seats")}<span aria-hidden="true">${icon("seat")}${icon("seat")}${icon("seat")}</span></div>
             <div class="phone__nav"><div><span class="phone__pip">${icon("globe")}</span>${str("map")}</div><div><span class="phone__pip">${icon("file-text")}</span>${str("tickets")}</div></div>
             <form class="sheet" novalidate>
-              <div class="sheet__top"><div><p class="sheet__key" data-key></p><p class="t-title" lang="en" data-source></p></div><button type="button" class="btn btn--text btn--icon" data-close aria-label="Close">${icon("x")}</button></div>
+              <div class="sheet__top"><div><p class="sheet__key" data-key></p><p class="t-title" lang="en" data-source></p></div><button type="button" class="btn btn--text btn--icon" data-close aria-label="${t("do.close")}">${icon("x")}</button></div>
               <label class="field"><span class="field__label" data-into></span><input autocomplete="off" spellcheck="false" /></label>
-              <button type="submit" class="btn btn--lang btn--lg btn--wide">Save</button>
+              <button type="submit" class="btn btn--lang btn--lg btn--wide">${t("do.save")}</button>
             </form>
           </div>
           <button type="button" class="btn btn--ink btn--lg fill" data-fill>${fillLabel(ALL.length - Object.keys(mine).length)}</button>
@@ -191,34 +207,34 @@ export function landingPage(site) {
     </section>
 
     <section class="tile ways">
-      <div class="ways__say"><h2 class="t-display">Click, type or ask.</h2>${group("Way to work", "way", Object.keys(WAYS), "Dashboard", " btn--lg")}</div>
+      <div class="ways__say"><h2 class="t-display">${t("home.ways.title")}</h2>${group(t("home.ways.label"), "way", [["Dashboard", t("home.ways.dashboard")], ["Terminal", t("home.ways.terminal")], ["AI agent", t("home.ways.agent")]], "Dashboard", " btn--lg")}</div>
       <div class="stage l-pink" data-stage aria-live="polite">${WAYS.Dashboard}</div>
     </section>
 
     <div class="pair">
       <section class="tile formats">
-        <h2 class="t-display">JSON in. <span class="nowrap"><span data-format-name>${FIRST_FORMAT}</span> out.</span></h2>
+        <h2 class="t-display">${rich("home.formats.title", { format: html`<span data-format-name>${FIRST_FORMAT}</span>`, out: (words) => html`<span class="nowrap">${words}</span>` })}</h2>
         <pre class="codebox" tabindex="0" data-format-body>${formatBody(FIRST_FORMAT)}</pre>
-        <div class="formats__pick">${group("File format", "format", FORMATS.slice(0, 5).map(([name]) => name), FIRST_FORMAT)}${group("File format of an app", "format", FORMATS.slice(5).map(([name]) => name))}</div>
+        <div class="formats__pick">${group(t("home.formats.file"), "format", FORMATS.slice(0, 5).map(([name]) => [name]), FIRST_FORMAT)}${group(t("home.formats.app"), "format", FORMATS.slice(5).map(([name]) => [name]))}</div>
       </section>
       <section class="tile catch" data-catch>${catchTile(false)}</section>
     </div>
 
-    <section class="tile onward"><h2 class="t-display">Built for your files.</h2>
-      <div class="cards">${DOORS.map(([href, label, text, palette, shape, glyph]) => card({ href, label, text, look: { palette, shape, icon: glyph } }))}</div>
+    <section class="tile onward"><h2 class="t-display">${t("home.doors.title")}</h2>
+      <div class="cards">${doors().map(([href, label, text, palette, shape, glyph]) => card({ href, label, text, look: { palette, shape, icon: glyph } }))}</div>
     </section>
 
-    <section class="tile every"><h2 class="t-display">Every feature. Every plan.</h2>
-      <div class="chips">${EVERYWHERE.map((name) => html`<span class="chip">${icon("check")}${name}</span>`)}</div>
-      <a class="btn btn--primary btn--lg" href="/compare"><span>Compare with other tools</span>${icon("arrow-right")}</a>
+    <section class="tile every"><h2 class="t-display">${t("home.every.title")}</h2>
+      <div class="chips">${everywhere().map((name) => html`<span class="chip">${icon("check")}${name}</span>`)}</div>
+      <a class="btn btn--primary btn--lg" href="/compare"><span>${t("home.every.compare")}</span>${icon("arrow-right")}</a>
     </section>
 
-    ${faqSection("Good to know.", HOME_FAQ, { big: true })}
+    ${faqSection(t("home.faq.title"), homeFaq(), { big: true })}
 
     <section class="tile close">
       <div class="hello" aria-hidden="true">${HELLO.map(([tag, word, style]) => html`<span class="shape s-${langLook(tag).shape} l-${langLook(tag).palette}" lang="${tag}" style="${style}"><span>${word}</span></span>`)}</div>
-      <h2 class="t-hero">20,000 words free.</h2>
-      <div class="row"><a class="btn btn--block btn--xl" href="/#/signup"><span>Start free</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="${REPO_URL}">${icon("github")}<span>Host it yourself</span></a></div>
+      <h2 class="t-hero">${t("home.close.title", { n: WORDS.free })}</h2>
+      <div class="row"><a class="btn btn--block btn--xl" href="/#/signup"><span>${t("site.start")}</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="${REPO_URL}">${icon("github")}<span>${t("home.close.host")}</span></a></div>
     </section>
     ${siteFoot(site)}
     </div>`;
@@ -252,7 +268,7 @@ export async function render(ctx) {
     const next = $("[data-next]");
     next.textContent = lang.name;
     next.lang = lang.tag;
-    next.setAttribute("aria-label", `${lang.name}, next language`);
+    next.setAttribute("aria-label", nextLabel(lang));
     for (const b of root.querySelectorAll("[data-lang]")) {
       const l = LANGS.find((x) => x.tag === b.dataset.lang);
       const percent = share(l.tag);

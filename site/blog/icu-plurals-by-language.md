@@ -5,7 +5,7 @@ heading: How many ways can you say three files?
 label: ICU plurals by language
 summary: 22 languages, every form, with numbers.
 published: 2026-12-23
-updated: 2026-12-24
+updated: 2026-12-26
 next: /blog/android-plurals-strings-xml, /docs/ai-translation, /features/qa-checks
 ---
 
@@ -63,7 +63,7 @@ A few rows surprise people:
 - French and Hindi put 0 in `one`. So does Brazilian Portuguese, but not the Portuguese of Portugal.
 - French, Spanish and Italian use `many` for exact millions, because a word comes in between: "1.000.000 de archivos".
 - Czech and Lithuanian use `many` only for decimals. Polish and Russian keep `other` for them.
-- In Latvian, `zero` is also 10 to 20.
+- In Latvian, `zero` is also 10 to 20, and then 30, 40 and every ten.
 
 ## Ask your own runtime
 
@@ -124,7 +124,7 @@ In ICU, a straight apostrophe before a brace starts quoted text. The French `L'{
 
 ### The sentence is cut into pieces
 
-`You have {count, plural, ...} in your cart` leaves no room for a language that changes the verb or the word order. Put the whole sentence in each form.
+`You have {count, plural, one {# item} other {# items}} in your cart` leaves no room for a language that changes the verb or the word order. Put the whole sentence in each form.
 
 ## Test ten numbers
 

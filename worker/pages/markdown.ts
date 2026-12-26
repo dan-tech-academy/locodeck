@@ -50,8 +50,9 @@ export function parseFront(source: string): Pick<Source, "meta" | "body"> {
   return { meta, body: source.slice(front[0].length).trim() };
 }
 
-export function parseText(body: string): Omit<Source, "meta" | "body"> {
-  const [first, ...rest] = parseBlocks(body);
+/** `places` are the ids of the headings, for a page in another language than the one its links are written in. */
+export function parseText(body: string, places?: string[]): Omit<Source, "meta" | "body"> {
+  const [first, ...rest] = parseBlocks(body, places);
   if (first?.type !== "text") throw new Error("The page has to start with its lead paragraph");
 
   const intro: Block[] = [];
@@ -68,11 +69,14 @@ export function parsePage(source: string): Source {
   return { meta, body, ...parseText(body) };
 }
 
-export function parseBlocks(markdown: string): Block[] {
+export function parseBlocks(markdown: string, places?: string[]): Block[] {
   const lines = markdown.split("\n");
   const blocks: Block[] = [];
   const ids = new Set<string>();
+  let headings = 0;
   const idOf = (title: string) => {
+    const place = places?.[headings++];
+    if (place) return place;
     const slug = slugOf(title) || "section";
     let id = slug;
     for (let n = 2; ids.has(id); n++) id = `${slug}-${n}`;
@@ -199,11 +203,9 @@ export const plain = (inline: string): string => pieces(inline).map((p) => (p.ty
 
 // ---------- what a template asks of a page ----------
 
-const QUESTIONS = "Questions";
-
 // The section of questions, read as pairs, and the sections without it.
 export function questionsOf(sections: Section[]): { questions: Question[]; rest: Section[] } {
-  const asked = sections.find((s) => s.title === QUESTIONS);
+  const asked = sections.find((s) => s.id === "questions");
   const questions: Question[] = [];
   for (const block of asked?.blocks ?? []) {
     if (block.type === "heading") questions.push({ question: block.inline, answer: [] });
@@ -211,6 +213,31 @@ export function questionsOf(sections: Section[]): { questions: Question[]; rest:
     else throw new Error("## Questions has to start with a ### question");
   }
   return { questions, rest: sections.filter((s) => s !== asked) };
+}
+
+/** Blocks as the Markdown they were read from. */
+export function toMarkdown(blocks: Block[]): string {
+  // a bar inside `code` belongs to its cell as it is
+  const cell = (inline: string) => inline.split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(/\|/g, "\\|"))).join("");
+  const line = (cells: string[]) => `|${cells.map((inline) => (inline ? ` ${cell(inline)} |` : " |")).join("")}`;
+  return blocks
+    .map((block) => {
+      switch (block.type) {
+        case "heading":
+          return `${"#".repeat(block.level)} ${block.inline}`;
+        case "text":
+          return block.inline;
+        case "note":
+          return `> ${block.inline}`;
+        case "list":
+          return block.items.map((item, i) => `${block.ordered ? `${block.start + i}.` : "-"} ${item}`).join("\n");
+        case "code":
+          return `\`\`\`${block.lang}\n${block.code}\n\`\`\``;
+        case "table":
+          return [line(block.head), `|${block.head.map(() => "---|").join("")}`, ...block.rows.map(line)].join("\n");
+      }
+    })
+    .join("\n\n");
 }
 
 // A block as the plain text a structured answer holds.
@@ -238,14 +265,14 @@ export function minutesOf(source: Omit<Source, "meta" | "body">): number {
   return Math.max(1, Math.round(words / 220 + lines / 40));
 }
 
-// The page's Markdown with every link to a page here written out, and leading to its Markdown too.
-export function withLinks(body: string, linkTo: (path: string) => string): string {
+// The page's Markdown with every link written as `linkTo` has it: to a page here, or to a place of this one.
+export function withLinks(body: string, linkTo: (href: string) => string): string {
   let fenced = false;
   return body
     .split("\n")
     .map((line) => {
       if (line.startsWith("```")) fenced = !fenced;
-      return fenced ? line : line.replace(PIECE, (all, ticks, _code, label, href) => (ticks || !href.startsWith("/") ? all : `[${label}](${linkTo(href)})`));
+      return fenced ? line : line.replace(PIECE, (all, ticks, _code, label, href) => (ticks || !/^[/#]/.test(href) ? all : `[${label}](${linkTo(href)})`));
     })
     .join("\n");
 }

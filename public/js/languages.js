@@ -28,6 +28,17 @@ export function pickLanguage(wanted) {
   return null;
 }
 
+/**
+ * The language of a public page by its address, and the address without it: /vi/docs/cli is /docs/cli in vi.
+ * The addresses of English have none.
+ */
+export function placeOf(pathname) {
+  const [, first, rest] = /^\/([^/]+)(\/.*)?$/.exec(pathname) ?? [];
+  return first && first !== BASE && isLanguage(first) ? { language: first, path: rest || "/" } : { language: BASE, path: pathname };
+}
+/** The address of a public page in a language: /docs/cli is /vi/docs/cli in vi, and / is /vi. */
+export const addressIn = (language, path) => (language === BASE ? path : path === "/" ? `/${language}` : `/${language}${path}`);
+
 // The tags of an Accept-Language header, best first: "vi,en;q=0.8".
 function askedFor(header) {
   const rated = String(header || "")

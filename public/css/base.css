@@ -53,6 +53,10 @@ body {
 .t-hero { font-size: clamp(3.4rem, 8.5vw, 7.9rem); line-height: 0.95; font-weight: 800; letter-spacing: -0.05em; text-wrap: balance; }
 .t-display { font-size: clamp(2.6rem, 5.2vw, 5rem); line-height: 1; font-weight: 800; letter-spacing: -0.045em; text-wrap: balance; }
 .t-head { font-size: clamp(1.9rem, 3vw, 2.75rem); line-height: 1.05; font-weight: 780; letter-spacing: -0.035em; text-wrap: balance; }
+/* Vietnamese puts marks on top of marks and below, so its lines need more room between them */
+:lang(vi).t-hero, :lang(vi) .t-hero { line-height: 1.12; }
+:lang(vi).t-display, :lang(vi) .t-display { line-height: 1.16; }
+:lang(vi).t-head, :lang(vi) .t-head { line-height: 1.2; }
 .t-title { font-size: 1.5rem; line-height: 1.2; font-weight: 720; letter-spacing: -0.02em; }
 .t-sub { font-size: 1.125rem; line-height: 1.4; font-weight: 600; letter-spacing: -0.01em; }
 .t-label { font-size: 0.875rem; line-height: 1.35; font-weight: 600; }

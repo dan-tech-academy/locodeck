@@ -110,6 +110,22 @@ test("the foot of the log-in page has the languages, and the choice stays", { sk
   await s.close();
 });
 
+test("a link out of a page in another language opens the app in that language", { skip: SKIP }, async () => {
+  const s = await open({ token: "" }, "", "#/login", { language: "en" });
+  const { page } = s;
+  await page.goto(`${BASE}/?language=vi#/signup`);
+  await page.locator('html[lang="vi"] .auth').waitFor();
+  assert.deepEqual(await kept(page), ["vi", "vi"]);
+  assert.equal(new URL(page.url()).search, "", "the address does not keep it");
+  // somebody who has chosen a language keeps theirs
+  await pick(page, /English/);
+  await page.locator('html[lang="en"] .auth').waitFor();
+  await page.goto(`${BASE}/?language=vi#/login`);
+  await page.locator('html[lang="en"] .auth').waitFor();
+  assert.deepEqual(await kept(page), ["en", "en"]);
+  await s.close();
+});
+
 test("a language chosen at the log-in page counts, also the one that it is in, and what is typed there stays", { skip: SKIP }, async () => {
   // an account in Vietnamese, in an English browser
   const { email, token } = await newAccount("chosen", "vi");

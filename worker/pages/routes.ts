@@ -1,16 +1,19 @@
 // The public pages (worker/site.ts says which instances have them), sent whole so that they read without
 // JavaScript: the pages of site/ under their kind, the four pages of the app, and what programs read of
-// them. An instance without them opens on the dashboard, sends /pricing, /terms and /privacy there too, and
-// answers 404 for the rest.
+// them. English has the plain addresses, and every other language the same ones below its tag: /vi/docs/cli.
+// Nobody is sent from one to another. An instance without them opens on the dashboard, sends /pricing, /terms
+// and /privacy there too, and answers 404 for the rest.
 import { Hono, type Context } from "hono";
 import { planCatalog } from "../billing.ts";
 import { authConfig } from "../routes/auth.ts";
 import { siteOf, webAddress, webOrigin } from "../site.ts";
+import { inLanguage, pageTexts } from "../i18n.ts";
 import { sha256hex } from "../util.ts";
+import { BASE, LANGUAGES, addressIn, placeOf } from "../../public/js/languages.js";
 import type { Bindings, Variables } from "../types.ts";
 import { APP_PAGES, appPageDocument, homeMarkdown, pricingMarkdown } from "./app-pages.ts";
 import type { Owner } from "./document.ts";
-import { KIND_IDS, type Library } from "./library.ts";
+import { KIND_IDS, PATHS, type Kind, type Library } from "./library.ts";
 import { llmsFullTxt, llmsTxt, pageMarkdown, robotsTxt, sitemapXml } from "./machine.ts";
 import { notFoundDocument, pageDocument } from "./templates.ts";
 
@@ -19,8 +22,23 @@ type Ctx = Context<Env>;
 
 export const pageRoutes = new Hono<Env>();
 
-// Bundled as text, which only the Worker can load.
-const libraryOf = async (owner: Owner): Promise<Library> => (await import("./content.ts")).siteLibrary(owner);
+// The page in every language: `path` is its address in English.
+type Handler = (c: Ctx, next: () => Promise<void>) => Promise<Response | void>;
+const others = Object.keys(LANGUAGES).filter((tag) => tag !== BASE);
+function onPage(path: string, handler: Handler): void {
+  pageRoutes.get(path, handler);
+  if (others.length) pageRoutes.get(`/:language{${others.join("|")}}${path === "/" ? "" : path}`, handler);
+}
+
+// What `write` makes of the pages of site/, in a language. `kinds` are those whose pages it shows, and not
+// only names. The pages are bundled as text, which only the Worker can load.
+async function written(c: Ctx, owner: Owner, language: string, kinds: Kind[], write: (library: Library) => string): Promise<string> {
+  const { siteLibrary } = await import("./content.ts");
+  const names = ["pages", ...kinds];
+  const texts = await pageTexts(c.env, names, language);
+  const words = Object.fromEntries(texts.map((own, i) => [names[i], own]));
+  return inLanguage(c.env, "site", language, () => write(siteLibrary(owner, language, { pages: {}, ...words })));
+}
 
 // The addresses in the pages are written with SITE_URL, so every other host the instance answers at
 // names the one address search engines should keep.
@@ -48,6 +66,7 @@ async function send(c: Ctx, owner: Owner, type: keyof typeof TYPES, body: string
   // `page` is the address of the page this is, in one of its two forms
   if (page) headers.set("vary", "accept");
   if (page && type === "md") headers.set("link", `<${owner.origin}${page}>; rel="canonical"`);
+  headers.set("content-language", placeOf(c.req.path).language);
   if (new URL(c.req.url).host !== new URL(owner.origin).host) headers.set("x-robots-tag", "noindex");
   const known = (c.req.header("if-none-match") ?? "").split(",").map((tag) => tag.trim().replace(/^W\//, ""));
   if (status === 200 && known.includes(etag)) return new Response(null, { status: 304, headers });
@@ -75,51 +94,56 @@ const PATIENCE_MS = 1200;
 const catalogFor = (c: Ctx) => planCatalog(c.env, { patience: PATIENCE_MS, keep: (asked) => c.executionCtx.waitUntil(asked) });
 
 for (const path of APP_PAGES) {
-  const markdown = async (c: Ctx, owner: Owner) => (path === "/" ? homeMarkdown(owner) : pricingMarkdown(await catalogFor(c), owner));
+  const markdown = async (c: Ctx, owner: Owner, language: string) => {
+    const catalog = path === "/" ? null : await catalogFor(c);
+    const body = await inLanguage(c.env, "site", language, () => (catalog ? pricingMarkdown(catalog, owner) : homeMarkdown(owner)));
+    return send(c, owner, "md", body, { page: addressIn(language, path) });
+  };
   const readable = path === "/" || path === "/pricing";
-  pageRoutes.get(path, async (c, next) => {
+  onPage(path, async (c, next) => {
     const owner = ownerOf(c);
-    if (!owner) return path === "/" ? next() : c.redirect(`/#${path}`, 302);
-    if (readable && wantsMarkdown(c)) return send(c, owner, "md", await markdown(c, owner), { page: path });
+    const { language } = placeOf(c.req.path);
+    if (!owner) return path === "/" && language === BASE ? next() : c.redirect(path === "/" ? "/" : `/#${path}`, 302);
+    if (readable && wantsMarkdown(c)) return markdown(c, owner, language);
     const catalog = path === "/pricing" ? await catalogFor(c) : null;
-    return send(c, owner, "html", appPageDocument(path, owner, authConfig(c.env, c.req.url), catalog), { page: readable ? path : "" });
+    const body = await inLanguage(c.env, "site", language, () => appPageDocument(path, owner, authConfig(c.env, c.req.url), catalog));
+    return send(c, owner, "html", body, { page: readable ? addressIn(language, path) : "" });
   });
   if (!readable) continue;
-  pageRoutes.get(path === "/" ? "/index.md" : `${path}.md`, async (c, next) => {
+  onPage(path === "/" ? "/index.md" : `${path}.md`, async (c, next) => {
     const owner = ownerOf(c);
-    return owner ? send(c, owner, "md", await markdown(c, owner), { page: path }) : next();
+    return owner ? markdown(c, owner, placeOf(c.req.path).language) : next();
   });
 }
 
 // ---------- the pages of site/ ----------
 
-async function sitePage(c: Ctx, next: () => Promise<void>): Promise<Response | void> {
-  const owner = ownerOf(c);
-  if (!owner) return next();
-  const library = await libraryOf(owner);
-  const asked = c.req.path;
-  const path = asked.replace(/\.md$/, "");
-  const page = library.at(path);
-  if (!page) return next();
-  if (path !== asked || wantsMarkdown(c)) return send(c, owner, "md", pageMarkdown(page, library, owner), { page: path });
-  return send(c, owner, "html", pageDocument(page, library, owner), { page: path });
+const isPage = (path: string): boolean => PATHS.some((page) => page.path === path);
+
+for (const kind of KIND_IDS) {
+  const sitePage: Handler = async (c, next) => {
+    const owner = ownerOf(c);
+    const { language, path: asked } = placeOf(c.req.path);
+    const path = asked.replace(/\.md$/, "");
+    if (!owner || !isPage(path)) return next();
+    const type = path !== asked || wantsMarkdown(c) ? "md" : "html";
+    const body = await written(c, owner, language, [kind], (library) => (type === "md" ? pageMarkdown : pageDocument)(library.at(path)!, library, owner));
+    return send(c, owner, type, body, { page: addressIn(language, path) });
+  };
+  for (const path of [`/${kind}`, `/${kind}.md`, `/${kind}/:name`]) onPage(path, sitePage);
 }
-for (const kind of KIND_IDS) for (const path of [`/${kind}`, `/${kind}.md`, `/${kind}/:name`]) pageRoutes.get(path, sitePage);
 
 // ---------- what programs read ----------
 
-const FILES: Record<string, [type: keyof typeof TYPES, write: (library: Library, owner: Owner) => string]> = {
-  "/robots.txt": ["txt", (_, owner) => robotsTxt(owner)],
-  "/sitemap.xml": ["xml", sitemapXml],
-  "/llms.txt": ["txt", llmsTxt],
-  "/llms-full.txt": ["txt", llmsFullTxt],
+const file = (type: keyof typeof TYPES, kinds: Kind[], write: (library: Library, owner: Owner) => string): Handler => async (c, next) => {
+  const owner = ownerOf(c);
+  return owner ? send(c, owner, type, await written(c, owner, placeOf(c.req.path).language, kinds, (library) => write(library, owner))) : next();
 };
-for (const [path, [type, write]] of Object.entries(FILES)) {
-  pageRoutes.get(path, async (c, next) => {
-    const owner = ownerOf(c);
-    return owner ? send(c, owner, type, write(await libraryOf(owner), owner)) : next();
-  });
-}
+// one of each for the whole site, and one list in every language
+pageRoutes.get("/robots.txt", file("txt", [], (_, owner) => robotsTxt(owner)));
+pageRoutes.get("/sitemap.xml", file("xml", [], sitemapXml));
+onPage("/llms.txt", file("txt", [], llmsTxt));
+onPage("/llms-full.txt", file("txt", KIND_IDS, llmsFullTxt));
 
 // ---------- no page there ----------
 
@@ -130,7 +154,9 @@ export async function missingPage(c: Ctx): Promise<Response | null> {
   const owner = ownerOf(c);
   if (!owner || (c.req.method !== "GET" && c.req.method !== "HEAD")) return null;
   const url = new URL(c.req.url);
-  const path = url.pathname.replace(/\/+$/, "");
-  if (path !== url.pathname && (APP_PAGES.includes(path) || (await libraryOf(owner)).at(path))) return c.redirect(`${path}${url.search}`, 301);
-  return c.req.header("accept")?.includes("text/html") ? send(c, owner, "html", notFoundDocument(owner), { status: 404 }) : null;
+  const address = url.pathname.replace(/\/+$/, "");
+  const { language, path } = placeOf(address);
+  if (address && address !== url.pathname && (APP_PAGES.includes(path) || isPage(path))) return c.redirect(`${address}${url.search}`, 301);
+  if (!c.req.header("accept")?.includes("text/html")) return null;
+  return send(c, owner, "html", await inLanguage(c.env, "site", language, () => notFoundDocument(owner)), { status: 404 });
 }

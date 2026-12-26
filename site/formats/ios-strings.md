@@ -4,7 +4,7 @@ description: Push Localizable.strings from en.lproj, translate it by hand, with 
 heading: Localizable.strings, quotes and all.
 label: iOS .strings
 summary: One .lproj folder per language.
-updated: 2026-12-24
+updated: 2026-12-26
 next: /docs/mobile-files, /formats/xcstrings, /features/qa-checks
 ---
 
@@ -52,8 +52,7 @@ locodeck push --file MyApp/en.lproj/InfoPlist.strings \
 
 ## What does not fit
 
-- Plurals. A `.strings` file has no place for them, so `pull` leaves them out and says so.
-- `.stringsdict` files. locodeck does not read them.
+- Plurals. A `.strings` file has no place for them, so `pull` leaves them out and says so. A [`.stringsdict` file](/docs/file-formats#ios-stringsdict) has.
 - Values that are lists or dictionaries. They stay in your file and out of the project.
 - Property lists in XML or binary form. Only `"key" = "text";` is read.
 
