@@ -1,6 +1,6 @@
 ---
 title: AI translation for app strings, ready to review
-description: Frontier models from Anthropic, OpenAI and Google fill your missing strings on locodeck.app and know your screenshots and glossary. 1,000 credits to start.
+description: Fill missing app strings with AI. On locodeck.app, a frontier model from Anthropic, OpenAI or Google has the last word. 1,000 credits to start.
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
@@ -77,7 +77,7 @@ Not unread. Treat every text as a draft, and let a speaker of the language appro
 
 ### Where do my texts go?
 
-To Cloudflare, and on locodeck.app also to the company whose model has the last word: Anthropic, OpenAI or Google. None of them trains AI on your texts. [Privacy](/privacy) has the rest.
+To Cloudflare, and on locodeck.app also to Anthropic, OpenAI or Google, and to the next of them when one gives no answer. None of them trains AI on your texts: see [Privacy](/privacy).
 
 ### Can new strings be translated on their own?
 
@@ -89,4 +89,4 @@ No. Fill and `locodeck translate` skip every string that has a text.
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. They have the last word on what Fill writes on locodeck.app, and you need no key or account with any of them. You can also connect your own agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server): it reads your code too and uses no AI credits.
+Yes. On locodeck.app they have the last word on what Fill writes, up to a [daily limit](#what-it-costs), and you need no key or account with any of them. You can also connect your own agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server): it reads your code too and uses no AI credits.

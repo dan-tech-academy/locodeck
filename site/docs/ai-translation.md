@@ -33,7 +33,7 @@ A small model writes a draft first. On locodeck.app, a frontier model from Anthr
 
 ## What AI reads
 
-With each text, the model gets what your project knows about it. There is nothing to turn on. It all goes to Cloudflare, and on locodeck.app also to the company whose model has the last word, which gets a description of the pictures in place of them. None of these companies trains AI on it: see [Privacy](/privacy).
+With each text, the model gets what your project knows about it. There is nothing to turn on. It all goes to Cloudflare, and on locodeck.app also to Anthropic, OpenAI or Google, which get a description of the pictures in place of them. When one of them gives no answer, the next gets it too. None of these companies trains AI on it: see [Privacy](/privacy).
 
 | It reads | What that is |
 |---|---|
