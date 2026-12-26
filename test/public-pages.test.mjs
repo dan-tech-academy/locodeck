@@ -8,8 +8,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { library } from "../worker/pages/library.ts";
-import { HOME_FAQ } from "../public/js/views/landing.js";
-import { PRICING_FAQ } from "../public/js/views/pricing.js";
+import { homeFaq } from "../public/js/views/landing.js";
+import { pricingFaq } from "../public/js/views/pricing.js";
 import { formatMoney, priceLabel, priceList } from "../public/js/plans.js";
 import { PLANS } from "../worker/plans.ts";
 
@@ -99,8 +99,8 @@ test("the structured data says what the page shows", { skip: SKIP }, () => {
   assert.deepEqual(kind("/", "Organization").map((o) => [o.name, o.url]), [["locodeck", `${BASE}/`]]);
   assert.equal(kind("/", "WebSite").length, 1);
   assert.equal(kind("/", "SoftwareApplication").length, 1);
-  assert.deepEqual(questions("/"), HOME_FAQ.map(({ question, answer }) => [question, answer]));
-  assert.deepEqual(questions("/pricing"), PRICING_FAQ.map(({ question, answer }) => [question, answer]));
+  assert.deepEqual(questions("/"), homeFaq().map(({ question, answer }) => [question, answer]));
+  assert.deepEqual(questions("/pricing"), pricingFaq().map(({ question, answer }) => [question, answer]));
   for (const page of site.pages) {
     const crumbs = kind(page.path, "BreadcrumbList")[0].itemListElement;
     assert.deepEqual(crumbs.map((c) => c.position), crumbs.map((_, i) => i + 1), page.path);

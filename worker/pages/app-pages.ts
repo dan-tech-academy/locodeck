@@ -1,9 +1,9 @@
 // Home, pricing, terms and privacy: pages the dashboard draws itself (public/js/views/), drawn here
 // first, so that they read whole without JavaScript.
 import "../i18n.ts";
-import { HOME_FAQ, landingPage } from "../../public/js/views/landing.js";
+import { homeFaq, landingPage } from "../../public/js/views/landing.js";
 import { LEGAL_UPDATED, legalPage } from "../../public/js/views/legal.js";
-import { PRICING_FAQ, pricingPage } from "../../public/js/views/pricing.js";
+import { pricingFaq, pricingPage } from "../../public/js/views/pricing.js";
 import { WELCOME_CREDITS, decimalAmount, priceLabel, priceList } from "../../public/js/plans.js";
 import type { AuthConfig } from "../routes/auth.ts";
 import type { PlanCatalog } from "../billing.ts";
@@ -65,13 +65,13 @@ export function appPageDocument(path: string, owner: Owner, config: AuthConfig, 
   const { title, description } = entry;
   const data: object[] = [organization(owner), website(owner)];
   if (path === "/") {
-    data.push(software(owner, description, offersOf(null)), faqPage(owner, path, HOME_FAQ));
+    data.push(software(owner, description, offersOf(null)), faqPage(owner, path, homeFaq()));
   } else {
     const url = `${owner.origin}${path}`;
     data.push({ "@type": "WebPage", "@id": url, url, name: title, description, inLanguage: "en", dateModified: entry.updated, isPartOf: { "@id": `${owner.origin}/#website` } });
     data.push(breadcrumbs(owner, [[title.split(":")[0], path]]));
   }
-  if (path === "/pricing") data.push(software(owner, ENTRIES["/"].description, offersOf(catalog)), faqPage(owner, path, PRICING_FAQ));
+  if (path === "/pricing") data.push(software(owner, ENTRIES["/"].description, offersOf(catalog)), faqPage(owner, path, pricingFaq()));
 
   const whole = catalog && (!catalog.enabled || (catalog.plans.every((plan) => plan.price && (!plan.yearly || plan.yearly.price)) && catalog.credit_packs.every((pack) => pack.price)));
   return appDocument({ ...entry, data }, owner, {
@@ -99,7 +99,7 @@ locodeck is a translation management system for apps, open source under the MIT 
 
 ## Good to know
 
-${faqText(HOME_FAQ)}
+${faqText(homeFaq())}
 
 Every page of the site is listed at ${origin}/llms.txt
 `;
@@ -135,7 +135,7 @@ Every account starts with ${figure(WELCOME_CREDITS)} AI credits, which do not ex
 
 ## Good to know
 
-${faqText(PRICING_FAQ)}
+${faqText(pricingFaq())}
 
 Sign up: ${origin}/#/signup
 `;
