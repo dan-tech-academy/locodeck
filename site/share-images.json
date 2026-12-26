@@ -935,7 +935,7 @@
  "vi": {
   "/vi/home": {
    "palette": "coral",
-   "label": "Dịch ứng dụng, mã nguồn mở",
+   "label": "Công cụ dịch app mã nguồn mở",
    "heading": "App của bạn, nói mọi thứ tiếng.",
    "shapes": [
     {
@@ -1016,7 +1016,7 @@
   "/vi/docs": {
    "palette": "sky",
    "label": "Docs",
-   "heading": "How it all works.",
+   "heading": "Mọi thứ chạy ra sao.",
    "shapes": [
     {
      "shape": "pentagon",
@@ -1030,8 +1030,8 @@
   },
   "/vi/docs/quick-start": {
    "palette": "sky",
-   "label": "Docs, Quick start",
-   "heading": "Your first languages, today.",
+   "label": "Docs, Bắt đầu nhanh",
+   "heading": "Thêm ngôn ngữ đầu tiên, ngay hôm nay.",
    "shapes": [
     {
      "shape": "sunny",
@@ -1046,7 +1046,7 @@
   "/vi/docs/cli": {
    "palette": "sky",
    "label": "Docs, CLI",
-   "heading": "Push. Pull. Done.",
+   "heading": "Push. Pull. Xong.",
    "shapes": [
     {
      "shape": "cookie6",
@@ -1060,8 +1060,8 @@
   },
   "/vi/docs/mobile-files": {
    "palette": "sky",
-   "label": "Docs, Mobile files",
-   "heading": "Your app's own files. Untouched where it counts.",
+   "label": "Docs, File app di động",
+   "heading": "File của chính app bạn. Chỗ cần giữ vẫn y nguyên.",
    "shapes": [
     {
      "shape": "gem",
@@ -1076,7 +1076,7 @@
   "/vi/docs/github-actions": {
    "palette": "sky",
    "label": "Docs, GitHub Actions",
-   "heading": "Strings out, translations in, every weekday.",
+   "heading": "Chuỗi đi, bản dịch về, mỗi ngày làm việc.",
    "shapes": [
     {
      "shape": "cookie9",
@@ -1091,7 +1091,7 @@
   "/vi/docs/mcp": {
    "palette": "sky",
    "label": "Docs, MCP server",
-   "heading": "One address for every agent.",
+   "heading": "Một địa chỉ cho mọi agent.",
    "shapes": [
     {
      "shape": "clover",
@@ -1105,8 +1105,8 @@
   },
   "/vi/docs/agent-setup": {
    "palette": "sky",
-   "label": "Docs, Agent setup",
-   "heading": "One prompt, and your repository is in.",
+   "label": "Docs, Cài đặt bằng agent",
+   "heading": "Một prompt, xong cả repo.",
    "shapes": [
     {
      "shape": "flower",
@@ -1120,8 +1120,8 @@
   },
   "/vi/docs/in-context-editing": {
    "palette": "sky",
-   "label": "Docs, In-context editing",
-   "heading": "Click the text. Fix the text.",
+   "label": "Docs, Sửa ngay trên trang",
+   "heading": "Nhấn vào chữ. Sửa luôn chữ.",
    "shapes": [
     {
      "shape": "cookie4",
@@ -1135,8 +1135,8 @@
   },
   "/vi/docs/delivery": {
    "palette": "sky",
-   "label": "Docs, Deliver strings to your app",
-   "heading": "Change a text. Skip the release.",
+   "label": "Docs, Phân phối chuỗi đến app",
+   "heading": "Đổi câu chữ, khỏi ra bản mới.",
    "shapes": [
     {
      "shape": "burst",
@@ -1150,8 +1150,8 @@
   },
   "/vi/docs/react": {
    "palette": "sky",
-   "label": "Docs, React and Next.js",
-   "heading": "Your live site is the editor.",
+   "label": "Docs, React và Next.js",
+   "heading": "Trang đang chạy chính là chỗ để sửa.",
    "shapes": [
     {
      "shape": "gem",
@@ -1166,7 +1166,7 @@
   "/vi/docs/rest-api": {
    "palette": "sky",
    "label": "Docs, REST API",
-   "heading": "Every string is one call away.",
+   "heading": "Chuỗi nào cũng chỉ cách một lệnh gọi.",
    "shapes": [
     {
      "shape": "pentagon",
@@ -1180,8 +1180,8 @@
   },
   "/vi/docs/file-formats": {
    "palette": "sky",
-   "label": "Docs, File formats",
-   "heading": "Nineteen formats, in and out.",
+   "label": "Docs, Định dạng file",
+   "heading": "Mười chín định dạng, vào được là ra được.",
    "shapes": [
     {
      "shape": "cookie7",
@@ -1195,8 +1195,8 @@
   },
   "/vi/docs/ai-translation": {
    "palette": "sky",
-   "label": "Docs, AI translation",
-   "heading": "Mind the gaps. Then fill them.",
+   "label": "Docs, Dịch bằng AI",
+   "heading": "Thiếu chỗ nào, điền chỗ đó.",
    "shapes": [
     {
      "shape": "sunny",
@@ -1210,8 +1210,8 @@
   },
   "/vi/docs/translation-memory": {
    "palette": "sky",
-   "label": "Docs, Translation memory",
-   "heading": "Translate it once.",
+   "label": "Docs, Bộ nhớ dịch",
+   "heading": "Dịch một lần thôi.",
    "shapes": [
     {
      "shape": "gem",
@@ -1225,8 +1225,8 @@
   },
   "/vi/docs/glossary": {
    "palette": "sky",
-   "label": "Docs, Glossary",
-   "heading": "Your words, your way.",
+   "label": "Docs, Thuật ngữ",
+   "heading": "Từ của bạn, dịch theo ý bạn.",
    "shapes": [
     {
      "shape": "clover",
@@ -1240,8 +1240,8 @@
   },
   "/vi/docs/review-and-qa": {
    "palette": "sky",
-   "label": "Docs, Review and QA",
-   "heading": "Read it once. Approve it. Done.",
+   "label": "Docs, Duyệt và kiểm tra",
+   "heading": "Đọc một lượt. Duyệt. Xong.",
    "shapes": [
     {
      "shape": "cookie12",
@@ -1255,8 +1255,8 @@
   },
   "/vi/docs/comments": {
    "palette": "sky",
-   "label": "Docs, Comments",
-   "heading": "Ask whoever knows.",
+   "label": "Docs, Bình luận",
+   "heading": "Cứ hỏi người biết.",
    "shapes": [
     {
      "shape": "cookie4",
@@ -1270,8 +1270,8 @@
   },
   "/vi/docs/bulk-actions": {
    "palette": "sky",
-   "label": "Docs, Tags and bulk actions",
-   "heading": "Many strings. One move.",
+   "label": "Docs, Tag và thao tác hàng loạt",
+   "heading": "Cả loạt chuỗi. Một thao tác.",
    "shapes": [
     {
      "shape": "clover",
@@ -1285,8 +1285,8 @@
   },
   "/vi/docs/webhooks": {
    "palette": "sky",
-   "label": "Docs, Webhooks",
-   "heading": "Know the moment a text changes.",
+   "label": "Docs, Webhook",
+   "heading": "Chữ vừa đổi, server của bạn biết ngay.",
    "shapes": [
     {
      "shape": "burst",
@@ -1300,8 +1300,8 @@
   },
   "/vi/docs/teams": {
    "palette": "sky",
-   "label": "Docs, Teams and accounts",
-   "heading": "Bring people. Keep the keys.",
+   "label": "Docs, Nhóm và tài khoản",
+   "heading": "Mời thêm người. Chìa khóa vẫn trong tay bạn.",
    "shapes": [
     {
      "shape": "cookie9",
@@ -1315,8 +1315,8 @@
   },
   "/vi/docs/plans-and-limits": {
    "palette": "sky",
-   "label": "Docs, Plans and limits",
-   "heading": "What fits, and what happens when it does not.",
+   "label": "Docs, Gói và giới hạn",
+   "heading": "Chứa được bao nhiêu, và đầy thì sao.",
    "shapes": [
     {
      "shape": "square",
@@ -1330,8 +1330,8 @@
   },
   "/vi/docs/support": {
    "palette": "sky",
-   "label": "Docs, Support and backups",
-   "heading": "Something wrong? Start here.",
+   "label": "Docs, Hỗ trợ và sao lưu",
+   "heading": "Có gì trục trặc? Bắt đầu từ đây.",
    "shapes": [
     {
      "shape": "flower",
@@ -1345,8 +1345,8 @@
   },
   "/vi/docs/self-hosting": {
    "palette": "sky",
-   "label": "Docs, Self-hosting",
-   "heading": "Your own locodeck, on your Cloudflare account.",
+   "label": "Docs, Tự host",
+   "heading": "locodeck của riêng bạn, trên Cloudflare của bạn.",
    "shapes": [
     {
      "shape": "arch",
@@ -1361,7 +1361,7 @@
   "/vi/formats": {
    "palette": "lime",
    "label": "Định dạng",
-   "heading": "Bring the file you have.",
+   "heading": "Có file nào, dùng luôn file đó.",
    "shapes": [
     {
      "shape": "cookie9",
@@ -1376,7 +1376,7 @@
   "/vi/formats/android-strings-xml": {
    "palette": "lime",
    "label": "Định dạng, Android strings.xml",
-   "heading": "strings.xml, in every language.",
+   "heading": "strings.xml, đủ mọi thứ tiếng.",
    "shapes": [
     {
      "shape": "cookie9",
@@ -1391,7 +1391,7 @@
   "/vi/formats/ios-strings": {
    "palette": "lime",
    "label": "Định dạng, iOS .strings",
-   "heading": "Localizable.strings, quotes and all.",
+   "heading": "Localizable.strings, dấu nháy cũng lo luôn.",
    "shapes": [
     {
      "shape": "pentagon",
@@ -1406,7 +1406,7 @@
   "/vi/formats/xcstrings": {
    "palette": "lime",
    "label": "Định dạng, Xcode .xcstrings",
-   "heading": "One catalog, every language.",
+   "heading": "Một catalog, đủ mọi ngôn ngữ.",
    "shapes": [
     {
      "shape": "cookie12",
@@ -1421,7 +1421,7 @@
   "/vi/formats/flutter-arb": {
    "palette": "lime",
    "label": "Định dạng, Flutter .arb",
-   "heading": "app_en.arb in. app_pl.arb out.",
+   "heading": "app_en.arb vào. app_pl.arb ra.",
    "shapes": [
     {
      "shape": "gem",
@@ -1436,7 +1436,7 @@
   "/vi/formats/json": {
    "palette": "lime",
    "label": "Định dạng, JSON",
-   "heading": "Nested or flat, JSON either way.",
+   "heading": "Lồng nhau hay phẳng, vẫn là JSON.",
    "shapes": [
     {
      "shape": "sunny",
@@ -1451,7 +1451,7 @@
   "/vi/formats/xliff": {
    "palette": "lime",
    "label": "Định dạng, XLIFF",
-   "heading": "JSON in. XLIFF out.",
+   "heading": "JSON vào. XLIFF ra.",
    "shapes": [
     {
      "shape": "flower",
@@ -1466,7 +1466,7 @@
   "/vi/formats/po": {
    "palette": "lime",
    "label": "Định dạng, Gettext .po",
-   "heading": "msgid in. msgstr out.",
+   "heading": "msgid vào. msgstr ra.",
    "shapes": [
     {
      "shape": "cookie6",
@@ -1480,8 +1480,8 @@
   },
   "/vi/formats/csv": {
    "palette": "lime",
-   "label": "Định dạng, CSV and Excel",
-   "heading": "Key, text, done.",
+   "label": "Định dạng, CSV và Excel",
+   "heading": "Key, nội dung, xong.",
    "shapes": [
     {
      "shape": "cookie4",
@@ -1496,7 +1496,7 @@
   "/vi/features": {
    "palette": "violet",
    "label": "Tính năng",
-   "heading": "Type it, click it, script it.",
+   "heading": "Gõ, nhấn hay viết script.",
    "shapes": [
     {
      "shape": "clover",
@@ -1511,7 +1511,7 @@
   "/vi/features/mcp-server": {
    "palette": "violet",
    "label": "Tính năng, MCP server",
-   "heading": "Ask your agent for Japanese.",
+   "heading": "Nhờ agent dịch sang tiếng Nhật.",
    "shapes": [
     {
      "shape": "clover",
@@ -1540,8 +1540,8 @@
   },
   "/vi/features/in-context-editing": {
    "palette": "violet",
-   "label": "Tính năng, In-context editing",
-   "heading": "Alt, click, type.",
+   "label": "Tính năng, Sửa ngay trên trang",
+   "heading": "Giữ Alt, nhấn, gõ.",
    "shapes": [
     {
      "shape": "flower",
@@ -1555,8 +1555,8 @@
   },
   "/vi/features/ai-translation": {
    "palette": "violet",
-   "label": "Tính năng, AI translation",
-   "heading": "Fill the gaps. Then read them.",
+   "label": "Tính năng, Dịch bằng AI",
+   "heading": "Điền hết chỗ trống. Rồi đọc lại.",
    "shapes": [
     {
      "shape": "sunny",
@@ -1570,8 +1570,8 @@
   },
   "/vi/features/review": {
    "palette": "violet",
-   "label": "Tính năng, Review",
-   "heading": "Read it. Approve it. Next.",
+   "label": "Tính năng, Duyệt bản dịch",
+   "heading": "Đọc. Duyệt. Câu tiếp theo.",
    "shapes": [
     {
      "shape": "cookie4",
@@ -1585,8 +1585,8 @@
   },
   "/vi/features/qa-checks": {
    "palette": "violet",
-   "label": "Tính năng, QA checks",
-   "heading": "Lost a {min}?",
+   "label": "Tính năng, Kiểm tra bản dịch",
+   "heading": "Rơi mất {min}?",
    "shapes": [
     {
      "shape": "cookie9",
@@ -1601,7 +1601,7 @@
   "/vi/features/github-actions": {
    "palette": "violet",
    "label": "Tính năng, GitHub Actions",
-   "heading": "Translations, as a pull request.",
+   "heading": "Bản dịch về qua pull request.",
    "shapes": [
     {
      "shape": "pentagon",
@@ -1616,7 +1616,7 @@
   "/vi/compare": {
    "palette": "amber",
    "label": "So sánh",
-   "heading": "Every feature. On every plan.",
+   "heading": "Đủ tính năng. Ở mọi gói.",
    "shapes": [
     {
      "shape": "gem",
@@ -1638,15 +1638,15 @@
   },
   "/vi/compare/tolgee": {
    "palette": "amber",
-   "label": "locodeck vs Tolgee",
-   "heading": "Every feature, for less than half.",
+   "label": "locodeck so với Tolgee",
+   "heading": "Đủ mọi tính năng, chưa tới nửa giá.",
    "shapes": [
     {
      "shape": "gem",
      "size": 288,
      "right": 172,
      "top": 46,
-     "mark": "$45"
+     "mark": "45 $"
     },
     {
      "shape": "cookie6",
@@ -1661,15 +1661,15 @@
   },
   "/vi/compare/localize": {
    "palette": "amber",
-   "label": "locodeck vs Localize",
-   "heading": "Prices you can read, from $0.",
+   "label": "locodeck so với Localize",
+   "heading": "Giá ghi rõ ràng, từ 0 $.",
    "shapes": [
     {
      "shape": "gem",
      "size": 288,
      "right": 172,
      "top": 46,
-     "mark": "$378"
+     "mark": "378 $"
     },
     {
      "shape": "cookie6",
@@ -1684,15 +1684,15 @@
   },
   "/vi/compare/lokalise": {
    "palette": "amber",
-   "label": "locodeck vs Lokalise",
-   "heading": "A free plan, not a free trial.",
+   "label": "locodeck so với Lokalise",
+   "heading": "Gói miễn phí, không phải bản dùng thử.",
    "shapes": [
     {
      "shape": "gem",
      "size": 288,
      "right": 172,
      "top": 46,
-     "mark": "$45"
+     "mark": "45 $"
     },
     {
      "shape": "cookie6",
@@ -1707,15 +1707,15 @@
   },
   "/vi/compare/crowdin": {
    "palette": "amber",
-   "label": "locodeck vs Crowdin",
-   "heading": "Edit in your app, from $0.",
+   "label": "locodeck so với Crowdin",
+   "heading": "Sửa ngay trên trang, từ 0 $.",
    "shapes": [
     {
      "shape": "gem",
      "size": 288,
      "right": 172,
      "top": 46,
-     "mark": "$45"
+     "mark": "45 $"
     },
     {
      "shape": "cookie6",
@@ -1730,15 +1730,15 @@
   },
   "/vi/compare/weblate": {
    "palette": "amber",
-   "label": "locodeck vs Weblate",
-   "heading": "In-context editing and AI, built in.",
+   "label": "locodeck so với Weblate",
+   "heading": "Sửa ngay trên trang và AI, đều có sẵn.",
    "shapes": [
     {
      "shape": "gem",
      "size": 288,
      "right": 172,
      "top": 46,
-     "mark": "$45"
+     "mark": "45 $"
     },
     {
      "shape": "cookie6",
@@ -1753,15 +1753,15 @@
   },
   "/vi/compare/simplelocalize": {
    "palette": "amber",
-   "label": "locodeck vs SimpleLocalize",
-   "heading": "Open source, and nothing held back.",
+   "label": "locodeck so với SimpleLocalize",
+   "heading": "Mã nguồn mở, không chừa phần nào.",
    "shapes": [
     {
      "shape": "gem",
      "size": 288,
      "right": 172,
      "top": 46,
-     "mark": "$45"
+     "mark": "45 $"
     },
     {
      "shape": "cookie6",
@@ -1777,7 +1777,7 @@
   "/vi/blog": {
    "palette": "pink",
    "label": "Blog",
-   "heading": "Guides worth reading without signing up.",
+   "heading": "Bài đáng đọc, không cần đăng ký.",
    "shapes": [
     {
      "shape": "flower",
@@ -1791,8 +1791,8 @@
   },
   "/vi/blog/translate-flutter-app-claude-code": {
    "palette": "pink",
-   "label": "Blog, Flutter with Claude Code",
-   "heading": "Your Flutter app, in a second language today.",
+   "label": "Blog, Flutter với Claude Code",
+   "heading": "App Flutter của bạn, thêm một ngôn ngữ ngay hôm nay.",
    "shapes": [
     {
      "shape": "gem",
@@ -1806,8 +1806,8 @@
   },
   "/vi/blog/android-plurals-strings-xml": {
    "palette": "pink",
-   "label": "Blog, Android plurals",
-   "heading": "One song, two songs, five piosenek.",
+   "label": "Blog, Số nhiều trên Android",
+   "heading": "Một bài hát, hai bài hát, năm piosenek.",
    "shapes": [
     {
      "shape": "cookie9",
@@ -1821,8 +1821,8 @@
   },
   "/vi/blog/translations-github-actions": {
    "palette": "pink",
-   "label": "Blog, Sync with GitHub Actions",
-   "heading": "Two robots, and nobody's work lost.",
+   "label": "Blog, Đồng bộ với GitHub Actions",
+   "heading": "Hai con robot, không ai làm công cốc.",
    "shapes": [
     {
      "shape": "sunny",
@@ -1836,8 +1836,8 @@
   },
   "/vi/blog/icu-plurals-by-language": {
    "palette": "pink",
-   "label": "Blog, ICU plurals by language",
-   "heading": "How many ways can you say three files?",
+   "label": "Blog, Số nhiều ICU theo ngôn ngữ",
+   "heading": "Có mấy cách nói \"ba file\"?",
    "shapes": [
     {
      "shape": "cookie7",
@@ -1851,8 +1851,8 @@
   },
   "/vi/blog/mcp-for-localization": {
    "palette": "pink",
-   "label": "Blog, MCP for localization",
-   "heading": "Give the translator your source code.",
+   "label": "Blog, MCP để dịch app",
+   "heading": "Đưa mã nguồn cho người dịch xem.",
    "shapes": [
     {
      "shape": "clover",

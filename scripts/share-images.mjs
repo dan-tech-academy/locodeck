@@ -79,6 +79,8 @@ const cardOf = ({ palette, label, heading, shapes, tag }) => html`<!doctype html
     .og .logo { gap: 16px; font-size: 38px; }
     .og .logo svg { width: 64px; height: 64px; }
     .og b { max-width: 730px; margin-block: auto 28px; font-size: ${heading.length > 34 ? 76 : 92}px; font-weight: 800; line-height: 1; letter-spacing: -0.045em; text-wrap: balance; }
+    /* marks above and below the letters need the room */
+    .og b:lang(vi) { max-width: 690px; line-height: 1.1; letter-spacing: -0.035em; }
     .og p { font-size: 32px; font-weight: 640; }
     .og .shape { position: absolute; background: var(--l-wave); color: var(--l-on); font-size: calc(var(--size) * 0.26); }
     .og .is-strong { background: var(--l-strong); color: var(--l-on-strong); }
