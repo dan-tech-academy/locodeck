@@ -6,7 +6,7 @@ import { navigate, setQuery } from "../router.js";
 import { baseLanguage, dropText, getMe, invalidateProject, keepText, keptText, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
 import { follow, isKept, isWrong, patch, read, standIn } from "../store.js";
 import { findString, heardOf, moment, nameOf, queueOf, sendAbout, setName } from "../strings.js";
-import { asKept, letGo, pageOf, sendAgain, sendUnasked, setInTrash, showTexts, storeText, textAt, textsOf } from "../texts.js";
+import { asKept, isOther, letGo, pageOf, sendAgain, sendUnasked, setInTrash, showTexts, storeText, textAt, textsOf } from "../texts.js";
 import { allSent, quiet, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -341,7 +341,7 @@ export async function render(ctx) {
   // What was changed in the form of a string and is on its way, { body, sent }, over what the server has.
   const edited = new Map();
   const seen = (row) => (edited.has(row) ? Object.assign({ ...row }, ...edited.get(row).map(({ body }) => body)) : row);
-  const isOutdone = (cell, row) => (cell.stored.text ?? "") !== textOf(row, cell.tag);
+  const isOutdone = (cell, row) => isOther(cell.stored, dataOf(row, cell.tag));
   const unsaved = (row, tag) => {
     const cell = lostText(row, tag);
     return cell && !isOutdone(cell, row) ? cell : null;
@@ -956,6 +956,9 @@ export async function render(ctx) {
     cursor = next;
     if (said) opened = said;
     take(got, how, askedAt, isOld);
+    // A text waits for a string that this shows, and only the server knows whether that is back from the trash. When it
+    // is, the answer can be the same as this one, and nobody else would ask.
+    if (isOld && textsOf(me?.id, slug).some((cell) => cell.isInTrash && byId.has(cell.key_id))) load("again");
   };
   const loadingOver = () => {
     listing = null;
@@ -1216,19 +1219,19 @@ export async function render(ctx) {
     return Boolean(at) && at.bottom > UNDER_TOOLS && at.top < innerHeight;
   };
   // Shows a text at once and sends it. Resolves to whether it is stored.
-  const store = (row, tag, { text, approved = null, held = dataOf(row, tag), isPressed = true }) => {
+  const store = (row, tag, { text, approved = null, held = dataOf(row, tag) }) => {
     if (tag === base.tag && text) for (const l of stats.languages) l.stuck = false;
-    // A page that is left stores what is typed in it, and nobody pressed anything for that. The same for a cell that is
-    // left with a text that was refused: it can have waited there for long.
-    const isAsked = !ctx.signal.aborted && (isPressed || !lostText(row, tag));
-    return storeText({ user: me?.id, slug, key_id: row.key_id, tag }, { name: () => nameOf(row), stored: storedAs(held), wanted: { text, approved }, isAsked, left: leftBehind });
+    // A page that is left stores what is typed in it, and nobody pressed anything for that. And while somebody typed, the
+    // page can have heard of another text than the one that the cell showed before.
+    const looks = ctx.signal.aborted || isOther(held, dataOf(row, tag));
+    return storeText({ user: me?.id, slug, key_id: row.key_id, tag }, { name: () => nameOf(row), stored: storedAs(held), wanted: { text, approved }, looks, left: leftBehind });
   };
   const storedAs = ({ text, state, mt, updated_at }) => ({ text: text || "", state, mt, updated_at });
   // One that is sent once more can be from a visit before, so the page says what the string is now.
   const asOfNow = (cell) => {
     unsay(cell);
     const row = rowNamed(cell.key_id);
-    if (row) Object.assign(cell, { name: () => nameOf(row), stored: storedAs(dataOf(row, cell.tag)) });
+    if (row) cell.name = () => nameOf(row);
     return Object.assign(cell, { left: leftBehind });
   };
   // what was refused since the page is open
@@ -1244,6 +1247,7 @@ export async function render(ctx) {
     {
       slug,
       user: () => me?.id,
+      isOffered: (cell) => open?.row.key_id === cell.key_id && open.tag === cell.tag && isOutdone(cell, open.row),
       sending(cell) {
         const { key_id, tag, stored, wanted } = cell;
         unsay(cell);
@@ -1258,7 +1262,8 @@ export async function render(ctx) {
         markStored(row, tag);
         moveFigures(row, tag, was);
         if (open?.row === row && open.tag === tag) open.editor.sent(asWanted(cell));
-        drawFound(row);
+        // that it is not stored is not said any longer
+        drawFound(row, { now: Boolean(lines.has(key_id) && boxOf(row, tag)?.querySelector(".unsaved")) });
       },
       stored(cell) {
         const { key_id, tag, stored } = cell;
@@ -2451,7 +2456,8 @@ export async function render(ctx) {
           break;
         case "save-again": {
           const { tag } = btn.closest("[data-tag]").dataset;
-          sendAgain(asOfNow(unsaved(row, tag)));
+          const cell = unsaved(row, tag);
+          if (cell) sendAgain(asOfNow(cell));
           focusOn(row, tag === base.tag ? "text" : tag);
           break;
         }

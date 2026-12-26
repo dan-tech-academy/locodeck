@@ -1331,6 +1331,170 @@ test("a text that was refused goes over no other one when its cell is only left,
   await s.close();
 });
 
+test("a look at what stands there that fails lets nothing go over it", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/trash", { mayFail: true });
+  const { page } = s;
+  await page.getByText("Nothing in the trash").waitFor();
+  const texts = await refusing(page);
+  const looks = await failing(page, (method, path) => path.endsWith("/translations/matrix"));
+  for (const answer of [broken, "gone"]) {
+    await outdid(s, world, texts);
+    looks.answer = answer;
+    await page.keyboard.press("Control+Enter");
+    await page.locator(OPEN).getByText(answer === "gone" ? "Cannot reach the server" : broken.message).waitFor();
+    looks.answer = null;
+    await page.keyboard.press("Control+Enter");
+    await s.message("The text has changed");
+    assert.deepEqual([(await world.texts("vi"))["a.buy"], texts.sent], ["Vé của Bo", []]);
+    await page.keyboard.press("Escape");
+  }
+  await s.close();
+});
+
+test("a text that came to the page while somebody typed is not replaced before it was shown", { skip: SKIP, timeout: 180_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  const texts = await refusing(page);
+  const ways = {
+    Save: () => page.keyboard.press("Control+Enter"),
+    Approve: () => page.keyboard.press("Control+Shift+Enter"),
+    "a press elsewhere": () => page.locator(".search input").click(),
+  };
+  // the page opens as it was left, and its news come while she types
+  await page.route(/\/translations\/matrix/, (route) => setTimeout(() => route.fallback().catch(() => {}), 2 * LAG));
+  for (const [way, leave] of Object.entries(ways)) {
+    await goTo(s, world.slug, "/trash");
+    await world.write({ "a.buy": { vi: `Bo: ${way}` } });
+    const news = page.waitForResponse((res) => res.url().includes("/translations/matrix"));
+    await goTo(s, world.slug, "/translations?langs=vi");
+    await s.write("a.buy", "vi");
+    await typed(s).fill("Vé của Ana");
+    await news;
+    await page.waitForTimeout(LAG);
+    assert.equal(await typed(s).inputValue(), "Vé của Ana", way);
+    await leave();
+    await cellOf(s, "a.buy").getByText(`Bo: ${way}`).waitFor();
+    await s.message("The text has changed");
+    assert.deepEqual([(await world.texts("vi"))["a.buy"], texts.sent], [`Bo: ${way}`, []], way);
+    await page.keyboard.press("Escape");
+    await s.write("a.buy", "vi");
+    assert.equal(await typed(s).inputValue(), `Bo: ${way}`, way);
+    await page.locator(`${OPEN} [data-match]`).getByText("Vé của Ana").waitFor();
+    await page.keyboard.press("Escape");
+  }
+
+  // the source text: opening its cell asks for it
+  const base = async () => (await world.project.ok("GET", "/translations/matrix?languages=en&limit=200")).data.find((r) => r.key === "b.pay").translations.en;
+  for (const [way, leave] of Object.entries(ways)) {
+    const theirs = `Pay, ${way}`;
+    await goTo(s, world.slug, "/trash");
+    await goTo(s, world.slug, "/translations?langs=vi");
+    await page.waitForTimeout(3 * LAG);
+    await world.write({ "b.pay": { en: theirs } });
+    await s.write("b.pay", "en");
+    await page.waitForTimeout(4 * LAG);
+    if (way !== "Approve") await typed(s).fill("Pay, Ana");
+    await leave();
+    await cellOf(s, "b.pay", "en").getByText(theirs).waitFor();
+    await page.waitForTimeout(3 * LAG);
+    const now = await base();
+    assert.deepEqual([now.text, now.state, texts.sent], [theirs, "translated", []], way);
+    await page.keyboard.press("Escape");
+  }
+  await s.close();
+});
+
+test("what the machine writes into a gap does not hold back who typed there meanwhile", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("c.late").waitFor();
+  // no model runs here: a text that is written stands in for one of the machine
+  await page.route(/\/translations\/matrix/, async (route) => {
+    const response = await route.fetch();
+    const list = await response.json();
+    for (const row of list.data ?? []) if (row.translations?.vi?.text === "Máy: muộn") row.translations.vi.mt = 1;
+    await route.fulfill({ response, json: list });
+  });
+  await s.write("c.late", "vi");
+  await typed(s).fill("Muộn");
+  await world.write({ "c.late": { vi: "Máy: muộn" } });
+  await page.evaluate(async (slug) => (await import("/js/session.js")).takenBack(slug), world.slug);
+  await page.waitForTimeout(3 * LAG);
+  await page.keyboard.press("Control+Enter");
+  assert.equal((await until(() => world.texts("vi"), (now) => now["c.late"] === "Muộn"))["c.late"], "Muộn");
+  await s.close();
+});
+
+test("taking back the approval of a source text is sent once more when it was refused", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  const texts = await refusing(page);
+  const state = async () => (await world.project.ok("GET", "/translations/matrix?languages=en&limit=200")).data.find((r) => r.key === "a.buy").translations.en.state;
+  const ways = { "Try again": () => cellOf(s, "a.buy", "en").locator('[data-action="save-again"]').click(), "the next page": () => goTo(s, world.slug, "/trash") };
+  for (const [way, goOn] of Object.entries(ways)) {
+    await world.project.ok("POST", "/translations/review", { namespace: "default", key: "a.buy", language: "en", action: "approve" });
+    await s.write("a.buy", "en");
+    await page.locator(`${OPEN} [data-do="approve"][aria-pressed="true"]`).waitFor();
+    texts.answer = broken;
+    await page.locator(`${OPEN} [data-do="approve"]`).click();
+    await page.locator(".search input").click();
+    await cellOf(s, "a.buy", "en").locator(".unsaved").waitFor();
+    texts.answer = null;
+    assert.equal(await state(), "reviewed");
+    await goOn();
+    assert.equal(await until(state, (is) => is === "translated"), "translated", way);
+  }
+  await s.close();
+});
+
+test("a text that somebody typed over one that they saw is stored, whatever the network does meanwhile", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  await s.row("a.buy").waitFor();
+  const texts = await refusing(page);
+  const refused = async (key, text) => {
+    texts.answer = "gone";
+    await s.write(key, "vi");
+    await typed(s).fill(text);
+    await page.locator(".search input").click();
+    await cellOf(s, key).locator(".unsaved").waitFor();
+    texts.answer = null;
+  };
+  await refused("a.buy", "Vé của Ana");
+  await world.write({ "a.buy": { vi: "Vé của Bo" } });
+  await page.evaluate(async (slug) => (await import("/js/session.js")).takenBack(slug), world.slug);
+  await cellOf(s, "a.buy").getByText("Vé của Bo").waitFor();
+  await s.write("a.buy", "vi");
+  assert.equal(await typed(s).inputValue(), "Vé của Bo");
+  await typed(s).fill("Vé của Ana, sau Bo");
+  texts.sent.length = 0;
+  await online(page);
+  await page.waitForTimeout(3 * LAG);
+  assert.deepEqual([await typed(s).inputValue(), await page.locator(OPEN).getByText("The text has changed").count(), texts.sent], ["Vé của Ana, sau Bo", 0, []]);
+  await page.keyboard.press("Control+Enter");
+  assert.equal((await until(() => world.texts("vi"), (now) => now["a.buy"] === "Vé của Ana, sau Bo"))["a.buy"], "Vé của Ana, sau Bo");
+  await page.keyboard.press("Escape");
+
+  // a string above the open cell says no longer that it is not stored once it is
+  await refused("a.buy", "Vé");
+  await s.write("d.seat", "vi");
+  await typed(s).fill("Ghế");
+  await online(page);
+  assert.equal((await until(() => world.texts("vi"), (now) => now["a.buy"] === "Vé"))["a.buy"], "Vé");
+  await until(() => cellOf(s, "a.buy").locator(".unsaved").count(), (n) => n === 0);
+  assert.deepEqual([await cellOf(s, "a.buy").locator(".unsaved").count(), await typed(s).inputValue(), errors], [0, "Ghế", []]);
+  await s.close();
+});
+
 test("a deleted string stays away with the text that was refused in it, and holds nothing else back", { skip: SKIP, timeout: 120_000 }, async () => {
   const world = await newWorld(TRIP);
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
@@ -1368,6 +1532,35 @@ test("a deleted string stays away with the text that was refused in it, and hold
   await until(() => keysOf(s), (all) => !all.includes("b.pay"));
   await page.waitForTimeout(3 * LAG);
   assert.deepEqual([(await keysOf(s)).includes("b.pay"), await lostIn(s)], [false, []]);
+  await s.close();
+});
+
+test("a string that is back from the trash shows its refused text in a list from before, which hears nothing new", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await s.row("a.buy").waitFor();
+  const texts = await refusing(page);
+  await goTo(s, world.slug, "/trash");
+  await goTo(s, world.slug, "/translations?langs=vi&q=a.buy");
+  await until(() => keysOf(s), (all) => all.length === 1);
+  await page.waitForTimeout(2 * LAG);
+  texts.answer = broken;
+  await s.write("a.buy", "vi");
+  await typed(s).fill("Của Ana");
+  await page.locator(".search input").click();
+  await until(() => lostIn(s), (all) => all.length === 1);
+  texts.answer = null;
+  await fromMenu(s, "a.buy", "Delete");
+  await until(async () => !(await world.texts("vi"))["a.buy"], Boolean);
+  await goTo(s, world.slug, "/trash");
+  await page.locator(".view:not([inert])").getByRole("button", { name: /^Restore/ }).first().click();
+  await until(async () => (await world.texts("vi"))["a.buy"], Boolean);
+  await goTo(s, world.slug, "/translations?langs=vi");
+  assert.deepEqual((await until(() => lostIn(s), (all) => all.length === 1)).map((says) => says.includes("Của Ana")), [true]);
+  await cellOf(s, "a.buy").locator('[data-action="save-again"]').click();
+  assert.equal((await until(() => world.texts("vi"), (now) => now["a.buy"] === "Của Ana"))["a.buy"], "Của Ana");
+  assert.deepEqual(await until(() => lostIn(s), (all) => all.length === 0), []);
   await s.close();
 });
 

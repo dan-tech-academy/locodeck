@@ -11,8 +11,8 @@ import { send } from "./writes.js";
 // `user`, `slug`, `key_id` and `tag` name a cell, so nobody else who signs in here comes upon its text. →
 // { …, name, stored, wanted, err, isAgain, isGivenUp, isInTrash }: `name()` answers with what the API calls the string
 // by then, { namespace, key }, `stored` is the text as the server has it, { text, state, mt, updated_at }, and
-// `wanted` what it should have, { text, approved, isAsked }. `approved` is null when that is not decided along with the
-// text, and `isAsked` says that somebody pressed something to store it. `isAgain` says that it was refused before,
+// `wanted` what it should have, { text, approved, looks }. `approved` is null when that is not decided along with the
+// text, and with `looks` it goes over no other text than `stored`. `isAgain` says that it was refused before,
 // `isGivenUp` that it cannot be stored, and `isInTrash` that its string is there and the text waits with it.
 const cells = new Map();
 const pages = new Set();
@@ -52,7 +52,7 @@ export const textsOf = (user, slug) => [...known().values()].filter((cell) => ce
 /** Whether a text would be lost with the tab. */
 export const isAnyLeft = () => [...known().values()].some((cell) => cell.err && !cell.isGivenUp && !cell.isInTrash);
 /** Whether one that is not stored belongs to the page that is open. */
-export const isAnyOpen = () => [...known().values()].some((cell) => !cell.isInTrash && pageOf(cell));
+export const isAnyOpen = () => [...known().values()].some((cell) => !cell.isInTrash && !cell.isGivenUp && pageOf(cell));
 
 /** The page that is open on the texts of the project, for whoever typed this one. */
 export const pageOf = ({ user, slug }) => [...pages].find((page) => page.user() === user && page.slug === slug);
@@ -60,49 +60,55 @@ export const pageOf = ({ user, slug }) => [...pages].find((page) => page.user() 
 /**
  * A page that shows the texts of a project says what it does with each: `sending(cell)` when one is on its way,
  * `stored(cell)` when the server has a new text, `over(cell)` when nothing is wanted any more, and `failed(cell)`,
- * whose `err` says why.
+ * whose `err` says why. `isOffered(cell)` answers whether its text only stands beside another one in the open cell.
  */
 export function showTexts(page, { signal }) {
   pages.add(page);
   signal.addEventListener("abort", () => pages.delete(page), { once: true });
 }
 
-// Once somebody else stored another text over the one that this was typed over, nothing goes there any more without a
-// look at what stands there, whatever was pressed since. The same for what is typed while such a look is on its way.
-const looksFirst = ({ err, running, wanted }) => err?.code === "outdone" || Boolean(running && !wanted.isAsked);
+// A text that was refused may have waited for long, so what goes to its cell next is sent after a look at what stands
+// there, whatever was pressed for it and whatever went wrong. The same while such a look is on its way.
+const looksFirst = ({ err, running, wanted }) => Boolean(err || (running && wanted.looks));
+/**
+ * Whether what stands there now is another text than the one before it, which nobody may replace without having seen
+ * it. What the machine wrote into a gap is none until somebody approved it: whoever typed there meanwhile knows better.
+ */
+export const isOther = (before, now) => (now.text || "") !== (before.text || "") && !(now.mt && now.state !== "reviewed" && !before.text);
 
 /**
  * Sends what a cell is to hold. Texts of one cell go one after the other, and of several in a row only the last one
- * counts. `left(cell)` hears of a failure when no page shows the cell any more. `isAsked` is false for what nobody
- * pressed anything for: that goes over no other text than the `stored` one. Resolves to whether it is stored.
+ * counts. `left(cell)` hears of a failure when no page shows the cell any more. With `looks` it goes over no other text
+ * than the `stored` one: for what nobody pressed anything for, and when another one stands there already. Resolves to
+ * whether it is stored.
  */
-export function storeText(place, { name, stored, wanted, isAsked = true, left = () => {} }) {
+export function storeText(place, { name, stored, wanted, looks = false, left = () => {} }) {
   const id = idOf(place);
   const cell = known().get(id) ?? { ...place, running: null };
   const refused = cell.err;
   // what is on its way knows better what the server has
   if (!cell.running) cell.stored = stored;
-  Object.assign(cell, { name, wanted: { ...wanted, isAsked: isAsked && !looksFirst(cell) }, left, err: null, isAgain: false, isGivenUp: false, isInTrash: false });
+  Object.assign(cell, { name, wanted: { ...wanted, looks: looks || looksFirst(cell) }, left, err: null, isAgain: false, isGivenUp: false, isInTrash: false });
   cells.set(id, cell);
   // the one that was refused before is not wanted any more
   if (refused) keep(cell, refused);
   return go(cell);
 }
-/** Sends it once more. */
-export const sendAgain = (cell, { isAsked = true } = {}) => {
-  Object.assign(cell, { wanted: { ...cell.wanted, isAsked: isAsked && !looksFirst(cell) }, err: null, isAgain: true, isGivenUp: false });
+/** Sends it once more, over no other text than the one that it was typed over. */
+export const sendAgain = (cell) => {
+  Object.assign(cell, { wanted: { ...cell.wanted, looks: true }, err: null, isAgain: true, isGivenUp: false });
   return go(cell);
 };
 /**
- * The same without a press, once the network is back or as its page is left: only for whoever typed it, and over no
- * other text than the one that it was typed over. What is not sent stays as it is.
+ * The same without a press, once the network is back or as its page is left: only for whoever typed it, and not while
+ * it is offered in the open cell, beside the text that outdid it. What is not sent stays as it is.
  */
 export async function sendUnasked(cell) {
   const { err } = cell;
-  if (!err || !cell.user || !getToken() || !(await isTheirs(cell).catch(() => false))) return false;
+  if (!err || !cell.user || !getToken() || pageOf(cell)?.isOffered(cell) || !(await isTheirs(cell).catch(() => false))) return false;
   // meanwhile it was sent, or let go of
   if (cell.err !== err || cells.get(idOf(cell)) !== cell) return false;
-  return sendAgain(cell, { isAsked: false });
+  return sendAgain(cell);
 }
 /** Its string goes to the trash, or is back from there. */
 export function setInTrash(cell, isInTrash) {
@@ -134,7 +140,7 @@ async function lookFirst({ slug, key_id, tag, name, stored, wanted }) {
   const row = await findString(slug, { languages: [tag], ...name() }, (r) => r.key_id === key_id);
   if (!row) throw new ApiError(say("strings.gone"), { status: 404, code: "not_found" });
   const now = row.translations[tag] ?? { text: "", state: "untranslated", mt: 0 };
-  if (now.text === (stored.text ?? "") || now.text === wanted.text) return now;
+  if (now.text === wanted.text || !isOther(stored, now)) return now;
   throw Object.assign(new ApiError(say("strings.textChanged"), { status: 409, code: "outdone" }), { now });
 }
 
@@ -142,7 +148,7 @@ async function lookFirst({ slug, key_id, tag, name, stored, wanted }) {
 async function sendNow(cell) {
   const { slug, tag, wanted } = cell;
   if (!(await isTheirs(cell))) throw new ApiError(say("app.sessionEnded"), { status: 401, code: "somebody_else" });
-  if (!wanted.isAsked) cell.stored = await lookFirst(cell);
+  if (wanted.looks) cell.stored = await lookFirst(cell);
   if (cell.wanted !== wanted || isTaken(cell)) return;
   const { namespace, key } = cell.name();
   if (wanted.text !== (cell.stored.text ?? "")) {
