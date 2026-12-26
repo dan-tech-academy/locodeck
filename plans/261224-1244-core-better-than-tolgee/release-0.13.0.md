@@ -1,6 +1,6 @@
 # 0.13.0: a stronger model for AI translation
 
-Status: being released on 2026-12-26. The owner loaded the credits and asked for the three makers to be turned on. The 70% of [plan.md](plan.md), point 2, was not reached with them (68.7%), and whether to go on tuning is for the owner to decide. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google.
+Status: live since 2026-12-26, 00:57 UTC. The owner loaded the credits and asked for the three makers to be turned on. The 70% of [plan.md](plan.md), point 2, was not reached with them (68.7%), and whether to go on tuning is for the owner to decide. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google.
 
 On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account had none until the evening of that day, so the first table is that of stand-ins.
 
@@ -82,19 +82,18 @@ The result, run once on 2026-12-25: **68.7%, so the 70% is not reached.** The th
 
 A text on its own costs more: about 0.003 USD for each language, since the instructions go along with every call. So 1,000 strings of one word, saved one by one, would cost about 3 USD. The daily limits count that too.
 
-## Before the release
+## The release
 
-1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.
-2. The gateway `default`: Zero Data Retention on, logs off, and at most 5 USD a day as a second bound, by a policy ("Allow until capped" for Everyone), which has taken the place of the spend limits. A request over it is documented as "Spending limit exceeded" without a number, which worker/frontier.ts knows by its words: see what the binding throws, with a cap that is soon reached. See that a call which names an unknown provider fails, or the header does not reach the gateway.
-3. One call to each of the three, since each format is written from the docs alone: that the answer comes in the form that worker/frontier.ts reads, that the count of tokens is that of the bill, and that OpenAI and Google report no cached tokens when they are asked the same twice, with more than 4,096 tokens. From 12 January 2027 Google takes 1.25 times the price for what it writes to its cache, which the daily limits do not count.
-4. Measure each of the three on the open sets, which decides the order: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost. Count two kinds of wasted looks as well, both of which end in the draft: an answer that an app cannot show, such as one without its placeholder, does not go to the next model, and a plural that is split over two calls is not improved when two models answered it. If they are many, change that.
-5. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
-6. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
-7. README.md: say that frontier models have the last word on locodeck.app too.
-8. The pages below `site/`: the owner wants no model named, only "frontier models from Anthropic, OpenAI and Google". Today the pages say that of the agents that people connect over MCP. Once Claude is on, they can say of the built-in AI what is then true of it, by maker and not by model.
-9. The versions, the whole suite, an isolated review from `55a3440` on, and the rest of a release.
+- https://github.com/dan-tech-academy/locodeck/pull/79, main `a5ad352`, Worker version `96f4c8f3-c42c-403c-9839-89969fb691b2` with `AI_GATEWAY` set to `default`. No migration. npm and the MCP Registry have 0.13.0.
+- The way back is version `6cb4d7df-d436-4f0f-9f9e-e98272dbfdbd` (0.12.0). It has no `AI_GATEWAY`, so going back turns the frontier models off. To turn them off and keep 0.13.0, remove that setting.
+- The gateway `default`: Zero Data Retention on, logs off, no cache, at most 5 USD in 24 hours by the spend limit `per-day`. The privacy page depends on the first three.
+- The credits have no automatic top-up. When they run out, Gemma does the looks by itself, as it does at the daily limit.
+- Checked on the live site: a new account had two languages filled in 6.6 seconds with every placeholder kept, the history names the maker's model, the privacy page names the three companies, and the account was deleted.
+- Two isolated reviews. The first found that the pages promised more than a day holds and said the models see the pictures. The second found that a text can go to more than one of the three companies.
 
 ## Open, for the owner
 
 - Whether free accounts get the frontier models too. As written, everybody does.
 - Whether 5 USD a day is still the right bound.
+- Whether to go on tuning for the 70% of point 2: 68.7% was measured.
+- Whether a text that is saved on its own should get a frontier model: one such text costs about 0.003 USD for each language, which is more than a credit pack pays for one word.
