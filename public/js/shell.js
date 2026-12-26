@@ -65,6 +65,7 @@ export function createShell({ onLogout, onLanguage }) {
   const bell = createBell();
   meBtn.before(bell.el);
   const phone = window.matchMedia("(max-width: 920px)");
+  let isOn = false;
   let state = { section: "", slug: "" };
   // the project whose pages the rail offers: the open one, else the last one opened
   let shown = "";
@@ -168,19 +169,24 @@ export function createShell({ onLogout, onLanguage }) {
   return {
     root,
     content,
-    mount(container) {
-      if (root.parentElement === container) return;
-      container.replaceChildren(root);
+    // `beside` the page that is left, which is still on show
+    mount(container, beside = null) {
+      if (isOn) return;
+      isOn = true;
+      for (const x of [...container.childNodes]) if (x !== beside && x !== root) x.remove();
+      if (!root.isConnected) container.prepend(root);
       me = null;
       setHtml(meBtn, personShape(null));
       paintMe();
       paintConfig();
       bell.start();
     },
-    unmount() {
-      if (!root.isConnected) return;
+    // `show` leaves it where it is, for whoever shows it going
+    unmount({ show = false } = {}) {
+      if (!isOn) return;
+      isOn = false;
       bell.stop();
-      root.remove();
+      if (!show) root.remove();
     },
     update({ section = "", slug = "" } = {}) {
       state = { section, slug };
@@ -194,7 +200,7 @@ export function createShell({ onLogout, onLanguage }) {
       else content.removeAttribute("aria-busy");
     },
     get mounted() {
-      return root.isConnected;
+      return isOn;
     },
   };
 }

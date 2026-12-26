@@ -586,7 +586,7 @@ async function ownAccount(name, run) {
   }
 }
 
-test("push sends a file of more than 2,000 strings in parts, and answers as for one", () => ownAccount("parts", async () => {
+test("push sends a file of more than 500 strings in parts, and answers as for one", () => ownAccount("parts", async () => {
   const p = await project("sync-parts", { en: { old: "Old", "list.k0000": "Before" }, vi: { "list.k0000": "Trước" } });
   const repo = repository(p, await p.key("read,write"));
   const list = Object.fromEntries(range(2500).map((i) => [`k${String(i).padStart(4, "0")}`, `Text ${i}`]));
@@ -610,7 +610,7 @@ test("push sends a file of more than 2,000 strings in parts, and answers as for 
 
   const again = await repo.run("push");
   assert.match(again.stdout, /^en: 2501 entries, 0 new keys, 0 inserted, 0 updated, 2501 unchanged$/m);
-  assert.match(again.stderr, /^note: locales\/en\.json has more than 2000 strings, so it goes up in 2 parts$/m);
+  assert.match(again.stderr, /^note: locales\/en\.json has more than 500 strings, so it goes up in 6 parts$/m);
 }));
 
 // 2,100 strings of each format with what makes a file hard to cut, and the texts the project then has
@@ -718,15 +718,21 @@ for (const [format, { file, data, texts, vi = {}, left_out = [] }] of Object.ent
   }));
 }
 
-// An instance that answers each import with what `answer` gives for its number and body.
-async function importing(answer) {
+// An instance that answers each import with what `answer` gives for its number and body. The first question for its
+// languages gets `first`, if there is one.
+async function importing(answer, { first = null, version = "0.5.0" } = {}) {
   const parts = [];
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
-      if (req.url === "/v1/health") return res.end(JSON.stringify({ ok: true, version: "0.5.0" }));
+      if (req.url === "/v1/health") return res.end(JSON.stringify({ ok: true, version }));
+      if (req.url.endsWith("/languages") && first) {
+        const { status, headers, body: said } = first;
+        first = null;
+        return res.writeHead(status, headers).end(JSON.stringify(said));
+      }
       if (req.url.endsWith("/languages")) return res.end(JSON.stringify({ data: [{ tag: "en", is_base: true }] }));
       const sent = JSON.parse(body);
       const { status = 200, headers = {}, ...rest } = answer(parts.push(sent), sent);
@@ -740,31 +746,103 @@ async function importing(answer) {
 
 const counted = (total_entries, more = {}) => ({ language: "en", namespace: "default", total_entries, created_keys: total_entries, inserted: total_entries, updated: 0, unchanged: 0, ...more });
 
+const refused = (status, code, message) => ({ status, headers: { "retry-after": "1" }, body: { error: { code, message, details: { retry_after: 1 } } } });
+
+test("a push waits for a database that has too much to do, and stops when that does not end", async () => {
+  let busy = [1, 3];
+  const instance = await importing((n, { data }) => (busy.includes(n) ? refused(503, "overloaded", "The database has too much to do at the moment.") : { body: counted(Object.keys(data).length) }));
+  try {
+    const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
+    repo.write("en.json", Object.fromEntries(range(600).map((i) => [`k${i}`, "x"])));
+    const pushed = await repo.run("push");
+    assert.equal(pushed.status, 0, pushed.stderr);
+    assert.match(pushed.stdout, /^en: 600 entries, 600 new keys/m);
+    assert.equal(pushed.stderr.match(new RegExp(`^note: ${instance.base} has too much to do; retrying in 1s$`, "gm")).length, 2);
+    assert.deepEqual(instance.parts.map(({ data }) => Object.keys(data).length), [500, 500, 100, 100]);
+
+    instance.parts.length = 0;
+    busy = range(20);
+    repo.write("en.json", { a: "x" });
+    assert.equal((await repo.fails(1, "push")).code, "overloaded");
+    assert.equal(instance.parts.length, 6, "it tries five times more");
+  } finally {
+    instance.close();
+  }
+});
+
+test("a pull waits for a database that has too much to do", async () => {
+  const instance = await importing((n) => (n === 1 ? refused(503, "overloaded", "The database has too much to do at the moment.") : { body: { language: "en", format: "json", total_entries: 1, left_out: [], data: '{"a":"x"}' } }), { version: "0.15.0" });
+  try {
+    const pulled = await repository({ slug: "elsewhere" }, "a-test-key", instance.base).run("pull");
+    assert.equal(pulled.status, 0, pulled.stderr);
+    assert.match(pulled.stderr, /has too much to do; retrying in 1s/);
+    assert.equal(instance.parts.length, 2);
+  } finally {
+    instance.close();
+  }
+});
+
+test("a push that has to wait for the languages of the project still looks at them before it sends anything", async () => {
+  const instance = await importing((n, { data }) => ({ body: counted(Object.keys(data).length) }), { first: refused(503, "overloaded", "The database has too much to do") });
+  try {
+    const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
+    repo.write("en.json", { a: "x" });
+    repo.write("fr.json", { a: "x" });
+    const pushed = await repo.run("push");
+    assert.equal(pushed.status, 1);
+    assert.match(pushed.stderr, /has too much to do; retrying in 1s\n[\s\S]*not in project 'elsewhere': fr/);
+    assert.equal(instance.parts.length, 0);
+  } finally {
+    instance.close();
+  }
+});
+
+test("the note about parts goes by what the instance takes, and a dry run has none", async () => {
+  // as instances before 0.15.1 cut a file
+  const total = 4100;
+  const instance = await importing((n, { offset }) => ({ body: counted(total, { next_offset: offset + 2000 < total ? offset + 2000 : null, new_keys: [], absent_keys: [] }) }), { version: "0.15.0" });
+  try {
+    const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
+    writeFileSync(join(repo.cwd, "locales", "en.yaml"), range(total).map((i) => `k${i}: x\n`).join(""));
+    const seen = await repo.run("push", "--format", "yaml", "--dry-run");
+    assert.deepEqual([seen.status, seen.stderr], [0, ""]);
+    const pushed = await repo.run("push", "--format", "yaml");
+    assert.equal(pushed.stderr, "note: locales/en.yaml has more than 2000 strings, so it goes up in 3 parts\n");
+    // a dry run reads the whole project for each part, so it has fewer of them
+    instance.parts.length = 0;
+    repo.write("en.json", Object.fromEntries(range(total).map((i) => [`k${i}`, "x"])));
+    await repo.run("push", "--format", "json", "--dry-run");
+    assert.deepEqual(instance.parts.map(({ data }) => Object.keys(data).length), [2000, 2000, 100]);
+  } finally {
+    instance.close();
+  }
+});
+
 test("a push that stops half-way says how much is in and that it can run again", async () => {
   let refusal = { status: 402, body: { error: { code: "plan_limit", message: "The plan is full", details: { upgrade_url: "https://x.example/#/billing" } } } };
   const instance = await importing((n, { data }) => {
-    if (n === 2) return { status: 429, headers: { "retry-after": "1" }, body: { error: { code: "rate_limited", message: "Too many requests" } } };
+    if (n === 2) return refused(429, "rate_limited", "Too many requests");
     return n > 3 ? refusal : { body: counted(Object.keys(data).length) };
   });
-  const HALF = "2 of the 3 parts of locales/en.json are in, with 4000 strings. Once that is solved, run the same push again for the rest: what is in stays as it is";
+  const HALF = "2 of the 3 parts of locales/en.json are in, with 1000 strings. Once that is solved, run the same push again for the rest: what is in stays as it is";
   try {
     const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
-    repo.write("en.json", Object.fromEntries(range(5000).map((i) => [`k${i}`, "x"])));
+    repo.write("en.json", Object.fromEntries(range(1250).map((i) => [`k${i}`, "x"])));
     const stopped = await repo.run("push");
     assert.equal(stopped.status, 1);
     assert.match(stopped.stderr, /^note: rate limited by .+; retrying in 1s$/m);
     assert.equal(stopped.stderr.trim().split("\n").at(-1), `error: The plan is full (https://x.example/#/billing). ${HALF}`);
     assert.equal(stopped.stdout, "", "no counts for a file that is not in");
-    assert.deepEqual(instance.parts.map(({ data }) => Object.keys(data).length), [2000, 2000, 2000, 1000], "a part that had to wait goes up again");
+    assert.deepEqual(instance.parts.map(({ data }) => Object.keys(data).length), [500, 500, 500, 250], "a part that had to wait goes up again");
 
     instance.parts.length = 0;
-    refusal = { status: 400, body: { error: { code: "validation", message: "Text of 'k4000': Unbalanced braces in translation text", details: { key: "k4000" } } } };
+    refusal = { status: 400, body: { error: { code: "validation", message: "Text of 'k1000': Unbalanced braces in translation text", details: { key: "k1000" } } } };
     const error = await repo.fails(1, "push");
-    assert.deepEqual(error, { code: "validation", message: `locales/en.json: Text of 'k4000': Unbalanced braces in translation text. ${HALF}`, details: { key: "k4000" } });
+    assert.deepEqual(error, { code: "validation", message: `locales/en.json: Text of 'k1000': Unbalanced braces in translation text. ${HALF}`, details: { key: "k1000" } });
 
     // before anything is in, there is nothing to say about it
     instance.parts.length = 3;
-    assert.equal((await repo.fails(1, "push")).message, "locales/en.json: Text of 'k4000': Unbalanced braces in translation text");
+    assert.equal((await repo.fails(1, "push")).message, "locales/en.json: Text of 'k1000': Unbalanced braces in translation text");
   } finally {
     instance.close();
   }
@@ -772,20 +850,20 @@ test("a push that stops half-way says how much is in and that it can run again",
 
 test("push names what was left out of a file of any format, once", async () => {
   const lost = (key) => ({ key, language: "en", reason: "has no text" });
-  const instance = await importing((n) => ({ body: counted(2000, { left_out: [lost("note"), lost(`only-${n}`)] }) }));
+  const instance = await importing((n) => ({ body: counted(500, { left_out: [lost("note"), lost(`only-${n}`)] }) }));
   try {
     const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
     repo.write("en.po", LARGE.po.data);
     const shown = await repo.run("push", "--format", "po");
     assert.equal(
       shown.stdout,
-      "en: 4000 entries, 4000 new keys, 4000 inserted, 0 updated, 0 unchanged\n" +
-        "  left out: note (en): has no text\n  left out: only-1 (en): has no text\n  left out: only-2 (en): has no text\n",
+      "en: 2500 entries, 2500 new keys, 2500 inserted, 0 updated, 0 unchanged\n" +
+        ["note", ...range(5).map((i) => `only-${i + 1}`)].map((key) => `  left out: ${key} (en): has no text\n`).join(""),
     );
     const header = LARGE.po.data.slice(0, LARGE.po.data.indexOf("\n\n"));
     for (const { data } of instance.parts) assert.ok(data.startsWith(header), "each part has the header");
     instance.parts.length = 0;
-    assert.deepEqual((await repo.json("push", "--format", "po")).results[0].left_out, [lost("note"), lost("only-1"), lost("only-2")]);
+    assert.deepEqual((await repo.json("push", "--format", "po")).results[0].left_out, [lost("note"), ...range(5).map((i) => lost(`only-${i + 1}`))]);
   } finally {
     instance.close();
   }

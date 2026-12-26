@@ -17,7 +17,7 @@ const { agentSetupPrompt } = await import("../public/js/agent-prompt.js");
 const { detectLanguage, languageInName } = await import("../public/js/views/file-in.js");
 const { FORMATS } = await import("../public/js/views/formats.js");
 const { translateLine } = await import("../public/js/views/first-line.js");
-const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, withHoles, wordsIn } = await import("../public/js/views/shared.js");
+const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, patiently, placeholdersOf, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -210,6 +210,18 @@ test("one string that stops the model does not stop the others, and a model that
   const down = translating(t, keysOf(30, "error", "a"));
   await assert.rejects(fillLanguage("app", "vi", { only: "default" }), { code: "mt_unavailable", status: 502 });
   assert.equal(down.asked.length, 2);
+});
+
+test("the dashboard waits for a database that has too much to do, and does not take it for AI that is silent", async () => {
+  const busy = apiError("The database has too much to do at the moment. Wait 10 seconds, and look whether a change went in before you make it again.", "overloaded", 503, { retry_after: 0.01 });
+  let asked = 0;
+  const waits = [];
+  const answer = await patiently(async () => { if (asked++ < 2) throw busy; return "in"; }, { going: () => true, onWait: (on) => waits.push(on) });
+  assert.deepEqual([answer, asked, waits], ["in", 3, [true, false, true, false]]);
+  asked = -10;
+  await assert.rejects(patiently(async () => { asked++; throw busy; }, { going: () => true }), { code: "overloaded" });
+  assert.equal(asked, -4, "the first try and five more");
+  assert.equal(mtErrorMessage(busy).detail, busy.message);
 });
 
 test("a daily limit says what is used up and by whom, and AI is not taken for changes", async () => {
@@ -754,6 +766,7 @@ test("a change charged at once may have gone through unless the answer says that
     "Polar's answer never came": apiError("Polar did not say", "billing_unavailable", 502, { unconfirmed: true }),
     "the server's own never came": apiError("Cannot reach the server.", "network", 0),
     "the server failed, maybe after the charge": apiError("Internal error", "internal", 500),
+    "the database had too much to do, maybe after the charge": apiError("The database has too much to do", "overloaded", 503),
     "a page of Cloudflare's stands in for the answer": apiError("Request failed (HTTP 503)", "http", 503),
   }))
     assert.equal(mayHaveCharged(err), true, why);

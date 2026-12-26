@@ -249,6 +249,7 @@
   "refused.limit.codes": "Có quá nhiều lần lấy mã đăng nhập từ mạng của bạn. Hãy đợi một phút rồi thử lại.",
   "refused.limit.comments.owner": "Hôm nay tài khoản sở hữu project này đã viết {max} bình luận, mức tối đa một ngày. Hãy viết tiếp sau 00:00 UTC.",
   "refused.limit.comments.yours": "Hôm nay tài khoản của bạn đã viết {max} bình luận, mức tối đa một ngày. Hãy viết tiếp sau 00:00 UTC.",
+  "refused.limit.overloaded": "Cơ sở dữ liệu đang quá tải. Hãy đợi {n} giây, rồi xem thay đổi đã vào chưa trước khi làm lại.",
   "refused.limit.requests.account": "Có quá nhiều yêu cầu từ tài khoản của bạn. Hãy đợi {n} giây rồi thử lại.",
   "refused.limit.requests.apiKey": "Có quá nhiều yêu cầu từ API key này. Hãy đợi {n} giây rồi thử lại.",
   "refused.limit.requests.network": "Có quá nhiều yêu cầu từ mạng của bạn. Hãy đợi {n} giây rồi thử lại.",

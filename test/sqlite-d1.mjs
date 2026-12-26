@@ -4,6 +4,7 @@
 // skip these tests where Node has no node:sqlite.
 import { readdirSync, readFileSync } from "node:fs";
 import { Hono } from "hono";
+import { errorResponse } from "../worker/util.ts";
 
 const sqlite = await import("node:sqlite").catch(() => null);
 export const NO_SQLITE = !sqlite && "this Node has no node:sqlite";
@@ -105,11 +106,7 @@ export function mounted(path, routes, actor = { type: "user", userId: "user-1", 
     await next();
   });
   app.route(path, routes);
-  app.onError((e, c) =>
-    typeof e.status === "number"
-      ? c.json({ error: { code: e.code, message: e.message, details: e.details } }, e.status)
-      : c.json({ error: { code: "internal", message: "Internal error" } }, 500),
-  );
+  app.onError((e, c) => errorResponse(e, c.req.path));
   return app;
 }
 

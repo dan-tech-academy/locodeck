@@ -31,7 +31,7 @@ When a text holds a word of the glossary, AI gets that word, its note and its tr
 - A translation may change its ending to fit the sentence, as many languages need.
 - Only texts translated from now on follow a change. For one that is there, open it and press Fill.
 
-The check `glossary_term` reports a translation that uses other words than yours, whether AI or a person wrote it. `locodeck qa` lists them, as a warning unless you [choose otherwise](/docs/review-and-qa#choose-what-matters).
+The check `glossary_term` reports a translation that uses other words than yours, whether AI or a person wrote it. Words in the address of a link do not count, and in Markdown code only those that are never translated. `locodeck qa` lists them, as a warning unless you [choose otherwise](/docs/review-and-qa#choose-what-matters).
 
 ## In an open text
 

@@ -127,13 +127,14 @@ test("an import goes on from an offset, and a file with too many strings is refu
   const seen = await p.load({ language: "en", format: "yaml", data, offset: 0, dry_run: true });
   assert.deepEqual([seen.total_entries, seen.next_offset, seen.created_keys, seen.updated, seen.new_keys.length, seen.absent_keys], [4100, 2000, 1999, 1, 1999, ["old"]]);
 
+  // what is written goes in smaller parts, so that others get their turn at the database
   const parts = [];
   for (let offset = 0; offset !== null; offset = parts.at(-1).next_offset) parts.push(await p.load({ language: "en", format: "yaml", data, offset }));
   assert.deepEqual(
     parts.map((part) => [part.total_entries, part.next_offset, part.created_keys, part.inserted, part.updated, part.left_out]),
     [
-      [4100, 2000, 1999, 1999, 1, [{ key: "number", language: "en", reason: parts[0].left_out[0].reason }]],
-      [4100, 4000, 2000, 2000, 0, []],
+      [4100, 500, 499, 499, 1, [{ key: "number", language: "en", reason: parts[0].left_out[0].reason }]],
+      ...Array.from({ length: 7 }, (_, i) => [4100, 1000 + 500 * i, 500, 500, 0, []]),
       [4100, null, 100, 100, 0, []],
     ],
   );

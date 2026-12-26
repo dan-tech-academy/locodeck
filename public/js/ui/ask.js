@@ -2,21 +2,39 @@
 // answers when the person does. Used by the consent pages, invites and account deletion.
 import { t } from "../i18n.js";
 import { brand } from "../site.js";
-import { html } from "./dom.js";
+import { el, html } from "./dom.js";
 import { langShape, langClass, personShape } from "./look.js";
+import { arrive, partWith } from "./motion.js";
 
 // title, body and actions are markup. `home: false` keeps the logo from leading away, on a page
 // another program waits for. `stageClass` names the picture (is-meet, is-term, is-deck, is-mark).
 export function askPage({ palette, title, body = "", actions = "", foot = "", stage = "", stageClass = "is-mark", home = true }) {
-  return html`<div class="ask l-${palette}">
+  return html`<div class="ask l-${palette}" data-frame="ask">
     <section class="tile ask__say" aria-labelledby="ask-title">
       ${brand({ href: home ? "#/" : "" })}
-      <div class="ask__q"><h1 class="t-hero" id="ask-title" tabindex="-1">${title}</h1>${body}</div>
-      ${actions ? html`<div class="row ask__do">${actions}</div>` : ""}
+      <div class="ask__q" data-part><h1 class="t-hero" id="ask-title" tabindex="-1">${title}</h1>${body}</div>
+      ${actions ? html`<div class="row ask__do" data-part>${actions}</div>` : ""}
       ${foot}
     </section>
-    <section class="ask__stage ${stageClass}" aria-hidden="true">${stage}</section>
+    <section class="ask__stage ${stageClass}" aria-hidden="true" data-part="${stageClass}">${stage}</section>
   </div>`;
+}
+
+// Puts such a page into `root`, where another question may stand: its frame stays then, and a picture of the same
+// kind too, so that it can move from one answer to the next.
+export function ask(root, parts) {
+  const next = el(askPage(parts));
+  const old = root.querySelector(".ask");
+  if (!old) return root.replaceChildren(next);
+  const [say, stage] = old.children;
+  const [nextSay, nextStage] = next.children;
+  partWith(say, "fade");
+  old.className = next.className;
+  say.replaceWith(nextSay);
+  for (const part of nextSay.querySelectorAll("[data-part]")) arrive(part);
+  answerStage(root, "");
+  if (stage.className !== nextStage.className) stage.replaceWith(nextStage);
+  else if (stage.innerHTML !== nextStage.innerHTML) stage.innerHTML = nextStage.innerHTML;
 }
 
 // Which account answers, and the way to another one.

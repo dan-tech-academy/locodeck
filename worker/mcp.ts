@@ -36,7 +36,7 @@ import { DELIVERIES_MAX, DELIVERY_FORMATS } from "./routes/deliveries.ts";
 import { GLOSSARY_MAX_CHANGES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH, namesEntry } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { VERSION, json } from "./util.ts";
+import { VERSION, json, overloadOf } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 export type Dispatch = (req: Request) => Promise<Response>;
@@ -862,7 +862,7 @@ const TOOLS: Tool[] = [
         offset: {
           type: "integer",
           minimum: 0,
-          description: "For a file of more than 2,000 strings: 0 first, then next_offset of each answer with the same file, until that is null.",
+          description: "Takes the file in parts of 500 strings (2,000 with dry_run), which one of more than 2,000 needs: 0 first, then next_offset of each answer with the same file, until that is null.",
         },
       },
       ["data"],
@@ -1316,7 +1316,7 @@ const idOf = (msg: unknown): JsonRpcId | null => (isObject(msg) && (typeof msg.i
 function failure(id: JsonRpcId, method: string, e: unknown): RpcResponse {
   if (e instanceof RpcFailure) return rpcError(id, e.code, e.message, e.data);
   console.error(JSON.stringify({ level: "error", where: "mcp", method, message: e instanceof Error ? e.message : String(e) }));
-  return rpcError(id, INTERNAL_ERROR, "Internal error");
+  return rpcError(id, INTERNAL_ERROR, overloadOf(e)?.message ?? "Internal error");
 }
 
 // ---------- versions with a handshake, up to 2025-11-25 ----------

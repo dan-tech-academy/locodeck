@@ -506,6 +506,11 @@ const rateLimited = () => ({
   headers: { "retry-after": "1" },
   body: { error: { code: "rate_limited", message: "Too many requests for your account. Wait 10 seconds, then try again.", details: { retry_after: 1 } } },
 });
+const busy = () => ({
+  status: 503,
+  headers: { "retry-after": "1" },
+  body: { error: { code: "overloaded", message: "The database has too much to do at the moment.", details: { retry_after: 1 } } },
+});
 const quotaExceeded = () => ({
   status: 429,
   headers: { "retry-after": "3600" },
@@ -563,6 +568,28 @@ test("the CLI waits out a short rate limit and stops at the daily cap", async ()
     always.close();
   }
 
+  // what reads waits for a database that has too much to do, and a write that may have been done does not
+  const reading = await scriptedServer([busy, () => me]);
+  try {
+    const res = await runCli(["whoami", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: reading.url });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, new RegExp(`note: ${reading.url} has too much to do; retrying in 1s`));
+  } finally {
+    reading.close();
+  }
+  const writing = await scriptedServer([(body) => (body ? busy() : { status: 200, body: { ok: true, version: "0.15.1" } })]);
+  try {
+    for (const args of [["set", "home.title", "--text", "Hi", "--lang", "en"], ["comment", "home.title", "Hi"]]) {
+      writing.seen.length = 0;
+      const res = await runCli([...args, "--project", "demo", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: writing.url });
+      assert.equal(res.status, 1, res.stderr);
+      assert.match(res.stderr, /The database has too much to do at the moment/);
+      assert.equal(writing.seen.filter(({ method }) => method !== "GET").length, 1, args[0]);
+    }
+  } finally {
+    writing.close();
+  }
+
   // the daily machine translation cap lasts until midnight: no retry
   const capped = await scriptedServer([quotaExceeded]);
   try {
@@ -609,12 +636,12 @@ test("the MCP bridge waits out a short rate limit and passes the daily cap on", 
       `${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" })}\n`,
     ).then((res) => ({ ...res, replies: res.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)) }));
 
-  const once = await scriptedServer([rateLimited, pong]);
+  const once = await scriptedServer([rateLimited, busy, pong]);
   try {
     const res = await bridge(once.url);
     assert.deepEqual(res.replies, [{ jsonrpc: "2.0", id: 7, result: {} }]);
-    assert.match(res.stderr, /rate limited; retrying in 1s/);
-    assert.equal(once.seen.length, 2);
+    assert.match(res.stderr, /rate limited; retrying in 1s[\s\S]*the instance has too much to do; retrying in 1s/);
+    assert.equal(once.seen.length, 3);
   } finally {
     once.close();
   }

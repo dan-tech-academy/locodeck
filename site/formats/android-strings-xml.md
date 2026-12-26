@@ -79,4 +79,4 @@ Good enough for a first draft. It reads the key, your notes and your glossary, a
 
 ### How large can strings.xml be?
 
-Up to 10 MB. The dashboard and `locodeck push` send more than 2,000 strings in parts.
+Up to 10 MB. The dashboard and `locodeck push` send more than 500 strings in parts.

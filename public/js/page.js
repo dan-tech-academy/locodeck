@@ -1,11 +1,26 @@
 // What moves on a page that is only read (worker/pages/templates.ts): its copy buttons and hints, and the
 // list of languages.
-import { readTexts, startLanguage, t } from "./i18n.js";
+import { readPagesAhead, whenLikely } from "./ahead.js";
+import { readTexts, readerLanguage, startLanguage, t } from "./i18n.js";
 import { installPageLanguages } from "./language-list.js";
+import { installQuestions, revealBelow } from "./site-motion.js";
 import { announce, copyText, installGlobalUi } from "./ui/widgets.js";
 
 installGlobalUi();
 installPageLanguages();
+installQuestions();
+revealBelow(document);
+readPagesAhead();
+
+// A link into the app opens another document, which needs less time for what this browser has already: the code of
+// the page it opens on, and its texts. The script that starts the app is only fetched, since it must not run here.
+whenLikely('a[href*="#/"]', ({ hash, search }) => {
+  document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href: "/js/app.js" }));
+  const tag = new URLSearchParams(search).get("language") ?? readerLanguage();
+  const view = /^#\/(login|signup)\b/.test(hash) ? import("./views/auth.js") : import("./views/projects.js");
+  // what does not come now is asked for again there
+  Promise.all([view, readTexts(tag, ["common", "app", "errors"])]).catch(() => {});
+});
 
 // The page is read and its buttons work without these, also where they do not come.
 const { lang } = document.documentElement;

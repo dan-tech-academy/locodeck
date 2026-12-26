@@ -44,8 +44,8 @@ An instance older than version 0.10.0 knows nine of them: `json`, `flat-json`, `
 - A text that is the same stays as it is and keeps its approval. A text that differs is replaced and waits for review again.
 - An empty text clears the translation. In a table with a column for each language, an empty cell changes nothing.
 - When a key appears twice, the last one counts. In a `strings.xml` it is the first one.
-- One request takes up to 2,000 strings and 10 MB. `locodeck push` sends a file with more strings [in parts](/docs/cli#large-files), and so can a program with [`offset`](/docs/rest-api#files-and-ai-translation).
-- `json`, `flat-json`, `csv`, `po` and `xliff` go in as a whole or not at all: one bad entry stops the file, and the message names it. In the other formats, a string that does not fit is left out and named, and the rest goes in.
+- One request takes up to 2,000 strings and 10 MB. `locodeck push` sends a file with more than 500 strings [in parts](/docs/cli#large-files), and so can a program with [`offset`](/docs/rest-api#files-and-ai-translation).
+- `json`, `flat-json`, `csv`, `po` and `xliff` go in as a whole or not at all: one bad entry stops the file, and the message names it. When a file goes in parts, the parts before that one stay in. In the other formats, a string that does not fit is left out and named, and the rest goes in.
 - An entry that is not translated yet is left out and named, such as a `fuzzy` one in a PO file or a unit without a `<target>`. The project keeps what it has for it.
 - A note for translators becomes the description of a key that has none. Notes come from `.properties`, `.resx`, PO, XLIFF and `.arb` files, and from a `description` column.
 

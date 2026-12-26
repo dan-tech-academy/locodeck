@@ -16,8 +16,56 @@ const longer = (char) => {
   return /\p{Script=Latin}/u.test(char) ? "[\\p{Script=Latin}\\p{N}\\p{M}]" : `(?!${UNSPACED.source})[\\p{L}\\p{N}\\p{M}]`;
 };
 
-// What an app fills in or reads is no word of the text: placeholders, tags, the head of a plural.
+// The line that begins a block of Markdown code, which may stand in a list or in a quote, and the one that ends it.
+const FENCE = /^([ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`]*$)|~{3,})/;
+const FENCE_END = /^([ \t>]*)(`{3,}|~{3,})\s*$/;
+
+// Where the blocks of Markdown code in a text begin and end. One that nothing ends goes on to the end of the text.
+function blocksIn(text) {
+  const blocks = [];
+  let open = null;
+  let at = 0;
+  for (const line of text.split("\n")) {
+    const end = at + line.length;
+    const [, inset, signs] = (open ? FENCE_END : FENCE).exec(line) ?? [];
+    if (!open) {
+      if (signs && end < text.length) open = { start: at, inset, signs };
+    } else if (signs?.startsWith(open.signs) && inset.length <= open.inset.length + 3) {
+      blocks.push([open.start, end]);
+      open = null;
+    }
+    at = end + 1;
+  }
+  if (open) blocks.push([open.start, text.length]);
+  return blocks;
+}
+
+// Code inside of a line, as `strings.xml`, ends in its paragraph.
+const INLINE = /(?<!`)(?<signs>`+)(?!`)(?:(?!\n[ \t\r]*\n)[^])*?(?<!`)\k<signs>(?!`)/.source;
+// Where a link leads, as the address in [Rights](/docs/teams#members). A title behind the address is for people.
+// Letters of other scripts end an address: "请访问https://example.com。"
+const ADDRESS = /(?<=\])\([ \t]*[^()\s`]*(?:\([^()\s`]*\)[^()\s`]*)*|\b(?:https?:\/\/|www\.)[^\s<>"'()`\u0080-\uFFFF]+/.source;
+const IN_LINE = new RegExp(`(?<code>${INLINE})|${ADDRESS}`, "g");
+// What an app fills in or reads is no word of the text either: placeholders, tags, the head of a plural.
 const CODE = /\{\{[^{}]*\}\}|[$%]?\{\s*[\w.$-]+\s*\}|\{\s*\w+\s*,\s*(?:plural|selectordinal|select)\s*,|<(?:\/?[A-Za-z]|[!?])[^<>]*>|%\([^()\s]+\)\w|%(?:\d+\$)?(?:[@a-zA-Z]|l{1,2}[dux])/g;
+
+// A sign that is no letter and no space, so that "Night {day} Pass" has no "Night Pass" in it.
+const blank = (code) => "\uFFFC".repeat(code.length);
+
+// A text with signs in place of the addresses of its links, and of its Markdown code when `code` is true, so that
+// places stay the same. What looks like an address in code is code.
+function blanked(text, code) {
+  const line = (part) => part.replace(IN_LINE, (found, ...rest) => (code || rest.at(-1).code === undefined ? blank(found) : found));
+  let out = "";
+  let at = 0;
+  for (const [start, end] of blocksIn(text)) {
+    out += line(text.slice(at, start)) + (code ? blank(text.slice(start, end)) : text.slice(start, end));
+    at = end;
+  }
+  return out + line(text.slice(at));
+}
+export const withoutAddresses = (text) => blanked(text, false);
+export const withoutMarkdown = (text) => blanked(text, true);
 
 const patterns = new WeakMap();
 // A term as it stands in a text, in upper or lower case and with an English plural or possessive "s".
@@ -38,14 +86,15 @@ function patternOf(entry) {
 }
 
 // The entries whose `term` stands in the text, as { entry, start, end } in the order of the text. Of
-// two that overlap the longer one counts: in "Night Pass" that is "Night Pass", not "pass".
+// two that overlap the longer one counts: in "Night Pass" that is "Night Pass", not "pass". Nobody translates code, so
+// only what is never translated counts there: it has to come back in code too.
 export function termsIn(text, terms) {
-  const words = String(text ?? "").replace(CODE, (code) => " ".repeat(code.length));
+  const [words, translated] = [withoutAddresses, withoutMarkdown].map((without) => without(String(text ?? "")).replace(CODE, blank));
   const found = [];
   for (const entry of terms) {
     const pattern = patternOf(entry);
     if (!pattern) continue;
-    for (const m of words.matchAll(pattern)) found.push({ entry, start: m.index, end: m.index + m[0].length });
+    for (const m of (entry.keep ? words : translated).matchAll(pattern)) found.push({ entry, start: m.index, end: m.index + m[0].length });
   }
   found.sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start);
   // The longest come first, so one that overlaps another of those has its first or last letter in it.

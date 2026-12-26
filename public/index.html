@@ -20,7 +20,15 @@
         if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
         if (localStorage.getItem("locodeck_token")) document.documentElement.dataset.signedIn = "";
       } catch {}
+      // somebody who saves data gets nothing ahead of a press (js/ahead.js)
+      if (navigator.connection?.saveData) document.documentElement.dataset.sparing = "";
+      // The page that goes fades over the one that comes (css/base.css). Only the one that goes gets a name: what has
+      // one is a picture while they change, and the page that comes can be pressed from its first frame.
+      addEventListener("pageswap", (e) => e.viewTransition && (document.documentElement.style.viewTransitionName = "gone"));
+      addEventListener("pagereveal", () => (document.documentElement.style.viewTransitionName = ""));
     </script>
+    <!-- stands here since Chrome asks for it before the style sheets have come -->
+    <style>@media (prefers-reduced-motion: no-preference) { @view-transition { navigation: auto; } }</style>
     <link rel="preload" href="/fonts/google-sans-flex-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/css/tokens.css" />
     <link rel="stylesheet" href="/css/base.css" />
