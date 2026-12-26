@@ -4,9 +4,10 @@
 // here once Polar's webhook reaches the API, so a return from checkout waits a bounded while for that.
 // Seat changes answer with the new count at once.
 import { ApiError, api } from "../api.js";
+import { t } from "../i18n.js";
 import { getBilling, keepPaying, takePaying } from "../session.js";
 import { setQuery } from "../router.js";
-import { fmtDay, fmtNumber, html, nextId, plural, setHtml } from "../ui/dom.js";
+import { fmtDay, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
@@ -38,8 +39,6 @@ import {
 // After a checkout or an immediate plan switch: ask again every 3 seconds for 30 seconds at most.
 const POLL_EVERY_MS = 3000;
 const POLL_FOR_MS = 30000;
-
-const INTERVAL_WORDS = { month: "monthly", year: "yearly" };
 
 // Subscription states in which Polar switches the plan in place instead of opening a checkout.
 const LIVE_SUBSCRIPTION = ["active", "trialing", "past_due"];
@@ -83,17 +82,17 @@ function isDisabled(account, err) {
 export function standing(account) {
   const sub = account?.subscription;
   const name = account?.plan?.name || planName(account?.plan?.id);
-  if (sub?.status === "past_due") return { bad: true, title: "Card declined", act: "Fix card" };
+  if (sub?.status === "past_due") return { bad: true, title: t("billing.declined"), act: t("billing.fixCard") };
   if (!sub?.cancel_at_period_end) return null;
   const end = fmtDay(sub.current_period_end);
-  return { bad: false, title: `${name} ends ${end || "soon"}`, act: `Keep ${name}` };
+  return { bad: false, title: end ? t("billing.ends", { plan: name, day: end }) : t("billing.endsSoon", { plan: name }), act: t("billing.keep", { plan: name }) };
 }
 
 // The button that opens Polar's customer portal, for an account the API says has one (`portal`):
 // a subscription, or credit packs bought without one, whose invoices the portal keeps.
 export function portalButton(account) {
   if (account?.portal !== true) return "";
-  return html`<button type="button" class="btn btn--block btn--lg" data-action="portal">${icon("external-link")}<span>${isLive(account) ? "Invoices, card, cancel" : "Invoices"}</span></button>`;
+  return html`<button type="button" class="btn btn--block btn--lg" data-action="portal">${icon("external-link")}<span>${t(isLive(account) ? "billing.invoicesAll" : "billing.invoices")}</span></button>`;
 }
 
 // ---------- the plan being looked at ----------
@@ -113,8 +112,10 @@ export function intervalFor(account, plan, pressed) {
 export function planPrice(plan, seats, interval = "month") {
   const n = SEAT_PLANS.includes(plan?.id) ? seats : 0;
   const parts = priceParts(teamPrice(plan, { people: n + 1, interval }).price);
-  if (!parts) return { amount: "", line: "Price not available" };
-  return { amount: parts.amount, line: [parts.period, n ? `with ${plural(n, "seat")}` : "for one person"].filter(Boolean).join(" ") };
+  if (!parts) return { amount: "", line: t("plan.noPrice") };
+  const { amount, period } = parts;
+  if (n) return { amount, line: period ? t("billing.perWithSeats", { period, n }) : t("billing.withSeats", { n }) };
+  return { amount, line: period ? t("billing.perForOne", { period }) : t("billing.forOne") };
 }
 
 // Where a live subscription goes when the paid period ends: Free when it is set to end, another plan
@@ -148,9 +149,9 @@ export function planOrder(account, product, interval) {
   const order = (ask, expected, priced) => ({ ask, body: { product, interval, expected, ...priced } });
   if (!isLive(account)) return order("", "checkout");
   if (callsOff(account, product, interval)) return order("", "keep");
-  if (appliesNow(account, product, interval)) return order("Charge the card now?", "now", { seats: boughtSeats(account) });
+  if (appliesNow(account, product, interval)) return order(t("billing.charge"), "now", { seats: boughtSeats(account) });
   const end = fmtDay(account.subscription?.current_period_end);
-  return order(end ? `From ${end}?` : "From the next renewal?", "next_period");
+  return order(end ? t("billing.fromDay", { day: end }) : t("billing.fromRenewal"), "next_period");
 }
 
 // "22 Dec 2027": a day of another year is written short, so that it stays in one line with what it says
@@ -168,19 +169,19 @@ export function planDo(account, plan, interval = "month") {
   const go = (label, attrs, glyph = "") => html`<button type="button" class="btn btn--lang btn--lg btn--wide" ${attrs}><span data-word>${label}</span>${glyph ? icon(glyph) : ""}</button>`;
 
   if (plan.id === current && (!paid || interval === paid)) {
-    if (!next) return said(paid && end ? `Your plan, renews ${end}` : "Your plan");
-    const until = said(end ? `Your plan until ${end}` : "Your plan");
+    if (!next) return said(paid && end ? t("billing.renews", { day: end }) : t("plan.yours"));
+    const until = said(end ? t("billing.until", { day: end }) : t("plan.yours"));
     if (!callsOff(account, plan.id, interval)) return until;
-    const kept = next.id === current ? INTERVAL_WORDS[interval] : planName(current);
-    return html`${until}${go(`Keep ${kept}`, html`data-pays="${interval}" data-action="plan" data-product="${plan.id}"`)}`;
+    const keep = next.id === current ? t("billing.keepPay", { interval }) : t("billing.keep", { plan: planName(current) });
+    return html`${until}${go(keep, html`data-pays="${interval}" data-action="plan" data-product="${plan.id}"`)}`;
   }
-  if (plan.id === next?.id && (plan.id === "free" || interval === next.interval)) return said(end ? `Yours from ${end}` : "Yours next");
+  if (plan.id === next?.id && (plan.id === "free" || interval === next.interval)) return said(end ? t("billing.yoursFrom", { day: end }) : t("billing.yoursNext"));
   // Back to Free is a cancellation, which Polar's portal handles.
-  if (plan.id === "free") return account.portal ? go(`Cancel ${planName(current)}`, html`data-action="portal"`, "external-link") : "";
+  if (plan.id === "free") return account.portal ? go(t("billing.cancel", { plan: planName(current) }), html`data-action="portal"`, "external-link") : "";
   // a subscription that is set to end is kept first, there too; until then the API refuses a switch
-  if (next?.id === "free" && account.portal) return go(`Keep ${planName(current)} first`, html`data-action="portal"`, "external-link");
-  const to = plan.id === current ? INTERVAL_WORDS[interval] : plan.name || planName(plan.id);
-  return go(`Switch to ${to}`, html`data-pays="${interval}" data-action="plan" data-product="${plan.id}"`);
+  if (next?.id === "free" && account.portal) return go(t("billing.keepFirst", { plan: planName(current) }), html`data-action="portal"`, "external-link");
+  const to = plan.id === current ? t("billing.switchPay", { interval }) : t("billing.switchTo", { plan: plan.name || planName(plan.id) });
+  return go(to, html`data-pays="${interval}" data-action="plan" data-product="${plan.id}"`);
 }
 
 // ---------- gauges ----------
@@ -189,9 +190,9 @@ export function planDo(account, plan, interval = "month") {
 export function wordsGauge(account, plan) {
   const words = Math.max(Number(account.usage?.words) || 0, 0);
   const n = fmtNumber(words);
-  if (isUnlimited(plan.words)) return { level: 4, n, line: "no limit", full: false };
+  if (isUnlimited(plan.words)) return { level: 4, n, line: t("billing.wordsFree"), full: false };
   const limit = Number(plan.words) || 0;
-  const line = words < limit ? `of ${fmtNumber(limit)} in all languages` : `${words > limit ? `over ${fmtNumber(limit)}` : "Full"} until you delete some`;
+  const line = words < limit ? t("billing.wordsOf", { limit }) : words > limit ? t("billing.wordsOver", { limit }) : t("billing.wordsFull");
   return { level: usagePercent(words, limit), n, line, full: words >= limit };
 }
 
@@ -199,18 +200,18 @@ export function wordsGauge(account, plan) {
 export function creditsGauge(account, plan) {
   if (plan.id !== account.plan?.id) {
     const none = isUnlimited(plan.monthly_credits);
-    return { level: 100, n: none ? "No limit" : fmtNumber(plan.monthly_credits), line: none ? "" : "a month", empty: false };
+    return { level: 100, n: none ? t("billing.noLimit") : fmtNumber(plan.monthly_credits), line: none ? "" : t("plan.per.month"), empty: false };
   }
   const c = account.credits || {};
   const allowance = c.plan_allowance !== undefined ? c.plan_allowance : account.limits?.monthly_credits;
-  if (isUnlimited(allowance)) return { level: 100, n: "No limit", line: "", empty: false };
+  if (isUnlimited(allowance)) return { level: 100, n: t("billing.noLimit"), line: "", empty: false };
   const ofPlan = Math.max(Number(c.plan_left) || 0, 0);
   const bought = Math.max(Number(c.purchased) || 0, 0);
   const all = creditsLeft({ plan_left: ofPlan, purchased: bought });
   const end = fmtDay(c.period_end);
-  let line = end ? `left until ${end}` : "left";
-  if (bought) line = `${end ? `${fmtNumber(ofPlan)} until ${end}, ` : ""}${fmtNumber(bought)} to keep`;
-  if (!all) line = Number(allowance) && end ? `${fmtNumber(allowance)} more on ${end}` : "None left";
+  let line = end ? t("billing.leftUntil", { day: end }) : t("billing.left");
+  if (bought) line = end ? t("billing.leftBoth", { n: ofPlan, day: end, bought }) : t("billing.leftBought", { bought });
+  if (!all) line = Number(allowance) && end ? t("billing.moreOn", { n: Number(allowance), day: end }) : t("billing.noneLeft");
   return { level: all ? usagePercent(all, (Number(allowance) || 0) + bought) : 0, n: fmtNumber(all), line, empty: !all };
 }
 
@@ -227,7 +228,8 @@ export function seatFormState(account, plans, raw) {
   const diff = (read.seats ?? bought) - bought;
   const each = ownSeatPrice(account, plans);
   const price = each && diff > 0 ? priceLabel({ ...each, amount: each.amount * diff }) : "";
-  const label = diff > 0 ? `Add ${fmtNumber(diff)}${price ? `, ${price}` : ""}` : diff < 0 ? `Remove ${fmtNumber(-diff)}` : "";
+  const more = price ? t("billing.addFor", { n: diff, price }) : t("billing.add", { n: diff });
+  const label = diff > 0 ? more : diff < 0 ? t("billing.remove", { n: -diff }) : "";
   return { seats: read.seats, error: read.error, unchanged: diff === 0, label };
 }
 
@@ -273,10 +275,10 @@ export const isSwitched = (account, { product, interval }) => account.plan?.id =
 
 // One chair for each seat: taken, free, or about to be bought. With none, what one costs.
 function chairs({ used, bought, count, each = "" }) {
-  if (!count) return each ? html`<p class="t-sub">${each} each</p>` : "";
+  if (!count) return each ? html`<p class="t-sub">${t("billing.each", { price: each })}</p>` : "";
   const drawn = Math.min(count, MAX_CHAIRS);
   const kind = (i) => (i >= bought ? " is-new" : i >= used ? " is-free" : "");
-  return html`<div class="faces faces--big" role="img" aria-label="${fmtNumber(used)} of ${plural(bought, "seat")} taken">${Array.from({ length: drawn }, (_, i) => html`<span class="shape s-cookie9${kind(i)}">${icon(i >= bought ? "plus" : "seat")}</span>`)}${count > drawn ? html`<b class="t-title num">+${fmtNumber(count - drawn)}</b>` : ""}</div>`;
+  return html`<div class="faces faces--big" role="img" aria-label="${t("billing.taken", { used, n: bought })}">${Array.from({ length: drawn }, (_, i) => html`<span class="shape s-cookie9${kind(i)}">${icon(i >= bought ? "plus" : "seat")}</span>`)}${count > drawn ? html`<b class="t-title num">+${fmtNumber(count - drawn)}</b>` : ""}</div>`;
 }
 
 // The Seats tile. Each person the account invites holds a seat, and so does a pending invite. Plus
@@ -288,17 +290,17 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
   const list = Array.isArray(plans) ? plans : [];
   const used = Math.max(Number(seats.used) || 0, 0);
   const bought = boughtSeats(account);
-  const top = html`<div class="list__top"><h2 class="t-title">Seats</h2>${used ? html`<a class="chip chip--wave chip--go" href="#/team">${icon("users")}${plural(used, "person", "people")}</a>` : ""}</div>`;
+  const top = html`<div class="list__top"><h2 class="t-title">${t("billing.seats")}</h2>${used ? html`<a class="chip chip--wave chip--go" href="#/team">${icon("users")}${t("billing.people", { n: used })}</a>` : ""}</div>`;
 
   if (!SEAT_PLANS.includes(account.plan?.id)) {
     const first = list.find((p) => SEAT_PLANS.includes(p.id));
     const price = priceLabel(first?.seat_price);
     const name = first?.name || planName(SEAT_PLANS[0]);
-    return html`${top}<p class="t-sub">${used ? `No seat for ${plural(used, "person", "people")} until you switch. Nothing is lost.` : `${price ? `${price} each, ` : ""}with ${name}`}</p>
-      <div><button type="button" class="btn btn--lang btn--lg" data-look="${first?.id || SEAT_PLANS[0]}">See ${name}</button></div>`;
+    return html`${top}<p class="t-sub">${used ? t("billing.noSeats", { n: used }) : price ? t("billing.eachWith", { price, plan: name }) : t("billing.withPlan", { plan: name })}</p>
+      <div><button type="button" class="btn btn--lang btn--lg" data-look="${first?.id || SEAT_PLANS[0]}">${t("billing.see", { plan: name })}</button></div>`;
   }
   if (seats.for_sale !== true) {
-    const why = account.subscription?.cancel_at_period_end ? `Keep ${planName(account.plan.id)} to change them` : "They change once the plan is active";
+    const why = account.subscription?.cancel_at_period_end ? t("billing.keepToChange", { plan: planName(account.plan.id) }) : t("billing.onceActive");
     return html`${top}${chairs({ used, bought, count: bought })}<p class="t-sub">${why}</p>`;
   }
   const current = value ?? String(bought);
@@ -307,9 +309,9 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
   return html`${top}<div data-chairs>${chairs({ used, bought, count: Math.max(count, used), each: priceLabel(ownSeatPrice(account, list)) })}</div>
     <form class="bill__seat" data-seats-form novalidate>
       <div class="stepper">
-        <button type="button" class="btn btn--icon btn--veil" data-step="-1" aria-label="One seat fewer" aria-controls="${inputId}" aria-disabled="${String(count <= used)}">${icon("minus")}</button>
-        <input id="${inputId}" name="seats" value="${current}" inputmode="numeric" autocomplete="off" aria-label="Seats" />
-        <button type="button" class="btn btn--icon btn--veil" data-step="1" aria-label="One seat more" aria-controls="${inputId}">${icon("plus")}</button>
+        <button type="button" class="btn btn--icon btn--veil" data-step="-1" aria-label="${t("billing.oneFewer")}" aria-controls="${inputId}" aria-disabled="${String(count <= used)}">${icon("minus")}</button>
+        <input id="${inputId}" name="seats" value="${current}" inputmode="numeric" autocomplete="off" aria-label="${t("billing.seats")}" />
+        <button type="button" class="btn btn--icon btn--veil" data-step="1" aria-label="${t("billing.oneMore")}" aria-controls="${inputId}">${icon("plus")}</button>
       </div>
       <button type="submit" class="btn btn--lang btn--lg" data-update-seats ${state.error || state.unchanged ? html`hidden` : ""}><span data-word>${state.label}</span></button>
       ${errorBox({ box: true, attrs: "data-seats-error", err: error })}
@@ -320,14 +322,14 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
 
 const packButton = (p, i, size) => {
   const n = packLabel(p.credits);
-  const price = priceLabel(p.price);
-  return html`<button type="button" class="buy l-${PACK_COLORS[i % PACK_COLORS.length]}" style="${size}" data-action="pack" data-product="${p.id}" aria-label="${n} ${price || "No price"}, buy ${fmtNumber(p.credits)} credits"><span class="shape s-cookie12"><span class="num">${n}</span></span> <b class="t-title num">${price || "No price"}</b></button>`;
+  const price = priceLabel(p.price) || t("billing.noPrice");
+  return html`<button type="button" class="buy l-${PACK_COLORS[i % PACK_COLORS.length]}" style="${size}" data-action="pack" data-product="${p.id}" aria-label="${t("billing.pack", { size: n, price, n: p.credits })}"><span class="shape s-cookie12"><span class="num">${n}</span></span> <b class="t-title num">${price}</b></button>`;
 };
 
 export async function render(ctx) {
   const { signal } = ctx;
-  ctx.setTitle("Plan");
-  setHtml(ctx.root, html`${pageBar({ title: "Plan" })}<div class="bill" aria-busy="true"><div class="tile bone bill__now"></div><div class="tile bone gauge"></div><div class="tile bone gauge"></div></div>`);
+  ctx.setTitle(t("shell.plan"));
+  setHtml(ctx.root, html`${pageBar({ title: t("shell.plan") })}<div class="bill" aria-busy="true"><div class="tile bone bill__now"></div><div class="tile bone gauge"></div><div class="tile bone gauge"></div></div>`);
 
   // A return from Polar's checkout carries ?checkout=<id>. It is read once and dropped from the
   // address, so a reload shows the page as it is instead of waiting again.
@@ -348,7 +350,7 @@ export async function render(ctx) {
   if (isDisabled(account) || catalog?.enabled === false) {
     setHtml(
       ctx.root,
-      html`${pageBar({ title: "Plan" })}${emptyState({ icon: "check", shape: "sunny", palette: "mint", title: "Nothing to pay", text: "Every feature is on, with no limits.", actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>` })}`,
+      html`${pageBar({ title: t("shell.plan") })}${emptyState({ icon: "check", shape: "sunny", palette: "mint", title: t("billing.nothing.title"), text: t("billing.nothing.text"), actions: html`<a class="btn btn--lang btn--lg" href="#/projects">${t("word.projects")}</a>` })}`,
     );
     return;
   }
@@ -375,7 +377,7 @@ export async function render(ctx) {
   // ---------- drawing ----------
 
   const noteLine = () =>
-    !note ? "" : note.busy ? html`<p class="wait l-peri in"><span class="wiggle" aria-hidden="true"></span>${note.text}</p>` : html`<p class="wait in">${icon("info")}<span>${note.text}</span><button type="button" class="btn" data-action="check">Check again</button></p>`;
+    !note ? "" : note.busy ? html`<p class="wait l-peri in"><span class="wiggle" aria-hidden="true"></span>${note.text}</p>` : html`<p class="wait in">${icon("info")}<span>${note.text}</span><button type="button" class="btn" data-action="check">${t("billing.checkAgain")}</button></p>`;
   const setNote = (next) => {
     note = next;
     const slot = at("[data-note]");
@@ -410,7 +412,7 @@ export async function render(ctx) {
     at("[data-amount]").style.setProperty("--chars", amount.length);
     at("[data-now] [data-line]").textContent = line;
     const keys = plan.api_keys_per_project;
-    at("[data-keys]").textContent = isUnlimited(keys) ? "Unlimited API keys" : `${plural(Number(keys) || 0, "API key")} a project`;
+    at("[data-keys]").textContent = isUnlimited(keys) ? t("billing.keysFree") : t("billing.keys", { n: Number(keys) || 0 });
     setHtml(at("[data-do]"), planDo(account, plan, pays));
     setChanging();
 
@@ -425,31 +427,32 @@ export async function render(ctx) {
     };
     const words = wordsGauge(account, mine ? { ...plan, words: account.limits?.words ?? null } : plan);
     const up = plans.find((p) => planRank(p.id) > planRank(account.plan?.id));
-    fill("words", words, words.full && mine && up ? html`<button type="button" class="btn btn--lang btn--lg btn--wide" data-look="${up.id}">See ${up.name}</button>` : "");
+    fill("words", words, words.full && mine && up ? html`<button type="button" class="btn btn--lang btn--lg btn--wide" data-look="${up.id}">${t("billing.see", { plan: up.name })}</button>` : "");
     const credits = creditsGauge(account, plan);
     const pack = packs[0];
-    fill("credits", credits, credits.empty && pack ? html`<button type="button" class="btn btn--lang btn--lg btn--wide" data-action="pack" data-product="${pack.id}">Get ${packLabel(pack.credits)}${priceLabel(pack.price) ? ` for ${priceLabel(pack.price)}` : ""}</button>` : "");
+    const packPrice = priceLabel(pack?.price);
+    fill("credits", credits, credits.empty && pack ? html`<button type="button" class="btn btn--lang btn--lg btn--wide" data-action="pack" data-product="${pack.id}">${packPrice ? t("billing.getFor", { size: packLabel(pack.credits), price: packPrice }) : t("billing.get", { size: packLabel(pack.credits) })}</button>` : "");
   }
 
   function paint() {
     const first = standing(account);
     setHtml(
       ctx.root,
-      html`${pageBar({ title: "Plan" })}
+      html`${pageBar({ title: t("shell.plan") })}
       <div class="bill__note" data-note role="status">${noteLine()}</div>
       ${first ? html`<section class="tile alarm ${first.bad ? "tile--bad" : "tile--lang l-peri"}"><span class="shape ${first.bad ? "s-sunny" : "s-cookie9"}">${icon("credit-card")}</span><h2 class="t-head">${first.title}</h2>${account.portal ? html`<button type="button" class="btn btn--lg ${first.bad ? "btn--danger" : "btn--lang"}" data-action="portal">${first.act}</button>` : ""}</section>` : ""}
       <div class="bill">
-        <section class="tile tile--lang bill__now" data-now aria-label="Your plan">
-          <div class="group group--lang" role="group" aria-label="Plan">${plans.map((p) => html`<button type="button" class="btn btn--lg" aria-pressed="false" data-look="${p.id}">${p.name || planName(p.id)}</button>`)}</div>
+        <section class="tile tile--lang bill__now" data-now aria-label="${t("plan.yours")}">
+          <div class="group group--lang" role="group" aria-label="${t("shell.plan")}">${plans.map((p) => html`<button type="button" class="btn btn--lg" aria-pressed="false" data-look="${p.id}">${p.name || planName(p.id)}</button>`)}</div>
           ${plans.some((p) => p.yearly) ? intervalSwitch({ interval }) : ""}
           <p class="bill__price"><span class="num" data-amount></span><small data-line></small></p>
           <div class="chips"><span class="chip chip--wave">${icon("key")}<span data-keys></span></span></div>
           <div data-do></div>
         </section>
-        ${gauge("words", "Words", "mint")}
-        ${gauge("credits", "AI credits", "amber")}
+        ${gauge("words", t("billing.words"), "mint")}
+        ${gauge("credits", t("billing.credits"), "amber")}
         <section class="tile tile--lang l-pink bill__seats" data-seats>${seatsPanel(account, plans, { inputId: seatInputId, value: seatValue })}</section>
-        ${packs.length ? html`<section class="tile bill__packs"><div class="list__top"><h2 class="t-title">More credits</h2><span class="chip">1 credit, 1 word, 1 language</span></div><div class="buys fitrow" style="${packSizes.row}">${packs.map((p, i) => packButton(p, i, packSizes.each[i]))}</div></section>` : ""}
+        ${packs.length ? html`<section class="tile bill__packs"><div class="list__top"><h2 class="t-title">${t("billing.moreCredits")}</h2><span class="chip">${t("billing.oneCredit")}</span></div><div class="buys fitrow" style="${packSizes.row}">${packs.map((p, i) => packButton(p, i, packSizes.each[i]))}</div></section>` : ""}
       </div>
       ${account.portal ? html`<div class="row">${portalButton(account)}</div>` : ""}`,
     );
@@ -502,35 +505,43 @@ export async function render(ctx) {
       }
       if (differs) paint();
     }
-    setNote({ text: "Polar has not confirmed it yet.", payment, again: () => awaitConfirmation(text, done, arrived, { payment }) });
+    setNote({ text: t("billing.waiting"), payment, again: () => awaitConfirmation(text, done, arrived, { payment }) });
   }
 
   // What was paid for on Polar's page shows as a change from the account as it was `before`.
   const awaitPayment = (before) =>
-    awaitConfirmation("Confirming your payment", () => "Payment confirmed", (now) => billingChanged(before, now), { payment: true });
+    awaitConfirmation(t("billing.confirming"), () => t("billing.confirmed"), (now) => billingChanged(before, now), { payment: true });
 
   // Whether a switch keeps the plan and changes only how it is paid.
   const samePlan = (product) => product === account.plan?.id;
 
   // A switch that applies now shows once Polar's webhook has come.
   const awaitSwitch = (order) => {
-    const word = samePlan(order.product) ? INTERVAL_WORDS[order.interval] : "";
-    awaitConfirmation(`Switching to ${word || nameOf(order.product)}`, () => `You are on ${nameOf(account.plan?.id)}${word && `, ${word}`}`, (now) => isSwitched(now, order));
+    const { product, interval: pays } = order;
+    const onlyPay = samePlan(product);
+    awaitConfirmation(
+      onlyPay ? t("billing.switchingPay", { interval: pays }) : t("billing.switchingTo", { plan: nameOf(product) }),
+      () => {
+        const plan = nameOf(account.plan?.id);
+        return onlyPay ? t("billing.youPay", { plan, interval: pays }) : t("billing.youAreOn", { plan });
+      },
+      (now) => isSwitched(now, order),
+    );
   };
 
   // A checkout answers { url } for Polar's payment page, or { changed, effective } when a live
   // subscription switched in place. True when the browser is leaving for Polar.
   async function afterCheckout(res, order) {
     // it answered, and what it said broke off on the way
-    if (!res) throw new ApiError("The server’s answer did not arrive in full. Reload the page to see where things stand.", { code: "network" });
+    if (!res) throw new ApiError(t("billing.brokenAnswer"), { code: "network" });
     if (res?.url) {
       const url = safeUrl(res.url);
-      if (!url) throw new Error("The server sent a payment page address that is not valid.");
+      if (!url) throw new Error(t("billing.badCheckout"));
       keepPaying(billingMarks(account));
       location.assign(url);
       return true;
     }
-    if (!res?.changed) throw new Error("The server did not say how to continue. Reload the page and try again.");
+    if (!res?.changed) throw new Error(t("billing.noAnswer"));
     if (["next_period", "keep"].includes(res.effective)) {
       const { product, interval: pays } = order;
       const kept = res.effective === "keep";
@@ -539,9 +550,10 @@ export async function render(ctx) {
       account = { ...account, subscription: { ...account.subscription, plan: product, interval: pays } };
       paint();
       const end = fmtDay(account.subscription?.current_period_end);
-      const word = INTERVAL_WORDS[pays];
-      const name = onlyPay ? word[0].toUpperCase() + word.slice(1) : nameOf(product);
-      toast(kept ? `${name} stays` : end ? `${name} from ${end}` : `${name} is next`);
+      const plan = nameOf(product);
+      if (kept) toast(onlyPay ? t("billing.payStays", { interval: pays }) : t("billing.stays", { plan }));
+      else if (end) toast(onlyPay ? t("billing.payFrom", { interval: pays, day: end }) : t("billing.from", { plan, day: end }));
+      else toast(onlyPay ? t("billing.payNext", { interval: pays }) : t("billing.next", { plan }));
       // nothing was paid here: a payment still on its way is waited for from this account on
       if (note?.payment) awaitPayment(account);
     } else awaitSwitch(order);
@@ -575,7 +587,7 @@ export async function render(ctx) {
     } catch (err) {
       if (signal.aborted) return;
       if (order.expected === "now" && mayHaveCharged(err)) {
-        toastError(err, "Not confirmed yet");
+        toastError(err, t("billing.notYet"));
         awaitSwitch(order);
       } else {
         const moved = await catchUp(err);
@@ -593,22 +605,22 @@ export async function render(ctx) {
     if (ask && !sure(btn, "", ask)) return;
     setChanging(true);
     const keep = body.expected === "keep";
-    await checkout(btn, body, keep ? "Keeping" : ask ? "Switching" : "Opening checkout", (err) => (!keep ? `Still on ${nameOf(account.plan?.id)}` : mayHaveCharged(err) ? "Not confirmed yet" : "Nothing changed"));
+    await checkout(btn, body, t(keep ? "billing.keeping" : ask ? "billing.switching" : "billing.opening"), (err) => (!keep ? t("billing.stillOn", { plan: nameOf(account.plan?.id) }) : t(mayHaveCharged(err) ? "billing.notYet" : "billing.unchanged")));
     setChanging(false);
   };
 
   const openPortal = async (btn) => {
-    setBusy(btn, true, "Opening");
+    setBusy(btn, true, t("doing.opening"));
     try {
       const res = await api("/v1/billing/portal", { method: "POST" });
       if (signal.aborted) return;
       const url = safeUrl(res?.url);
-      if (!url) throw new Error("The server sent a portal address that is not valid.");
+      if (!url) throw new Error(t("billing.badPortal"));
       location.assign(url);
       return;
     } catch (err) {
       if (signal.aborted) return;
-      toastError(err, "Didn’t open");
+      toastError(err, t("oops.open"));
     }
     if (btn.isConnected) setBusy(btn, false);
   };
@@ -645,7 +657,7 @@ export async function render(ctx) {
     const used = Math.max(Number(account.seats?.used) || 0, 0);
     input.value = String(Math.min(Math.max(now + by, used), MAX_SEATS));
     syncSeats();
-    announce(plural(Number(input.value), "seat"));
+    announce(t("billing.countSeats", { n: Number(input.value) }));
   }
 
   const paintSeats = (error = null) => {
@@ -669,10 +681,10 @@ export async function render(ctx) {
     const { more, diff, body } = seatChange(account, state.seats);
     // from the field too, so that Enter held down there is no answer either
     submit.focus({ preventScroll: true });
-    if (!sure(submit, "", more ? "Charge the card now?" : "Sure?")) return;
-    setBusy(submit, true, more ? "Adding" : "Removing");
+    if (!sure(submit, "", t(more ? "billing.charge" : "sure.ask"))) return;
+    setBusy(submit, true, t(more ? "doing.adding" : "doing.removing"));
     setChanging(true);
-    const changed = `${plural(diff, "seat")} ${more ? "added" : "removed"}`;
+    const changed = t(more ? "billing.added" : "billing.removed", { n: diff });
     try {
       const res = await api("/v1/billing/seats", { method: "POST", body });
       if (signal.aborted) return;
@@ -689,8 +701,8 @@ export async function render(ctx) {
       if (more && mayHaveCharged(err)) {
         seatValue = null;
         paintSeats();
-        toastError(err, "Not confirmed yet");
-        awaitConfirmation(`Adding ${plural(diff, "seat")}`, () => changed, (now) => boughtSeats(now) === state.seats);
+        toastError(err, t("billing.notYet"));
+        awaitConfirmation(t("billing.adding", { n: diff }), () => changed, (now) => boughtSeats(now) === state.seats);
         return;
       }
       await catchUp(err);
@@ -699,7 +711,7 @@ export async function render(ctx) {
       paintSeats(err);
       const field = at(`#${seatInputId}`);
       if (field) field.focus();
-      else toastError(err, "Seats didn’t change");
+      else toastError(err, t("billing.seatsSame"));
       return;
     } finally {
       setChanging(false);
@@ -722,7 +734,7 @@ export async function render(ctx) {
         paintLook();
       } else if (step) stepSeats(Number(step));
       else if (action === "plan") choosePlan(btn, product, pays);
-      else if (action === "pack") checkout(btn, { product }, "", () => "Checkout didn’t open");
+      else if (action === "pack") checkout(btn, { product }, "", () => t("billing.notOpened"));
       else if (action === "portal") openPortal(btn);
       else if (action === "check") note?.again?.();
     },
@@ -747,6 +759,6 @@ export async function render(ctx) {
   if (!returnedFromCheckout) return;
   // the account as it was when the browser left for Polar, or else as it is on the way back
   const before = left || account;
-  if (billingChanged(before, account)) toast("Payment confirmed");
+  if (billingChanged(before, account)) toast(t("billing.confirmed"));
   else awaitPayment(before);
 }
