@@ -5,7 +5,7 @@ name: Tests
 on:
   pull_request:
   push:
-    branches: [main, claude/beautiful-archimedes-fgo6dp]
+    branches: [main]
 
 permissions:
   contents: read
