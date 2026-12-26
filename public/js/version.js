@@ -53,6 +53,9 @@ export const isThere = (patience = PATIENCE) =>
 /** Whether another version than this tab's is live. The server is asked when it has not said so lately. */
 export const isOutdated = async () => (Date.now() - heardAt <= RECENT || (await isThere())) && live !== VERSION;
 
+/** Whether another version was live when the server last said something. */
+export const hasPassed = () => live !== VERSION;
+
 /** Loads the tab anew, and says whether it does: not a young one, nor while something is being stored. */
 export function renew() {
   if (performance.now() < YOUNG || isStoring()) return false;

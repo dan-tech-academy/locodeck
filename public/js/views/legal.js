@@ -5,8 +5,9 @@ import { dateLocale, formatter, language, rich, t } from "../i18n.js";
 import { BASE } from "../languages.js";
 import { getAuthConfig } from "../session.js";
 import { githubButton, siteFoot, siteTop } from "../site.js";
-import { html, on } from "../ui/dom.js";
+import { html, on, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
+import { enter, retell } from "../ui/motion.js";
 import { wave } from "../ui/look.js";
 
 // the day each was last changed, as the sitemap writes it
@@ -141,11 +142,12 @@ export async function render(ctx) {
     const hero = root.querySelector("[data-who]");
     hero.className = `hero who l-${palette}`;
     hero.querySelector(".wave").style.setProperty("--level", level);
-    root.querySelector("[data-note]").textContent = note;
+    retell(root.querySelector("[data-note]"), note);
     for (const b of root.querySelectorAll("[data-viewer]")) b.setAttribute("aria-pressed", String(b === pressed));
     root.querySelectorAll(".datum").forEach((li, i) => {
+      if (li.classList.contains("is-seen") === sees[i]) return;
       li.classList.toggle("is-seen", sees[i]);
-      li.querySelector("[data-eye]").innerHTML = String(eye(sees[i]));
+      enter(setHtml(li.querySelector("[data-eye]"), eye(sees[i])).firstElementChild, "pop");
       li.querySelector("[data-says]").textContent = says(sees[i]);
     });
   }, { signal });

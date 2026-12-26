@@ -2,13 +2,14 @@
 // of your app from one script, anything else from one call. Every line is made from this instance's
 // address and the project chosen, so it runs as it stands, and does only what whoever reads it may do
 // there. Below them: tokens, and what is signed in.
-import { api, authFetch, enc } from "../api.js";
+import { api, authFetch, enc, projectPath } from "../api.js";
 import { t } from "../i18n.js";
-import { getProject, lastProject, listProjects } from "../session.js";
+import { ask, follow, isKept, isSince, keep, patch, read } from "../store.js";
 import { navigate, setPath, setQuery } from "../router.js";
-import { esc, fmtDay, hostOf, html, raw, setHtml } from "../ui/dom.js";
+import { esc, fmtDay, hostOf, html, raw, setHtml, setNew } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personLook } from "../ui/look.js";
+import { flip, play } from "../ui/motion.js";
 import { openMenu } from "../ui/menu.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, codeBlock, copyText, errorBox, fieldError, highlight, pageBar, setBusy, showErrorBox, sure } from "../ui/widgets.js";
@@ -16,7 +17,7 @@ import { agentSetupPrompt } from "../agent-prompt.js";
 import { cliInstall, cliLines, mcpApps, restCurl, sdkSnippet } from "../snippets.js";
 import { watchForStrings } from "./agent-setup.js";
 import { ageLine, freshSecret, makerForm, owned, ownedTile, scopeIcons } from "./owned.js";
-import { exampleFacts } from "./shared.js";
+import { exampleFacts, exampleNeeds, isSameProject, projectAtHand } from "./shared.js";
 import { may, writable } from "../rights.js";
 import { twinId } from "../team.js";
 
@@ -174,6 +175,18 @@ const WAY = { agent: agentWay, cli: cliWay, app: appWay, api: apiWay };
 
 // ---------- the page ----------
 
+const [PROJECTS, TOKENS, GRANTS] = ["/v1/projects", "/v1/auth/tokens", "/v1/oauth/grants"];
+// what an agent can do, which takes a POST to read
+const TOOLS = "/mcp#tools";
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = async ({ query }) => {
+  // these do not have to wait for the project
+  Promise.allSettled([TOKENS, GRANTS].map((path) => isKept(path) || ask(path)));
+  const at = projectAtHand((await read(PROJECTS)).data, query.get("project"));
+  return [PROJECTS, ...(at ? await exampleNeeds(at.slug) : []), TOKENS, GRANTS];
+};
+
 export async function render(ctx) {
   const { signal } = ctx;
   const tab = ctx.params.tab || "";
@@ -201,7 +214,7 @@ export async function render(ctx) {
     facts: null,
     app: 0,
     asked: null,
-    tools: null,
+    tools: isKept(TOOLS) ? await read(TOOLS) : null,
     showTools: false,
     os: /Win/.test(navigator.platform || "") ? "windows" : "unix",
     cmd: "pull",
@@ -219,23 +232,28 @@ export async function render(ctx) {
     if (s.showTools && s.toolsError) showErrorBox(box.querySelector(".oops"), s.toolsError);
   };
   const loadTools = () => {
-    if (s.tools || s.toolsLoading) return;
+    if (s.toolsLoading || isSince(TOOLS, ctx.since)) return;
     s.toolsLoading = true;
     s.toolsError = null;
     fetchTools(signal)
       .then(
         (tools) => {
+          keep(TOOLS, tools);
+          if (JSON.stringify(tools) === JSON.stringify(s.tools)) return;
           s.tools = tools;
+          if (s.showTools) paintTalk();
           const count = at("[data-tools] [data-count]");
           if (count) count.textContent = t("connect.countTools", { n: tools.length });
         },
         (err) => {
+          // what is on show still tells what it told
+          if (signal.aborted || s.tools) return;
           s.toolsError = err;
+          if (s.showTools) paintTalk();
         },
       )
       .finally(() => {
         s.toolsLoading = false;
-        if (!signal.aborted && s.showTools) paintTalk();
       });
   };
   const listen = () => {
@@ -249,8 +267,13 @@ export async function render(ctx) {
     loadTools();
     listen();
   };
+  // The same way with something else in it: what is in it does not come in once more.
+  const paintInPlace = () => {
+    paintWay();
+    for (const a of at("[data-way]").getAnimations({ subtree: true })) if (a.effect.getComputedTiming().endTime !== Infinity) a.finish();
+  };
   const paintBar = () => {
-    setHtml(
+    setNew(
       at("[data-bar]"),
       pageBar({
         title: t("shell.connect"),
@@ -261,32 +284,59 @@ export async function render(ctx) {
   };
 
   // someone whose seat is suspended cannot open the project, so its lines would not work either
-  const projects = (await listProjects()).filter((p) => !p.suspended);
-  if (signal.aborted) return;
+  const readProjects = async () => (await read(PROJECTS, { signal })).data.filter((p) => !p.suspended);
+  let projects = await readProjects();
+  // the project `slug` as it is kept, or else from the server, and what the lines are filled with
+  const readFacts = async (slug) => {
+    const project = slug ? await read(projectPath(slug), { signal }) : null;
+    const facts = await exampleFacts(project, signal);
+    // a line that writes names a language that this person writes in
+    const theirs = project ? writable(project.access, project.languages) : [];
+    if (theirs.length && !theirs.some((l) => l.tag === facts.lang)) facts.lang = (theirs.find((l) => !l.is_base) || theirs[0]).tag;
+    return { project, facts };
+  };
+  const take = (next) => {
+    Object.assign(s, next);
+    if (!s.can(TAKES[s.way] || "view")) s.way = "agent";
+    if (!s.can(TAKES[s.cmd] || "view")) s.cmd = "pull";
+    paintBar();
+  };
   // The project picked last is the one that shows, however late an earlier one arrives. True once it
   // is on the page.
   let picks = 0;
   const choose = async (slug) => {
     const mine = ++picks;
+    let next;
     try {
-      const project = slug ? await getProject(slug, { force: true }) : null;
-      const facts = await exampleFacts(project, signal);
-      if (signal.aborted || mine !== picks) return false;
-      // a line that writes names a language that this person writes in
-      const theirs = project ? writable(project.access, project.languages) : [];
-      if (theirs.length && !theirs.some((l) => l.tag === facts.lang)) facts.lang = (theirs.find((l) => !l.is_base) || theirs[0]).tag;
-      Object.assign(s, { project, facts, asked: null, answer: "" });
-      if (!s.can(TAKES[s.way] || "view")) s.way = "agent";
-      if (!s.can(TAKES[s.cmd] || "view")) s.cmd = "pull";
+      next = await readFacts(slug);
     } catch (err) {
       if (mine === picks) throw err;
       return false;
     }
-    paintBar();
-    paintWay();
+    if (signal.aborted || mine !== picks) return false;
+    const isFirst = !s.facts;
+    take({ ...next, asked: null, answer: "" });
+    if (isFirst) paintWay();
+    else paintInPlace();
     return true;
   };
-  const wanted = [ctx.query.get("project"), lastProject(), projects[0]?.slug].find((slug) => projects.some((p) => p.slug === slug));
+  // The project on the page as it is known by now. What somebody is at in its way in stays as it is.
+  const refill = async () => {
+    const mine = picks;
+    const next = await readFacts(s.project?.slug);
+    if (signal.aborted || mine !== picks) return;
+    const same = JSON.stringify(next.facts) === JSON.stringify(s.facts) && (next.project === s.project || isSameProject(next.project, s.project));
+    take(next);
+    const box = at("[data-way]");
+    if (same || box.contains(document.activeElement)) return;
+    paintInPlace();
+  };
+  // Asks again for a project that was picked here, which was on show as it was kept.
+  const askAgain = async (slug) => {
+    const old = (await exampleNeeds(slug)).filter((path) => !isSince(path, ctx.since));
+    const news = await Promise.all(old.map((path) => ask(path).catch(() => false)));
+    if (news.some(Boolean) && !signal.aborted && s.project.slug === slug) await refill();
+  };
 
   ctx.root.addEventListener(
     "click",
@@ -299,6 +349,7 @@ export async function render(ctx) {
         setPath(`/developers${WAYS.find((w) => w.id === d.go).path}`);
         for (const b of ctx.root.querySelectorAll("[data-go]")) b.setAttribute("aria-pressed", String(b === btn));
         paintWay();
+        play(at("[data-way]").firstElementChild, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" });
       } else if (btn.matches("[data-projects]")) {
         openMenu(btn, {
           label: t("word.project"),
@@ -312,10 +363,13 @@ export async function render(ctx) {
             current: p.slug === s.project.slug,
             onSelect: () => {
               setQuery({ project: p.slug });
-              choose(p.slug).then(
-                (shown) => shown && at("[data-projects]").focus(),
-                (err) => !signal.aborted && toastError(err, t("oops.open")),
-              );
+              choose(p.slug)
+                .then((shown) => {
+                  if (!shown) return;
+                  at("[data-projects]").focus();
+                  return askAgain(p.slug);
+                })
+                .catch((err) => !signal.aborted && toastError(err, t("oops.open")));
             },
           })),
         });
@@ -347,7 +401,7 @@ export async function render(ctx) {
         announce(t("connect.promptCopied"));
       } else if (d.os) {
         s.os = d.os;
-        paintWay();
+        paintInPlace();
         at(`[data-os="${s.os}"]`).focus({ preventScroll: true });
       } else if (d.cmd) {
         s.cmd = d.cmd;
@@ -439,12 +493,13 @@ export async function render(ctx) {
     sessions.sort((a, b) => Number(Boolean(b.here)) - Number(Boolean(a.here)) || String(b.at).localeCompare(String(a.at)));
     const rows = [...apps, ...sessions];
     const shown = signed.all ? rows : rows.slice(0, Math.max(MAX_SIGNED, apps.length + 1));
-    setHtml(
-      signedList,
-      html`<ul>${shown.map(
-        (r) => html`<li data-id="${r.id}"><span class="shape s-${r.look.shape} l-${r.look.palette}" aria-hidden="true">${icon(r.glyph)}</span><span class="grow"><b class="truncate">${r.name}</b><span class="t-label">${r.line}</span></span>${r.scopes ? scopeIcons(r.scopes) : ""}${r.here ? chip(t("connect.thisOne"), "good") : html`<button type="button" class="btn btn--text" data-end aria-label="${r.says}"><span data-word>${r.word}</span></button>`}</li>`,
-      )}</ul>${shown.length < rows.length ? html`<button type="button" class="btn" data-all>${t("connect.showAll", { n: rows.length })}</button>` : ""}`,
-    );
+    const lines = () => signedList.querySelectorAll("li");
+    const markup = html`<ul>${shown.map(
+      (r) => html`<li data-id="${r.id}"><span class="shape s-${r.look.shape} l-${r.look.palette}" aria-hidden="true">${icon(r.glyph)}</span><span class="grow"><b class="truncate">${r.name}</b><span class="t-label">${r.line}</span></span>${r.scopes ? scopeIcons(r.scopes) : ""}${r.here ? chip(t("connect.thisOne"), "good") : html`<button type="button" class="btn btn--text" data-end aria-label="${r.says}"><span data-word>${r.word}</span></button>`}</li>`,
+    )}</ul>${shown.length < rows.length ? html`<button type="button" class="btn" data-all>${t("connect.showAll", { n: rows.length })}</button>` : ""}`;
+    // one that signs out leaves, and the others close the gap
+    if (lines().length) flip(lines, () => setNew(signedList, markup), { inside: signedList });
+    else setNew(signedList, markup);
   };
   const failSigned = (err) => {
     if (signal.aborted || err?.name === "AbortError") return;
@@ -453,9 +508,14 @@ export async function render(ctx) {
   };
   const loadSigned = () =>
     Promise.all([
-      api("/v1/oauth/grants", { signal }).then((res) => {
-        signed.grants = res.data || [];
-      }),
+      follow(
+        GRANTS,
+        (res) => {
+          signed.grants = res.data || [];
+          paintSigned();
+        },
+        { signal, since: ctx.since },
+      ),
       // its error shows in the tile of tokens; here only the log-ins are missing
       signed.sessions || tokens.load().then(() => {
         if (!signed.sessions) throw new Error(t("connect.noLogIns"));
@@ -464,7 +524,7 @@ export async function render(ctx) {
 
   const tokens = owned(at('[data-owned="tokens"]'), {
     signal,
-    path: "/v1/auth/tokens",
+    path: TOKENS,
     only: (t) => !isSession(t),
     form: () =>
       makerForm({
@@ -510,7 +570,8 @@ export async function render(ctx) {
       setBusy(btn, true);
       try {
         if (kind === "app") {
-          await api(`/v1/oauth/grants/${enc(id)}`, { method: "DELETE" });
+          await api(`${GRANTS}/${enc(id)}`, { method: "DELETE" });
+          patch(GRANTS, (kept) => ({ ...kept, data: kept.data.filter((g) => g.id !== id) }), null, ctx);
           signed.grants = signed.grants.filter((g) => g.id !== id);
           if (!signal.aborted) paintSigned();
         } else await tokens.remove(id);
@@ -524,8 +585,16 @@ export async function render(ctx) {
     { signal },
   );
 
+  ctx.renew = async () => {
+    projects = await readProjects();
+    // another project is the one at hand now
+    if (s.project ? !projects.some((p) => p.slug === s.project.slug) : projects.length) return false;
+    await Promise.all([refill(), tokens.load(), loadSigned()]);
+    return true;
+  };
+
   const lists = loadSigned();
-  await choose(wanted);
+  await choose(projectAtHand(projects, ctx.query.get("project"))?.slug);
   if (!link?.[1] || signal.aborted) return;
   // from the CLI: straight to the tile it names, once it has its rows
   await lists;

@@ -2,13 +2,14 @@
 // shown what it is, or from a coding agent.
 import { api, projectPath } from "../api.js";
 import { t } from "../i18n.js";
-import { html, setHtml } from "../ui/dom.js";
+import { html } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
+import { enter } from "../ui/motion.js";
 import { chip, errorBox, showErrorBox } from "../ui/widgets.js";
 import { languageOffers } from "./shared.js";
 import { agentSetupDialog } from "./agent-setup.js";
-import { KINDS, fileInput, fileLook, importFile, languageInName, leftOutNote, staysOut } from "./file-in.js";
+import { KINDS, fileInput, fileLook, importFile, land, languageInName, leftOutNote, pour, staysOut } from "./file-in.js";
 
 export const bring = () => html`<section class="bring" aria-label="${t("bring.label")}">
     <div class="tile tile--lang l-peri in" style="--n: 0" data-bring="file"></div>
@@ -31,7 +32,7 @@ const partly = (sum, others, shut) =>
 export function wireBring(root, slug, { languages, others: shut = [], mayAdd = true, signal, onKeys }) {
   const tile = root.querySelector('[data-bring="file"]');
   let busy = false;
-  const paint = (markup) => setHtml(tile, markup);
+  const paint = (markup) => pour(tile, markup);
   // a name can tell a language that the project does not have, also one much like one it has (zh-CN beside
   // zh-Hans, en-GB beside en-US): which of them it is for is not ours to say
   const offer = (name) => {
@@ -72,6 +73,7 @@ export function wireBring(root, slug, { languages, others: shut = [], mayAdd = t
       // what the project has no place for is said before the page moves on
       if ((!sum.left_out.length && !others.length) || !tile.isConnected) return onKeys(sum.total_entries);
       paint(partly(sum, others, shut));
+      enter(tile.querySelector(".shape"), "pop");
       tile.querySelector("h2").focus({ preventScroll: true });
       tile.querySelector("[data-on]").addEventListener("click", () => onKeys(sum.total_entries));
     } catch (err) {
@@ -82,11 +84,12 @@ export function wireBring(root, slug, { languages, others: shut = [], mayAdd = t
       showErrorBox(tile.querySelector(".oops"), err);
     }
   };
-  const take = async (given) => {
+  const take = async (given, drop = null) => {
     if (!given || busy) return;
     look.drop();
     tile.querySelector("[data-look]")?.remove();
     const looked = look.take(given);
+    land(tile.querySelector("h2"), drop);
     tile.querySelector("h2").focus({ preventScroll: true });
     await looked;
     if (look.file !== given || signal.aborted || !document.activeElement.matches("[data-bring] h2")) return;
@@ -117,7 +120,7 @@ export function wireBring(root, slug, { languages, others: shut = [], mayAdd = t
     "drop",
     (e) => {
       over(false)(e);
-      if (tile.isConnected) take(e.dataTransfer?.files?.[0]);
+      if (tile.isConnected) take(e.dataTransfer?.files?.[0], e);
     },
     { signal },
   );

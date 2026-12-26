@@ -101,10 +101,24 @@ body {
 
 .noscript { padding: var(--pad); font-size: 1.25rem; font-weight: 600; }
 
+/* ---------- from one document to the next ----------
+ * The page that goes is a picture over the one that comes, which nobody can press and which fades. It has a name only
+ * then (index.html, which asks for all this), and the page that comes has none: a page that is a picture itself takes no press. */
+
+:root { view-transition-name: none; }
+::view-transition { pointer-events: none; }
+::view-transition-old(gone) { animation: page-out var(--t-out) var(--fade) both; }
+@keyframes page-out { to { opacity: 0; } }
+/* as long as the content of the page takes to come in */
+::view-transition-group(gone) { animation: page-stay var(--t-page); }
+@keyframes page-stay { from, to { opacity: 1; } }
+@keyframes page-in { from { transform: translateY(16px); } }
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after {
+  *::after,
+  *::backdrop {
     animation-duration: 0.01ms !important;
     animation-delay: 0s !important;
     animation-iteration-count: 1 !important;

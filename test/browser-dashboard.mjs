@@ -48,10 +48,11 @@ export async function newWorld(texts, { name = "trip", languages = ["vi", "ja"] 
 /**
  * A page of the dashboard, at `path` of the project or, when that begins with "#", at that address. `language`
  * is what the browser asks for. `mayFail` is for a test that breaks something the page then complains about;
- * a text that is not there or lacks a value (public/js/i18n.js) is wrong in any of them.
+ * a text that is not there or lacks a value (public/js/i18n.js) is wrong in any of them. Nothing moves, unless
+ * the test is about `motion`.
  */
-export async function open(user, slug, path, { width = 1280, height = 900, touch = false, language = "en-US", mayFail = false, before = () => {} } = {}) {
-  const context = await browser.newContext({ locale: language, viewport: { width, height }, reducedMotion: "reduce", serviceWorkers: "block", hasTouch: touch, isMobile: touch, acceptDownloads: true });
+export async function open(user, slug, path, { width = 1280, height = 900, touch = false, language = "en-US", mayFail = false, motion = false, before = () => {} } = {}) {
+  const context = await browser.newContext({ locale: language, viewport: { width, height }, reducedMotion: motion ? "no-preference" : "reduce", serviceWorkers: "block", hasTouch: touch, isMobile: touch, acceptDownloads: true });
   await context.addInitScript((token) => token && localStorage.setItem("locodeck_token", token), user.token);
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
@@ -65,7 +66,8 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
   await page.goto(`${BASE}/${path.startsWith("#") ? path : `#/p/${slug}${path}`}`);
   if (path.startsWith("/translations")) await page.locator(".srow[data-id] :is(.cell, .src__text), .state").first().waitFor();
   const plain = (text) => text.replace(/\s+/g, " ").trim();
-  const row = (key) => page.locator(`.srow[data-id]:has([role="checkbox"][aria-label="${key}"])`);
+  // the pictures of what just left the page (ui/motion.js) are no part of it
+  const row = (key) => page.locator(`.srow[data-id]:not(.ghosts *):has([role="checkbox"][aria-label="${key}"])`);
   const self = {
     page,
     asked,
@@ -75,13 +77,13 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
     // the text of a string in a language, open to be written
     write: async (key, tag) => {
       await row(key).locator(`[data-nav="${tag === "en" ? "text" : tag}"]`).click();
-      const box = page.locator(".cell--open");
+      const box = page.locator(".cell--open:not(.ghosts *)");
       await box.locator("textarea").waitFor();
       return box;
     },
-    // the newest message, once it says this
+    // the newest message, once it says this; the picture of one that makes room is none
     message: async (says) => {
-      const toast = page.locator(".toast:not(.is-leaving)").filter({ hasText: says }).last();
+      const toast = page.locator("body > .toasts .toast:not(.is-leaving)").filter({ hasText: says }).last();
       await toast.waitFor();
       return plain(await toast.innerText());
     },
@@ -121,6 +123,8 @@ export const tooSmall = (page) =>
   page.evaluate(async () => {
     // what still opens has not its size yet
     await Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {})));
+    // and the last of it shows with the next frame
+    await new Promise((shown) => requestAnimationFrame(() => requestAnimationFrame(shown)));
     const wrong = [];
     if (document.documentElement.scrollWidth > innerWidth) wrong.push(`the page is ${document.documentElement.scrollWidth} px wide`);
     for (const node of document.querySelectorAll(".page :is(button, a[href], label:has(input[type=radio])), .surface button")) {

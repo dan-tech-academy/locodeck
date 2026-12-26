@@ -2,15 +2,15 @@
 // press is stored at once.
 import { api, enc, projectPath } from "../api.js";
 import { t } from "../i18n.js";
-import { invalidateProject } from "../session.js";
+import { patch } from "../store.js";
+import { send } from "../writes.js";
 import { html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
-import { toastError } from "../ui/toast.js";
 import { announce } from "../ui/widgets.js";
 import { CHECKS, checkName, severityIcon } from "./findings.js";
-import { langName, languageName, sameAsTag } from "./shared.js";
+import { langName, languageName, notStored, sameAsTag } from "./shared.js";
 
 const level = (id, name, icon) => ({
   id,
@@ -81,33 +81,35 @@ export function wireChecks(tile, { project, signal }) {
 
   // One request after the other, so that of two quick presses the last one counts. When it fails, the level
   // that the server is known to have comes back, not one that was pressed before and failed as well.
-  let sending = Promise.resolve();
+  let waiting = 0;
   const known = new Map();
-  const set = (code, level) => {
-    const [mine, target] = [scope, held()];
-    const put = (is) => (is === undefined ? delete target[code] : (target[code] = is));
+  const set = async (code, level) => {
+    const [tag, target] = [scope?.tag ?? "", held()];
+    const put = (checks, is) => (is === undefined ? delete checks[code] : (checks[code] = is));
     const now = level === null ? undefined : level;
-    const id = `${mine?.tag || ""} ${code}`;
+    const id = `${tag} ${code}`;
     if (!known.has(id)) known.set(id, { level: target[code], presses: 0 });
     const last = known.get(id);
     const press = (last.presses += 1);
-    put(now);
+    put(target, now);
     paint();
-    const path = mine ? `/languages/${enc(mine.tag)}` : "";
-    sending = sending.then(async () => {
-      try {
-        await api(projectPath(slug, path), { method: "PATCH", body: { checks: { [code]: level } } });
-        last.level = now;
-        invalidateProject(slug);
-      } catch (err) {
-        // what was pressed after this stays
-        if (press === last.presses) put(last.level);
-        if (signal.aborted && !err.told) return;
-        toastError(err, t("checkRules.failed", { check: checkName(code) }));
-        if (!signal.aborted) paint();
-      }
-    });
-    return sending;
+    waiting += 1;
+    const path = tag ? `/languages/${enc(tag)}` : "";
+    const sent = send(["checks", slug], () => api(projectPath(slug, path), { method: "PATCH", body: { checks: { [code]: level } } }));
+    patch(projectPath(slug), (kept) => {
+      const of = tag ? kept.languages.find((l) => l.tag === tag) : kept;
+      if (of) put((of.checks ||= {}), now);
+    }, sent);
+    try {
+      await sent;
+      last.level = now;
+    } catch (err) {
+      // what was pressed after this stays
+      if (press === last.presses) put(target, last.level);
+      notStored(err, t("checkRules.failed", { check: checkName(code) }), signal);
+      if (!signal.aborted) paint();
+    }
+    waiting -= 1;
   };
 
   const show = (language) => {
@@ -147,4 +149,14 @@ export function wireChecks(tile, { project, signal }) {
     }
   });
   paint();
+  return {
+    /** What the server says of them now, unless something is on its way. */
+    renew(now) {
+      if (waiting) return;
+      project = now;
+      scope = scope && (project.languages.find((l) => l.tag === scope.tag) ?? null);
+      known.clear();
+      paint();
+    },
+  };
 }

@@ -5,7 +5,7 @@ import { rich, t } from "../i18n.js";
 import { navigate } from "../router.js";
 import { clearSession, getAuthConfig } from "../session.js";
 import { html } from "../ui/dom.js";
-import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
+import { errorBox, refuse, setBusy, showErrorBox } from "../ui/widgets.js";
 import { toast } from "../ui/toast.js";
 import { emailField, emailProblem, fieldError, legalLinks, markField, markPage, newPasswordProblem, passwordField, sayPage, typed, wirePassword } from "./auth.js";
 
@@ -53,7 +53,7 @@ export async function render(ctx) {
           if (err.details?.field === "password") {
             markField(form, password, err.message);
             password.focus();
-          } else showErrorBox(form.querySelector("[data-form-error]"), err);
+          } else refuse(form.querySelector("[data-form-error]"), err);
         }
       },
       { signal: ctx.signal },
@@ -109,7 +109,7 @@ export async function render(ctx) {
         if (err.details?.field === "email") {
           markField(form, email, err.message);
           email.focus();
-        } else showErrorBox(form.querySelector("[data-form-error]"), err);
+        } else refuse(form.querySelector("[data-form-error]"), err);
       }
     },
     { signal: ctx.signal },

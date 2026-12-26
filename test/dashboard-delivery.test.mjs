@@ -550,7 +550,7 @@ test("sites are added, taken off and brought back", { skip: SKIP, timeout: 60_00
   await field.fill("localhost:3000");
   await add.last().click();
   await tile.getByText("http://localhost:3000", { exact: true }).waitFor();
-  assert.deepEqual(await sites(), ["http://localhost:3000", "https://shop.example"]);
+  assert.deepEqual(await until(sites, (now) => now.length === 2), ["http://localhost:3000", "https://shop.example"]);
 
   await tile.getByRole("button", { name: "Remove localhost:3000" }).click();
   await s.message("localhost:3000 is off the list");
@@ -558,7 +558,7 @@ test("sites are added, taken off and brought back", { skip: SKIP, timeout: 60_00
   assert.equal(await s.focused(), "Remove shop.example", "the next one, for whoever goes on");
   await s.page.locator(".toast [data-toast-action]").last().click();
   await tile.getByText("http://localhost:3000", { exact: true }).waitFor();
-  assert.deepEqual(await sites(), ["http://localhost:3000", "https://shop.example"]);
+  assert.deepEqual(await until(sites, (now) => now.length === 2), ["http://localhost:3000", "https://shop.example"]);
   await s.close();
 });
 

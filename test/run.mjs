@@ -167,12 +167,12 @@ function inPart(name) {
 // written), which would fail the calls of the other suites, so it runs after them. The writes suite adds
 // triggers to the database; it runs last, so no other suite's writes meet them. Each group has a server and a
 // database of its own, since all suites together write more rows than an instance may in a day. These need no server:
-// auto-translate, checks-api, context-api, dashboard, error-texts, file-formats, formats, frontier, icu, memory-api, memory-core, mobile-formats, near,
+// auto-translate, checks-api, context-api, dashboard, error-texts, file-formats, formats, frontier, icu, kept-pages, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, react-package, status, texts, translate, turnstile.
-const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "error-texts", "file-formats", "format-routes", "formats", "frontier", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-languages", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "texts", "translate", "trash", "turnstile"];
-const oneByOne = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"];
+const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "error-texts", "file-formats", "format-routes", "formats", "frontier", "icu", "kept-pages", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-languages", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "texts", "translate", "trash", "turnstile"];
+const oneByOne = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-strings", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"];
 // on the server with billing on, which is described where it starts
-const withBilling = ["plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
+const withBilling = ["plans", "billing", "seats", "account-billing", "plan-page", "public-pages", "public-motion"];
 const alone = [...oneByOne, "limits", "writes", ...withBilling];
 const runs = chosen([parallel, oneByOne, ["limits"], ["writes"]]);
 let status = 0;
@@ -196,8 +196,9 @@ for (const names of runs) {
 // The plans suite sets accounts' plans and balances in the database and runs the hourly cron,
 // which recounts every account's words; the billing and seats suites change plans and seats through
 // Polar's webhooks, each serving the Polar stand-in on the same port, and so does the suite that
-// deletes accounts that pay. The plan-page suite opens the dashboard in a browser, and the public-pages
-// suite reads the pages that search engines read, with the prices that the stand-in has. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
+// deletes accounts that pay. The plan-page suite opens the dashboard in a browser, the public-pages
+// suite reads the pages that search engines read, with the prices that the stand-in has, and the public-motion suite goes from one of them to the
+// next. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
 const billingRuns = chosen(withBilling.map((name) => [name]));
 const billing = billingRuns.length ? startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS }) : null;

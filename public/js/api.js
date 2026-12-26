@@ -7,6 +7,7 @@ import { request } from "./version.js";
 const TOKEN_KEY = "locodeck_token";
 let unauthorizedHandler = null;
 let refusedHandler = null;
+let writtenHandler = null;
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY) || "";
@@ -28,6 +29,11 @@ export function onUnauthorized(fn) {
 // means that the page is drawn again and says it: the error is `told` then, and toasts leave it out.
 export function onRefused(fn) {
   refusedHandler = fn;
+}
+
+// Called with the path of each write that the API took. What was read before may be out of date then.
+export function onWritten(fn) {
+  writtenHandler = fn;
 }
 
 export class ApiError extends Error {
@@ -80,11 +86,15 @@ async function send(path, init) {
 async function ask(path, { headers, ...init } = {}) {
   const token = getToken();
   const res = await send(path, { ...init, headers: authHeaders(headers) });
-  if (res.ok) return res;
+  const isWrite = (init.method || "GET") !== "GET";
+  if (res.ok) {
+    if (isWrite) writtenHandler?.(path);
+    return res;
+  }
   const err = await toError(res, token);
   // Only a write: a page that is drawn again reads, and a refusal of that would draw it once more.
   const slug = /^\/v1\/projects\/([^/?]+)/.exec(path)?.[1];
-  if (isRefused(err) && slug && (init.method || "GET") !== "GET" && token === getToken()) err.told = refusedHandler?.(err, decodeURIComponent(slug)) === true;
+  if (isRefused(err) && slug && isWrite && token === getToken()) err.told = refusedHandler?.(err, decodeURIComponent(slug)) === true;
   throw err;
 }
 

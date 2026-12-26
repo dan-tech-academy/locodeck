@@ -5,6 +5,7 @@ import { api, enc, isRefused, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
 import { takenBack } from "../session.js";
+import { setName } from "../strings.js";
 import { nameSaid } from "../team.js";
 import { html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -71,26 +72,37 @@ async function takeBack(slug, id, step) {
     sum.undone += res.undone;
     sum.kept += res.kept;
     sum.renamed.push(...(res.renamed || []));
+    for (const string of res.renamed || []) setName(string.id, string);
     cursor = res.next_cursor;
     if (!cursor) return sum;
     step(sum.undone + sum.kept);
   }
 }
 
+/** The same for one string that was deleted by an action that nobody here knows the id of. */
+export async function fromTrash(slug, id) {
+  const { restored, missing } = await api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids: [id] } });
+  for (const string of restored) setName(id, string);
+  return { undone: restored.length, kept: missing.length, renamed: restored.filter((string) => string.renamed_from) };
+}
+
 // the actions that are being taken back now: the message and the list of the last day can both ask for one
 const going = new Set();
 
 /**
- * Takes an action back and says what went back and what stayed. `show({ total }, job)` can show it happen.
+ * Takes an action back and says what went back and what stayed. `operation` can be the promise of one that is on
+ * its way. `show({ total }, job)` can show it happen, and answers with null when there was nothing to take back.
  * The page that is there by then is brought up to date, and `onBack()` runs after that.
  */
 export async function undo({ slug, operation, action, changed = 0, show = (_, job) => job({ step() {} }), onBack = () => {} }) {
   if (going.has(operation)) return;
   going.add(operation);
   try {
-    const sum = await show({ total: changed }, ({ step }) => takeBack(slug, operation, step));
-    const { title, detail } = saysBack(action, sum);
-    toast(title, { type: sum.undone ? "success" : "info", detail, duration: detail ? 9000 : undefined });
+    const sum = await show({ total: changed }, async ({ step }) => takeBack(slug, await operation, step));
+    if (sum) {
+      const { title, detail } = saysBack(action, sum);
+      toast(title, { type: sum.undone ? "success" : "info", detail, duration: detail ? 9000 : undefined });
+    }
   } catch (err) {
     toastError(err, t("undo.failed"));
   } finally {

@@ -2,13 +2,17 @@
 // comment leads to its thread, one about texts that wait to those texts, and one about an invite to the invite.
 //
 // The server counts the texts that wait, which costs it something in a large project. So the number is asked
-// for every few minutes and only while the page can be seen, and the list when somebody opens it.
+// for every few minutes and only while the page can be seen. The newest lines come with it, so the list is there
+// when somebody opens it, and is asked for again behind that.
 import { api, enc, getToken } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { navigate } from "../router.js";
-import { el, fmtNumber, html, setHtml, timeAgo } from "../ui/dom.js";
+import { isKept, patch, read } from "../store.js";
+import { send } from "../writes.js";
+import { el, fmtNumber, html, renewHtml, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, personShape } from "../ui/look.js";
+import { flip, pop } from "../ui/motion.js";
 import { toastError } from "../ui/toast.js";
 import { announce, bones, errorBox, setBusy } from "../ui/widgets.js";
 import { namesIn, projectNames } from "../team.js";
@@ -17,7 +21,7 @@ import { openSurface } from "./surface.js";
 import { byWhom } from "./undo.js";
 
 const EVERY = 5 * 60_000;
-const LINES = 30;
+const FIRST = "/v1/notifications?limit=30";
 // how many languages a list of strings shows side by side
 const MOST_LANGUAGES = 10;
 
@@ -56,14 +60,32 @@ const lineMarkup = (line) => html`<li class="news${line.read_at ? "" : " is-new"
 
 // ---------- the bell ----------
 
-let renew = () => {};
+let [renew, showKept] = [() => {}, () => {}];
 /** What the bell tells has changed, by a setting for example. */
 export const renewBell = () => renew();
 
+// Tells the server which lines are read. Until it knows, those that `isRead` picks are so in what is kept too, and
+// with `all` nothing else counts than the lines that are left there.
+function storeRead(body, isRead, { all = false } = {}) {
+  const sent = send("read", () => api("/v1/notifications/read", { method: "POST", body }));
+  const now = new Date().toISOString();
+  patch(FIRST, (res) => {
+    const marked = res.data.filter((line) => !line.read_at && isRead(line));
+    for (const line of marked) line.read_at = now;
+    res.unread = all ? res.data.filter((line) => !line.read_at).length : Math.max(0, res.unread - marked.length);
+  }, sent);
+  return sent;
+}
+
 /** Somebody saw these comments elsewhere than at the bell, which has nothing new to tell of them then. */
 export async function readComments(ids) {
-  await api("/v1/notifications/read", { method: "POST", body: { ids } });
-  renew();
+  const sent = storeRead({ ids }, (line) => ids.includes(line.id));
+  showKept();
+  try {
+    await sent;
+  } finally {
+    renew();
+  }
 }
 
 export function createBell() {
@@ -92,6 +114,7 @@ export function createBell() {
     const more = known ? n - unread : 0;
     [unread, known] = [n, true];
     paintNumber();
+    if (more > 0) pop(btn.querySelector("b"));
     return more;
   };
 
@@ -106,7 +129,7 @@ export function createBell() {
     askedBy = getToken();
     schedule();
     try {
-      const res = await api("/v1/notifications?unread=1&limit=1");
+      const res = await read(FIRST, { fresh: true });
       if (!running || then !== marks || askedBy !== getToken()) return;
       const more = learn(res.unread);
       if (more > 0) announce(t("bell.fresh", { n: more }));
@@ -120,22 +143,19 @@ export function createBell() {
 
   const find = (sel) => surface.el.querySelector(sel);
   const paint = () => {
-    const had = document.activeElement?.closest?.(".news")?.dataset.id;
-    const at = surface.el.querySelector(".menu__scroll")?.scrollTop || 0;
-    setHtml(
-      find("[data-list]"),
-      lines.length
-        ? html`<div class="menu__scroll"><ul>${lines.map(lineMarkup)}</ul>${cursor ? html`<button type="button" class="btn btn--text btn--sm news__more" data-older><span>${t("bell.older")}</span></button>` : ""}</div>`
-        : html`<p class="menu__empty">${t("bell.nothing")}</p>`,
-    );
-    if (at) find(".menu__scroll").scrollTop = at;
-    if (had) find(`.news[data-id="${CSS.escape(had)}"] .news__go`)?.focus({ preventScroll: true });
+    const list = find("[data-list]");
+    const isHere = Boolean(list.querySelector(".news"));
+    const markup = lines.length
+      ? html`<div class="menu__scroll"><ul>${lines.map(lineMarkup)}</ul>${cursor ? html`<button type="button" class="btn btn--text btn--sm news__more" data-older><span>${t("bell.older")}</span></button>` : ""}</div>`
+      : html`<p class="menu__empty">${t("bell.nothing")}</p>`;
+    if (isHere) flip(() => list.querySelectorAll(".news"), () => renewHtml(list, markup));
+    else setHtml(list, markup);
     find("[data-all]").hidden = !unread;
   };
   const load = async (more = false) => {
     const mine = surface;
     const then = marks;
-    const res = await api(`/v1/notifications?limit=${LINES}${more ? `&cursor=${enc(cursor)}` : ""}`, { signal: mine.signal });
+    const res = more ? await api(`${FIRST}&cursor=${enc(cursor)}`, { signal: mine.signal }) : await read(FIRST, { signal: mine.signal, fresh: true });
     const have = new Set(lines.map((line) => line.id));
     lines = more ? [...lines, ...res.data.filter((line) => !have.has(line.id))] : res.data;
     cursor = res.next_cursor;
@@ -146,18 +166,23 @@ export function createBell() {
     paint();
   };
   const first = async () => {
-    setHtml(find("[data-list]"), bones(3));
+    lines = [];
+    if (isKept(FIRST)) {
+      const res = await read(FIRST);
+      [lines, cursor] = [res.data, res.next_cursor];
+      paint();
+    } else setHtml(find("[data-list]"), bones(3));
     try {
       await load();
     } catch (err) {
-      if (surface && !surface.signal.aborted) {
+      if (surface && !surface.signal.aborted && !lines.length) {
         setHtml(find("[data-list]"), html`${errorBox({ box: true, err })}<button type="button" class="btn btn--text news__more" data-again>${icon("refresh-cw")}<span>${t("do.tryAgain")}</span></button>`);
       }
     }
   };
   // Marks these lines, or everything up to the newest line of the list when none are given: what came after that
   // nobody has seen. It is said at once and put right when it did not work.
-  const read = async (some = null) => {
+  const mark = async (some = null) => {
     const fresh = (some || lines).filter((line) => !line.read_at);
     if (some && !fresh.length) return;
     // texts that wait have no time
@@ -168,8 +193,10 @@ export function createBell() {
     unread = some ? Math.max(0, unread - fresh.length) : 0;
     paintNumber();
     if (surface) paint();
+    const ids = fresh.map((line) => line.id);
     try {
-      await api("/v1/notifications/read", { method: "POST", body: until ? { all: true, until } : { ids: fresh.map((line) => line.id) } });
+      if (until) await storeRead({ all: true, until }, (line) => !line.created_at || line.created_at <= until, { all: true });
+      else await storeRead({ ids }, (line) => ids.includes(line.id));
       marks += 1;
       if (some) return;
       await ask();
@@ -177,6 +204,10 @@ export function createBell() {
     } catch (err) {
       for (const line of fresh) line.read_at = null;
       toastError(err, t("bell.notMarked"));
+      await showKept();
+      // the lines can have been read again meanwhile, as if they had been marked
+      const { data } = await read(FIRST);
+      lines = lines.map((line) => data.find((it) => it.id === line.id) ?? line);
       if (surface) paint();
       ask();
     }
@@ -194,7 +225,7 @@ export function createBell() {
       const link = e.target.closest("a[href]");
       const line = lines.find((it) => it.id === e.target.closest(".news")?.dataset.id);
       if (link) {
-        if (line) read([line]);
+        if (line) mark([line]);
         // a new tab or a download is the browser's
         if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
@@ -207,11 +238,11 @@ export function createBell() {
       if (!pressed) return;
       if ("read" in pressed.dataset) {
         pressed.closest(".news").querySelector(".news__go").focus({ preventScroll: true });
-        read([line]);
+        mark([line]);
         announce(t("bell.read"));
       } else if ("all" in pressed.dataset) {
         surface.el.focus({ preventScroll: true });
-        read();
+        mark();
         announce(t("bell.allRead"));
       } else if ("again" in pressed.dataset) {
         surface.el.focus({ preventScroll: true });
@@ -220,7 +251,11 @@ export function createBell() {
         const last = lines.at(-1).id;
         setBusy(pressed, true);
         load(true).then(
-          () => surface?.el.querySelector(`.news[data-id="${CSS.escape(last)}"] + .news .news__go`)?.focus({ preventScroll: true }),
+          () => {
+            // while there are still older ones the button stays where it is
+            setBusy(pressed, false);
+            surface?.el.querySelector(`.news[data-id="${CSS.escape(last)}"] + .news .news__go`)?.focus({ preventScroll: true });
+          },
           (err) => {
             if (!surface) return;
             setBusy(pressed, false);
@@ -244,6 +279,12 @@ export function createBell() {
     // an answer that is still on its way is from before
     marks += 1;
     if (running) ask();
+  };
+  // the number as it is kept, with what was marked and is still on its way
+  showKept = async () => {
+    if (!isKept(FIRST)) return;
+    ({ unread } = await read(FIRST));
+    paintNumber();
   };
 
   return {

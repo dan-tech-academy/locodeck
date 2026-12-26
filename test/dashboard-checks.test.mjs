@@ -763,6 +763,8 @@ test("a text that was kept does not take the place of one that was stored meanwh
   const s = await open(world.owner, world.slug, "/translations?langs=vi");
   const go = async (path) => {
     await s.page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+    // the page before stays until this one is there, and it is that of whoever was signed in then
+    await s.page.waitForFunction((isList) => Boolean(document.querySelector(".strings")) === isList, path.startsWith("/translations"));
     if (path.startsWith("/translations")) await s.row("a.pay").locator('[data-nav="vi"]').waitFor();
   };
   // without ending the session of the one before, which the test goes on with
@@ -856,7 +858,8 @@ test("the page of a project shows the worst of what there is to fix, and that th
   const world = await newWorld({ "a.pay": { en: "Pay now", vi: "trả ngay" } }, { languages: ["vi"] });
   const s = await open(world.owner, world.slug, "", { width: 320, height: 640, touch: true });
   const tile = s.page.locator("[data-checks] a");
-  await tile.waitFor();
+  // the tile leads to the checks before it knows what they found
+  await until(() => s.text("[data-checks]"), (text) => /to fix/.test(text));
   assert.match(await tile.innerText(), /1 to fix in Tiếng Việt[\s\S]*Pay now[\s\S]*trả ngay[\s\S]*Starts with a small letter/);
   assert.equal(await tile.evaluate((node) => node.scrollWidth - node.clientWidth), 0, "a long finding stays in its tile");
   await world.write({ "b.hi": { en: "Hi {name}", vi: "Chào" } });

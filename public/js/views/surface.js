@@ -3,6 +3,7 @@
 // the page close it.
 import { el, html } from "../ui/dom.js";
 import { closeMenu } from "../ui/menu.js";
+import { leave } from "../ui/motion.js";
 
 let open = null;
 
@@ -34,7 +35,7 @@ export function openSurface(trigger, { label, body, cls = "", signal, onClose = 
       // a button that was pressed under it keeps the focus
       const inside = box.contains(document.activeElement) || document.activeElement === document.body;
       away.abort();
-      box.remove();
+      leave(box, "shrink", { origin: box.style.transformOrigin, over: true });
       if (trigger.isConnected) {
         trigger.setAttribute("aria-expanded", "false");
         if (restoreFocus && inside) trigger.focus({ preventScroll: true });

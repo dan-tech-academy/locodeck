@@ -362,9 +362,10 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
 .dlg--sm { width: min(460px, calc(100vw - 24px)); }
 .dlg--lg { width: min(840px, calc(100vw - 24px)); }
 .dlg::backdrop { background: var(--scrim); }
-.dlg[open] { animation: dlg-in 0.45s var(--spring); }
-.dlg[open]::backdrop { animation: fade-in 0.2s var(--fade); }
-@keyframes dlg-in { from { transform: translateY(24px) scale(0.94); } }
+/* it grows out of what opened it (js/ui/dialog.js) */
+.dlg[open] { animation: dlg-in var(--t-in) var(--spring); }
+.dlg[open]::backdrop { animation: fade-in var(--t-out) var(--fade); }
+@keyframes dlg-in { from { opacity: 0; transform: scale(0.84); } }
 @keyframes fade-in { from { opacity: 0; } }
 .dlg__form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 28px; }
 .dlg__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
@@ -378,8 +379,8 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
 
 /* ---------- menus ---------- */
 
-.menu { position: fixed; z-index: var(--z-menu); display: flex; flex-direction: column; min-width: 220px; max-width: min(420px, calc(100vw - 16px)); max-height: min(560px, calc(100dvh - 16px)); padding: 10px; border-radius: 28px; background: var(--block); color: var(--on-surface); box-shadow: var(--lift); transform-origin: var(--from, 0 0); animation: menu-in 0.35s var(--spring); }
-@keyframes menu-in { from { transform: scale(0.9); } }
+.menu { position: fixed; z-index: var(--z-menu); display: flex; flex-direction: column; min-width: 220px; max-width: min(420px, calc(100vw - 16px)); max-height: min(560px, calc(100dvh - 16px)); padding: 10px; border-radius: 28px; background: var(--block); color: var(--on-surface); box-shadow: var(--lift); transform-origin: var(--from, 0 0); animation: menu-in var(--t-in) var(--spring); }
+@keyframes menu-in { from { opacity: 0; transform: scale(0.84); } }
 .menu__scroll { display: grid; gap: 2px; overflow: auto; overscroll-behavior: contain; }
 .menu__item { appearance: none; display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 8px 16px; border: 0; border-radius: 18px; background: transparent; color: inherit; font-size: 1rem; font-weight: 620; letter-spacing: -0.01em; line-height: 1.3; text-align: start; cursor: pointer; transition: background-color 0.12s var(--fade), border-radius 0.35s var(--spring-fast); }
 .menu__item > .icon { flex: none; width: 22px; height: 22px; }
@@ -405,9 +406,9 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
 /* ---------- toasts and tips ---------- */
 
 .toasts { position: fixed; z-index: var(--z-toast); right: 20px; bottom: 20px; left: 20px; display: grid; justify-items: end; gap: 8px; pointer-events: none; }
-.toast { display: flex; align-items: center; gap: 14px; min-height: 64px; max-width: min(520px, 100%); padding: 10px 10px 10px 22px; border-radius: 32px; background: var(--inverse-surface); color: var(--inverse-on-surface); box-shadow: var(--lift-s); font-weight: 640; pointer-events: auto; animation: toast-in 0.45s var(--spring); }
-@keyframes toast-in { from { transform: translateY(24px) scale(0.92); } }
-.toast.is-leaving { transform: translateY(12px) scale(0.96); opacity: 0; transition: transform 0.18s var(--fade), opacity 0.18s var(--fade); }
+.toast { display: flex; align-items: center; gap: 14px; min-height: 64px; max-width: min(520px, 100%); padding: 10px 10px 10px 22px; border-radius: 32px; background: var(--inverse-surface); color: var(--inverse-on-surface); box-shadow: var(--lift-s); font-weight: 640; pointer-events: auto; animation: toast-in var(--t-in) var(--spring); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(24px) scale(0.92); } }
+.toast.is-leaving { transform: translateY(12px) scale(0.96); opacity: 0; transition: transform var(--t-out) var(--fade), opacity var(--t-out) var(--fade); }
 .toast > .icon { flex: none; width: 24px; height: 24px; color: light-dark(#8df0cd, #00664a); }
 .toast--error > .icon { color: light-dark(#ffb4ab, #c1211f); }
 .toast--info > .icon { color: light-dark(#bccaff, #0049ca); }
@@ -449,7 +450,14 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
 
 @keyframes pop { from { transform: scale(0.86); } }
 @keyframes rise { from { transform: translateY(18px) scale(0.97); } }
-.in { animation: rise 0.5s var(--spring) both; animation-delay: calc(var(--n, 0) * 90ms); }
+.in { animation: rise var(--t-in) var(--spring) both; animation-delay: calc(var(--n, 0) * var(--pace) * 90ms); }
+/* what was pressed, while what it leads to is on its way */
+@keyframes going { to { opacity: 0.55; scale: 0.97; } }
+a.is-going:not(.rail__link) { animation: going 0.55s var(--fade) infinite alternate; }
+/* what has left the page and still shows itself going (js/ui/motion.js): under the rail, or over everything */
+.ghosts { position: fixed; z-index: 2; inset: 0; overflow: clip; pointer-events: none; }
+.ghosts--over { z-index: calc(var(--z-menu) + 1); }
+.ghosts__scrim { position: absolute; inset: 0; background: var(--scrim); }
 
 /* ---------- smaller screens ---------- */
 

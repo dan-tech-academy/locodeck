@@ -4,11 +4,14 @@
 import { language, t } from "./i18n.js";
 import { openLanguages } from "./language-list.js";
 import { LANGUAGES } from "./languages.js";
-import { html, el, initials, setHtml } from "./ui/dom.js";
+import { html, el, initials, renewHtml, setHtml } from "./ui/dom.js";
 import { icon, logoMark } from "./ui/icons.js";
 import { personShape } from "./ui/look.js";
 import { openMenu } from "./ui/menu.js";
+import { flip, play } from "./ui/motion.js";
+import { projectPath } from "./api.js";
 import { getMe, getProject, lastProject, setLastProject, onSessionChange, getAuthConfig } from "./session.js";
+import { isKept, read } from "./store.js";
 import { isDark, setTheme } from "./theme.js";
 import { createBell } from "./views/bell.js";
 
@@ -29,7 +32,18 @@ const accountItems = (billing) => [
 ];
 
 function link(item, section) {
-  return html`<a class="rail__link${item.late ? " rail__link--late" : ""}" href="${item.href}" aria-label="${item.label}" ${item.id === section ? html`aria-current="page"` : ""}><span class="rail__pip">${icon(item.icon)}</span><b>${item.label}</b></a>`;
+  return html`<a class="rail__link${item.late ? " rail__link--late" : ""}" data-id="${item.id}" href="${item.href}" aria-label="${item.label}" ${item.id === section ? html`aria-current="page"` : ""}><span class="rail__pip">${icon(item.icon)}</span><b>${item.label}</b></a>`;
+}
+
+// Where the mark of the chosen item stands, also while it is on its way there. On a phone it is as wide as the item,
+// and some items are not there.
+function markIn(nav, isPhone) {
+  const link = nav.querySelector(".rail__link[aria-current]");
+  if (!link?.getClientRects().length) return null;
+  const pip = link.querySelector(".rail__pip");
+  const { left, top, width } = (isPhone ? link : pip).getBoundingClientRect();
+  const { a, e, f } = new DOMMatrix(getComputedStyle(pip, "::before").transform);
+  return { link, pip, left: left + e, top: top + f, width: width * a };
 }
 
 export function createShell({ onLogout, onLanguage }) {
@@ -52,6 +66,7 @@ export function createShell({ onLogout, onLanguage }) {
   const bell = createBell();
   meBtn.before(bell.el);
   const phone = window.matchMedia("(max-width: 920px)");
+  let isOn = false;
   let state = { section: "", slug: "" };
   // the project whose pages the rail offers: the open one, else the last one opened
   let shown = "";
@@ -63,19 +78,42 @@ export function createShell({ onLogout, onLanguage }) {
   const names = new Map();
   const items = () => (shown ? projectItems(shown, names.get(shown) || shown) : [allProjects()]);
 
+  // The links stay when another one is chosen, with whatever moves on them, and the mark glides there. On a phone
+  // the others make room for the name of the chosen one.
+  function paintItems() {
+    const change = () => {
+      renewHtml(projectNav, html`${items().map((i) => link(i, state.section))}`);
+      renewHtml(accountNav, html`${accountItems(billing).map((i) => link(i, state.section))}`);
+    };
+    if (!root.isConnected || !accountNav.childElementCount) return change();
+    const nav = projectNav.parentElement;
+    const from = markIn(nav, phone.matches);
+    flip(() => nav.querySelectorAll(".rail__link, .rail__bell, .rail__me"), change, { fresh: "pop", gone: "" });
+    const to = markIn(nav, phone.matches);
+    if (!to || from?.link === to.link) return;
+    const start = from
+      ? { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scaleX(${from.width / to.width})` }
+      : { transform: "translateX(15%) scale(0.7)", opacity: 0 };
+    play(to.pip, [start, { transform: "none", opacity: 1 }], { time: "move", part: "::before" });
+  }
+
   function paint() {
     shown = state.section === "projects" ? "" : state.slug || lastProject();
-    setHtml(projectNav, html`${items().map((i) => link(i, state.section))}`);
-    setHtml(accountNav, html`${accountItems(billing).map((i) => link(i, state.section))}`);
+    paintItems();
     if (shown) nameProject(shown);
   }
 
   async function nameProject(slug) {
-    try {
-      const { name } = await getProject(slug);
-      const changed = names.get(slug) !== name;
+    const put = ({ name }) => {
+      if (names.get(slug) === name) return;
       names.set(slug, name);
-      if (changed && shown === slug) setHtml(projectNav, html`${items().map((i) => link(i, state.section))}`);
+      if (shown === slug) paintItems();
+    };
+    try {
+      // what is kept is there before the next frame, and a project that was read long ago is asked for behind it
+      const kept = isKept(projectPath(slug)) ? await read(projectPath(slug)) : isKept("/v1/projects") && (await read("/v1/projects")).data.find((p) => p.slug === slug);
+      if (kept) put(kept);
+      put(await getProject(slug));
     } catch (e) {
       // a project that is gone leaves the rail; the page itself says so when it is the open one
       if (e?.status === 404 && lastProject() === slug) {
@@ -132,27 +170,38 @@ export function createShell({ onLogout, onLanguage }) {
   return {
     root,
     content,
-    mount(container) {
-      if (root.parentElement === container) return;
-      container.replaceChildren(root);
+    // `beside` the page that is left, which is still on show
+    mount(container, beside = null) {
+      if (isOn) return;
+      isOn = true;
+      for (const x of [...container.childNodes]) if (x !== beside && x !== root) x.remove();
+      if (!root.isConnected) container.prepend(root);
       me = null;
       setHtml(meBtn, personShape(null));
       paintMe();
       paintConfig();
       bell.start();
     },
-    unmount() {
-      if (!root.isConnected) return;
+    // `show` leaves it where it is, for whoever shows it going
+    unmount({ show = false } = {}) {
+      if (!isOn) return;
+      isOn = false;
       bell.stop();
-      root.remove();
+      if (!show) root.remove();
     },
     update({ section = "", slug = "" } = {}) {
       state = { section, slug };
       if (slug) setLastProject(slug);
       paint();
     },
+    // The page that was chosen is on its way: `inRail` when the rail has it, which marks it already.
+    going(on, inRail = false) {
+      root.querySelector(".rail__link[aria-current]")?.classList.toggle("is-going", on && inRail);
+      if (on) content.setAttribute("aria-busy", "true");
+      else content.removeAttribute("aria-busy");
+    },
     get mounted() {
-      return root.isConnected;
+      return isOn;
     },
   };
 }

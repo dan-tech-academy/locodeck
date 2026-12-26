@@ -30,7 +30,11 @@ export function siteTop({ page = "", tone = "primary", cls = "top--page", site =
   </header>`;
 }
 
-const FOOT = ["docs", "formats", "features", "compare", "blog", "pricing", "terms", "privacy"];
+/** The first part of the address of every public page but the front page. */
+export const FOOT = ["docs", "formats", "features", "compare", "blog", "pricing", "terms", "privacy"];
+
+/** Whether there is a public page at this address, or its Markdown. */
+export const isPublic = (path) => path === "/" || FOOT.includes(/^\/(\w+)/.exec(path)?.[1]);
 
 /**
  * Where a link of locodeck leads to in a language: to the public page in that language, and to the app with
@@ -39,7 +43,7 @@ const FOOT = ["docs", "formats", "features", "compare", "blog", "pricing", "term
 export function hrefIn(tag, href) {
   if (tag === BASE) return href;
   if (href.startsWith("/#/")) return `/?language=${tag}${href.slice(1)}`;
-  return href === "/" || FOOT.includes(/^\/(\w+)/.exec(href)?.[1]) ? addressIn(tag, href) : href;
+  return isPublic(href) ? addressIn(tag, href) : href;
 }
 
 // The other languages of the page at `page`, as links in a dropdown that needs no script. With one it is a

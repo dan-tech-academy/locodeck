@@ -3,12 +3,14 @@
 import { t } from "../i18n.js";
 import { html, el, fold, nextId } from "./dom.js";
 import { icon } from "./icons.js";
+import { leave } from "./motion.js";
 import { sure } from "./widgets.js";
 
 let active = null;
 
-export function closeMenu() {
-  active?.close({ restoreFocus: false });
+/** Closes the menu that is open, unless `except` holds what opened it. */
+export function closeMenu({ except = null } = {}) {
+  if (!except?.contains(active?.trigger ?? null)) active?.close({ restoreFocus: false });
 }
 
 // An item is { label, description, icon or lead (markup), meta, href, external, onSelect, current },
@@ -76,7 +78,7 @@ export function openMenu(trigger, { items, align = "start", search = false, sear
     close({ restoreFocus = true } = {}) {
       if (!menu.isConnected) return;
       ac.abort();
-      menu.remove();
+      leave(menu, "shrink", { origin: menu.style.transformOrigin, over: true });
       trigger.setAttribute("aria-expanded", "false");
       trigger.removeAttribute("aria-controls");
       if (active === state) active = null;
