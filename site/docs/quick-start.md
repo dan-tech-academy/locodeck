@@ -8,7 +8,7 @@ updated: 2026-12-26
 next: /docs/agent-setup, /docs/cli, /docs/ai-translation
 ---
 
-Create a project on [locodeck.app](https://locodeck.app), type a line from your app and see it in every language. Then drop the file with all your texts there and press Fill on each language. AI translates what is missing, you correct it on Strings, and the finished files come back with one command or one click.
+Create a project on [locodeck.app](/), type a line from your app and see it in every language. Then drop the file with all your texts there and press Fill on each language. AI translates what is missing, you correct it on Strings, and the finished files come back with one command or one click.
 
 ## Make a project
 

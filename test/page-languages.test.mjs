@@ -157,6 +157,19 @@ test("a language whose texts could not be read shows the page in English, and ha
   assert.deepEqual(page.sections.map(({ id }) => id), siteLibrary(owner).at("/docs/cli").sections.map(({ id }) => id));
 });
 
+test("a link to a place of a page finds it in every form of the page", async () => {
+  const markdown = { accept: "text/markdown" };
+  const [english, vietnamese] = [await get("/docs/self-hosting", markdown), await get("/vi/docs/self-hosting", markdown)];
+  assert.match(english.text, /\]\(#turn-on-email\)/);
+  assert.match(english.text, /\/docs\/[a-z-]+\.md#/);
+  // Markdown makes the name of a place from its heading, which is another one here
+  assert.match(vietnamese.text, /\]\(https:\/\/locodeck\.example\.com\/vi\/docs\/self-hosting#turn-on-email\)/);
+  assert.doesNotMatch(vietnamese.text, /\.md#|\]\(#/);
+  assert.match((await get("/vi/docs/self-hosting")).text, /id="turn-on-email"/);
+  // the link to the home page of the instance too
+  assert.match((await get("/vi/docs/quick-start")).text, /<a class="link" href="\/vi">locodeck/);
+});
+
 // ---------- the texts of the pages ----------
 
 const written = siteTexts();

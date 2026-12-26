@@ -265,14 +265,14 @@ export function minutesOf(source: Omit<Source, "meta" | "body">): number {
   return Math.max(1, Math.round(words / 220 + lines / 40));
 }
 
-// The page's Markdown with every link to a page here written out, and leading to its Markdown too.
-export function withLinks(body: string, linkTo: (path: string) => string): string {
+// The page's Markdown with every link written as `linkTo` has it: to a page here, or to a place of this one.
+export function withLinks(body: string, linkTo: (href: string) => string): string {
   let fenced = false;
   return body
     .split("\n")
     .map((line) => {
       if (line.startsWith("```")) fenced = !fenced;
-      return fenced ? line : line.replace(PIECE, (all, ticks, _code, label, href) => (ticks || !href.startsWith("/") ? all : `[${label}](${linkTo(href)})`));
+      return fenced ? line : line.replace(PIECE, (all, ticks, _code, label, href) => (ticks || !/^[/#]/.test(href) ? all : `[${label}](${linkTo(href)})`));
     })
     .join("\n");
 }

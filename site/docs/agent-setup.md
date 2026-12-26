@@ -12,7 +12,7 @@ Copy the setup prompt from your project and paste it into Claude Code, Cursor, C
 
 ## Give the prompt to your agent
 
-1. Make a project on [locodeck.app](https://locodeck.app). In a project without strings, press Ask your agent. In any other project, open Connect, AI agent, and press Copy setup prompt.
+1. Make a project on [locodeck.app](/). In a project without strings, press Ask your agent. In any other project, open Connect, AI agent, and press Copy setup prompt.
 2. Paste it into your agent, opened in the repository of your app.
 3. The agent shows you a link and a code of 8 letters. Open the link and check that the page shows the same code. If it does, press Same, let it in.
 4. Wait. The project's page listens for the first strings for 30 minutes and shows them when they arrive.
