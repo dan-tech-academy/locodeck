@@ -76,6 +76,8 @@ const looksFirst = ({ err, running, wanted }) => Boolean(err || (running && want
  * it. What the machine wrote into a gap is none until somebody approved it: whoever typed there meanwhile knows better.
  */
 export const isOther = (before, now) => (now.text || "") !== (before.text || "") && !(now.mt && now.state !== "reviewed" && !before.text);
+/** Whether the text before is wanted again, after one that went out and was not answered: it only has to go when that one arrived. */
+export const isPutBack = ({ stored, sent, wanted }) => sent !== undefined && sent !== wanted.text && wanted.text === (stored.text ?? "") && wanted.approved === null;
 /** Whether somebody else stored a text where this one was to go. */
 export const isOutdoneBy = ({ stored, sent, wanted }, now) => ![sent, wanted.text].includes(now.text || "") && isOther(stored, now);
 
@@ -144,14 +146,19 @@ async function isFilled({ slug, tag, name, stored }, now) {
   const { data } = await api(projectPath(slug, `/translations/history?key=${enc(key)}&namespace=${enc(namespace)}&language=${enc(tag)}`));
   return data[0]?.actor_type === "memory";
 }
-// The text that stands there now. It throws when that is one of somebody else, which is `now` of the error then.
+// Asks what stands there now, and lets no text go over one of somebody else, which is `now` of the error then.
 async function lookFirst(cell) {
   const { slug, key_id, tag, name } = cell;
   const row = await findString(slug, { languages: [tag], ...name() }, (r) => r.key_id === key_id);
   if (!row) throw new ApiError(say("strings.gone"), { status: 404, code: "not_found" });
   const now = row.translations[tag] ?? { text: "", state: "untranslated", mt: 0 };
-  if (!isOutdoneBy(cell, now) || (await isFilled(cell, now))) return now;
-  throw Object.assign(new ApiError(say("strings.textChanged"), { status: 409, code: "outdone" }), { now });
+  if (isPutBack(cell)) {
+    // the one that was given up is not there, so nothing has to be put back
+    if ((now.text ?? "") !== cell.sent) cell.wanted = { text: now.text ?? "", approved: null };
+  } else if (isOutdoneBy(cell, now) && !(await isFilled(cell, now))) {
+    throw Object.assign(new ApiError(say("strings.textChanged"), { status: 409, code: "outdone" }), { now });
+  }
+  Object.assign(cell, { stored: now, sent: undefined });
 }
 
 // What the server refuses it does not have. Without an answer, or when something broke there, it can have it.
@@ -169,7 +176,7 @@ async function write(cell, path, options) {
 async function sendNow(cell) {
   const { tag, wanted } = cell;
   if (!(await isTheirs(cell))) throw new ApiError(say("app.sessionEnded"), { status: 401, code: "somebody_else" });
-  if (wanted.looks || cell.sent !== undefined) Object.assign(cell, { stored: await lookFirst(cell), sent: undefined });
+  if (wanted.looks || cell.sent !== undefined) await lookFirst(cell);
   if (cell.wanted !== wanted || isTaken(cell)) return;
   const { namespace, key } = cell.name();
   if (wanted.text !== (cell.stored.text ?? "")) {

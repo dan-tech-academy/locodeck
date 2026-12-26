@@ -6,7 +6,7 @@ import { navigate, setQuery } from "../router.js";
 import { baseLanguage, dropText, getMe, invalidateProject, keepText, keptText, projectNeeds, setShownLanguages, shownLanguages } from "../session.js";
 import { follow, isKept, isWrong, patch, read, saidAt, standIn } from "../store.js";
 import { findString, heardOf, moment, nameOf, queueOf, sendAbout, setName } from "../strings.js";
-import { asKept, isOther, isOutdoneBy, letGo, pageOf, sendAgain, sendUnasked, setInTrash, showTexts, storeText, textAt, textsOf } from "../texts.js";
+import { asKept, isOther, isOutdoneBy, isPutBack, letGo, pageOf, sendAgain, sendUnasked, setInTrash, showTexts, storeText, textAt, textsOf } from "../texts.js";
 import { allSent, quiet, writing } from "../writes.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -224,7 +224,7 @@ function leftBehind(cell) {
     : leadsTo(cell);
   tellOf(cell, notDone(cell), { detail: err?.message, duration: 15_000, action: isPlanLimit(err) ? null : action });
 }
-const notDone = ({ wanted, stored }) => t(wanted.text === stored.text ? "bulk.failed.approve" : "oops.save");
+const notDone = ({ wanted, stored }) => t(wanted.approved !== null && wanted.text === stored.text ? "bulk.failed.approve" : "oops.save");
 
 export async function render(ctx) {
   const { slug } = ctx.params;
@@ -1005,11 +1005,15 @@ export async function render(ctx) {
     if (!isOld) arrived(row);
     return row;
   };
-  // A text that the server has after all, only its answer was lost, does not wait any longer.
+  // A text that the server has after all, only its answer was lost, does not wait any longer. And an old one that was
+  // put back has nothing to do any more once another stands there. As long as that is not so it waits for a look, since
+  // the page shows it in any case.
   const arrived = (row) => {
     for (const tag of [base.tag, ...Object.keys(row.translations)]) {
       const cell = lostText(row, tag);
-      if (!cell || cell.wanted.approved !== null || cell.wanted.text !== textOf(row, tag)) continue;
+      if (!cell || cell.wanted.approved !== null) continue;
+      const now = textOf(row, tag);
+      if (isPutBack(cell) ? [cell.sent, cell.wanted.text].includes(now) : now !== cell.wanted.text) continue;
       letGo(cell);
       if (open?.row === row && open.tag === tag) open.editor.sent(storedAs(dataOf(row, tag)));
     }
@@ -1255,7 +1259,11 @@ export async function render(ctx) {
     // A page that is left stores what is typed in it, and nobody pressed anything for that. And while somebody typed, the
     // page can have heard of another text than the one that the cell showed before, or can be about to.
     const looks = ctx.signal.aborted || isOther(held, dataOf(row, tag)) || isBehind(row, tag, held);
-    return storeText({ user: me?.id, slug, key_id: row.key_id, tag }, { name: () => nameOf(row), stored: storedAs(held), wanted: { text, approved }, looks, left: leftBehind });
+    // The form of a string can show one's own text that the server did not take: the next one goes over what stood there
+    // before that.
+    const own = lostText(row, tag);
+    const isOwn = own?.wanted.text === held.text && held.text !== textOf(row, tag);
+    return storeText({ user: me?.id, slug, key_id: row.key_id, tag }, { name: () => nameOf(row), stored: isOwn ? own.stored : storedAs(held), wanted: { text, approved }, looks, left: leftBehind });
   };
   const storedAs = ({ text, state, mt, updated_at }) => ({ text: text || "", state, mt, updated_at });
   // One that is sent once more can be from a visit before, so the page says what the string is now.
