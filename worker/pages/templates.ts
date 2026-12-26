@@ -90,6 +90,9 @@ const questionSection = (page: Page) => (page.questions.length ? faqSection(t("r
 // Where the page stands. The hub is a step back, the page itself no link.
 const crumbs = (page: Page) => html`<nav class="crumbs" aria-label="${t("read.where")}"><a href="/${page.kind}">${nameOf(page.kind)}</a><span aria-hidden="true">/</span><span aria-current="page">${page.label}</span></nav>`;
 
+// The name of a file that is wider than a phone, as Localizable.strings, may go on after its dot.
+const headingOf = (page: Page) => html`${page.heading.split(/(?<=\S{8}\.)(?=\w{4})/).map((part, i) => (i ? html`<wbr>${part}` : part))}`;
+
 const ctas = (page: Page) => html`<div class="row"><a class="btn btn--lang btn--lg" href="/#/signup">${t("site.start")}</a><a class="btn btn--veil btn--lg" href="${page.next.find((to) => to.startsWith("/docs/")) ?? "/docs"}">${t("read.docs")}</a></div>`;
 
 // A section is wide when a table, long code or much text stands in it; the others stand in pairs.
@@ -147,7 +150,7 @@ function showPage(page: Page, library: Library): Markup {
   const art = shown?.type === "code" ? sample(shown) : ART[page.meta.art]?.();
   if (!art) throw new Error(`${page.path}: no picture called ${page.meta.art}`);
   return html`<section class="hero split l-${KINDS[page.kind].palette}">
-      <div class="split__say">${crumbs(page)}<h1 class="t-display">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>${ctas(page)}</div>
+      <div class="split__say">${crumbs(page)}<h1 class="t-display">${headingOf(page)}</h1><p class="lead">${inline(page.lead)}</p>${ctas(page)}</div>
       ${art}
     </section>
     ${intro.length ? html`<section class="tile part">${blocks(intro, { ticks: true })}</section>` : ""}
@@ -178,7 +181,7 @@ function comparePage(page: Page, library: Library): Markup {
   const [reasons, ...others] = page.sections;
   const sources = others.find((s) => s.id === "sources");
   return html`<section class="hero split l-${KINDS.compare.palette}">
-      <div class="split__say">${crumbs(page)}<h1 class="t-display">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>
+      <div class="split__say">${crumbs(page)}<h1 class="t-display">${headingOf(page)}</h1><p class="lead">${inline(page.lead)}</p>
         <div class="row"><a class="btn btn--lang btn--lg" href="/#/signup">${t("site.start")}</a><span class="t-sub">${t("read.checked", { day: dayOf(page.meta.checked) })}</span></div></div>
       ${priceBars(page)}
     </section>
@@ -203,7 +206,7 @@ function docsPage(page: Page, library: Library): Markup {
   // the text comes first for who reads it by ear or by keyboard, and stands beside the menu
   return html`<div class="docs">
       <div class="docs__page">
-        <article class="tile prose">${crumbs(page)}<h1 class="t-display">${page.heading}</h1>${copyPage(page)}${article(page)}</article>
+        <article class="tile prose">${crumbs(page)}<h1 class="t-display">${headingOf(page)}</h1>${copyPage(page)}${article(page)}</article>
         ${questionSection(page)}
         ${nextSection(page, library)}
       </div>
@@ -211,7 +214,7 @@ function docsPage(page: Page, library: Library): Markup {
     </div>`;
 }
 
-const guidePage = (page: Page, library: Library, { site }: Owner): Markup => html`<article class="tile prose prose--guide">${crumbs(page)}<h1 class="t-display">${page.heading}</h1>
+const guidePage = (page: Page, library: Library, { site }: Owner): Markup => html`<article class="tile prose prose--guide">${crumbs(page)}<h1 class="t-display">${headingOf(page)}</h1>
       <p class="t-sub muted">${site.operator}, <time datetime="${page.published}">${dayOf(page.published)}</time>, <span class="nowrap">${t("read.minutes", { n: page.minutes })}</span></p>${article(page)}</article>
     ${questionSection(page)}
     ${nextSection(page, library)}`;
