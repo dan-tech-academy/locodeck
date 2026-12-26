@@ -1381,6 +1381,28 @@ test("Open leads to the text that was not stored, wherever it is by now", { skip
   await s.close();
 });
 
+test("a comment that is not resolved or deleted after all says so once its cell is closed", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  for (const text of ["Is this right?", "And this?"]) await world.project.ok("POST", "/comments", { namespace: "default", key: "a.buy", language: "vi", text, mentions: [] });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  const comments = await failing(page, (method, path) => ["PATCH", "DELETE"].includes(method) && /\/comments\//.test(path));
+  comments.answer = { status: 500 };
+  for (const [what, says] of [["resolve", "Didn’t change"], ["delete", "Didn’t delete"]]) {
+    await cellOf(s, "a.buy").locator(".cell").click();
+    const button = page.locator(`${OPEN} .thread`).first().locator(`[data-talk="${what}"]`).first();
+    await button.click();
+    if (what === "delete") {
+      await page.waitForTimeout(400);
+      await button.click();
+    }
+    await page.locator(".search input").click();
+    await until(() => page.locator(OPEN).count(), (n) => !n);
+    assert.match(await s.message(says), /Something went wrong/);
+  }
+  await s.close();
+});
+
 test("Delete, Undo and what is typed after them reach the server in the order of the presses", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TRIP);
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });

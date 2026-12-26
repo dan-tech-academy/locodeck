@@ -17,7 +17,7 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { send } from "../writes.js";
 import { readComments, renewBell } from "./bell.js";
-import { composing, langName, stringsHref } from "./shared.js";
+import { composing, langName, notStored, stringsHref } from "./shared.js";
 import { byWhom } from "./undo.js";
 
 // as the server has it (worker/comments.ts)
@@ -686,6 +686,8 @@ export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
         setHtml(btn, data.resolved_at ? html`${icon("undo")}<span>${t("thread.openAgain")}</span>` : html`${icon("check")}<span>${t("thread.resolve")}</span>`);
       };
 
+      // in the thread, or in a message once its cell is closed
+      const failed = (err, title) => (node.isConnected ? showErrorBox(oops, err) : notStored(err, title, signal));
       node.addEventListener("click", async (e) => {
         const btn = e.target.closest("[data-talk]");
         if (!btn) return;
@@ -704,7 +706,7 @@ export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
             begun.drop(`${id}/edit`);
           } catch (err) {
             if (err?.status === 404) again();
-            else showErrorBox(oops, err);
+            else failed(err, t("oops.delete"));
           }
         } else if (btn.dataset.talk === "resolve") {
           const resolved = !data.resolved_at;
@@ -718,7 +720,7 @@ export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
           (resolved && $("[data-settled]").hidden ? $('[data-talk="settled"]') : btn).focus({ preventScroll: true });
           done.catch((err) => {
             if (err?.status === 404) return again();
-            showErrorBox(oops, err);
+            failed(err, t("oops.change"));
             if (document.activeElement === panel) btn.focus({ preventScroll: true });
           });
         }
