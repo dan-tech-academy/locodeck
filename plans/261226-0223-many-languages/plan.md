@@ -1,6 +1,6 @@
 # locodeck in many languages, Vietnamese first
 
-Status: in progress, started 2026-12-26.
+Status: done, 2026-12-26.
 
 ## Outcome
 
@@ -48,4 +48,4 @@ Out of scope: texts of the CLI, the REST API and MCP, the README, the status pag
 | 4 | Public pages under `/vi`, dropdown in the footer, share images | done |
 | 5 | Translation of the pages | done |
 | 6 | [0.15.0](release-0.15.0.md) | live |
-| 7 | Sync with `loco-deck` through GitHub Actions | the texts are in the project; the workflow is on `main` and waits for its secret |
+| 7 | Sync with `loco-deck` through GitHub Actions | live: the [first run with the key](https://github.com/dan-tech-academy/locodeck/actions/runs/51916304242) was green |
