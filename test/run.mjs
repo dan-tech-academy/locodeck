@@ -137,11 +137,28 @@ async function stopped(server) {
 }
 
 // `npm test -- team seats` runs these suites alone, on the servers they need; without names, every suite.
-const wanted = process.argv.slice(2);
+// `npm test -- --part=2/5` runs the second of five parts, which are every suite together (.github/workflows/tests.yml).
+const args = process.argv.slice(2);
+const wanted = args.filter((arg) => !arg.startsWith("--part"));
+const [part, parts] = partOf(args.find((arg) => arg.startsWith("--part")));
 const chosen = (groups) =>
   groups
-    .map((names) => names.filter((name) => (!wanted.length || wanted.includes(name)) && existsSync(new URL(`./${name}.test.mjs`, import.meta.url))))
+    .map((names) => names.filter((name) => (!wanted.length || wanted.includes(name)) && inPart(name) && existsSync(new URL(`./${name}.test.mjs`, import.meta.url))))
     .filter((names) => names.length);
+
+function partOf(arg) {
+  if (!arg) return [1, 1];
+  const [, nr, of] = /^--part=(\d+)\/(\d+)$/.exec(arg)?.map(Number) ?? [];
+  if (nr >= 1 && nr <= of) return [nr, of];
+  console.error(`${arg} is no part: write --part=2/5 for the second of five`);
+  process.exit(1);
+}
+
+// The first part has the suites that run side by side. The others get the rest in turn.
+function inPart(name) {
+  if (parts === 1) return true;
+  return part === (parallel.includes(name) ? 1 : 2 + (alone.indexOf(name) % (parts - 1)));
+}
 
 // The first group runs side by side. The suites of the second one also write to the database from a
 // process of their own (test/local-d1.mjs), which locks its file for a moment, and a request the server
@@ -153,6 +170,7 @@ const chosen = (groups) =>
 // auto-translate, checks-api, context-api, dashboard, error-texts, file-formats, formats, frontier, icu, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, react-package, status, texts, translate, turnstile.
 const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "error-texts", "file-formats", "format-routes", "formats", "frontier", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-languages", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "texts", "translate", "trash", "turnstile"];
+const alone = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
 const runs = chosen([parallel, ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"], ["limits"], ["writes"]]);
 let status = 0;
 for (const names of runs) {
@@ -196,7 +214,7 @@ for (const names of billingRuns) {
   status ||= result;
 }
 if (billing) await stopped(billing);
-const known = [...parallel, "account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
+const known = [...parallel, ...alone];
 const unknown = wanted.filter((name) => !known.includes(name));
 if (unknown.length) {
   console.error(`no suite in test/run.mjs is called ${unknown.join(", ")}`);

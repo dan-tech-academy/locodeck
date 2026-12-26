@@ -50,6 +50,6 @@ The CLI stays one file without dependencies, and the dashboard stays without a b
 
 ## Open a pull request
 
-One change in each, against `main`. Say what was wrong or missing, what is different now, and which tests you ran, since GitHub does not run them yet.
+One change in each, against `main`. Say what was wrong or missing and what is different now. GitHub runs every test on it. On your first one, somebody here has to start them.
 
 What you send is under the [MIT license](LICENSE), like the rest of locodeck.
