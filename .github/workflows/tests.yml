@@ -1,0 +1,37 @@
+# Runs every test on each pull request and on main, in five parts side by side. test/run.mjs says which suite is in
+# which part, so a new one needs no change here. No secret is needed, so it works for a pull request of a fork too.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# a new commit in a pull request ends the run of the one before
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Part ${{ matrix.part }} of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      # without these two, the tests that render React and those in a browser are skipped
+      - run: npm ci --prefix packages/react
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: npm test -- --part=${{ matrix.part }}/5

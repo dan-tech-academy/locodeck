@@ -1,0 +1,22 @@
+name: Something is missing
+description: A file format, a feature, or a better way to do something.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: What you are working on, and where locodeck stops you today. For a file format, add a few lines of such a file.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: Only if you have something in mind.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you build it?
+      options:
+        - label: I would like to send a pull request.

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { CLIENTS } from "./providers-stand-in.mjs";
 
@@ -137,11 +137,28 @@ async function stopped(server) {
 }
 
 // `npm test -- team seats` runs these suites alone, on the servers they need; without names, every suite.
-const wanted = process.argv.slice(2);
+// `npm test -- --part=2/5` runs the second of five parts, which are every suite together (.github/workflows/tests.yml).
+const args = process.argv.slice(2);
+const wanted = args.filter((arg) => !arg.startsWith("--part"));
+const [part, parts] = partOf(args.find((arg) => arg.startsWith("--part")));
 const chosen = (groups) =>
   groups
-    .map((names) => names.filter((name) => (!wanted.length || wanted.includes(name)) && existsSync(new URL(`./${name}.test.mjs`, import.meta.url))))
+    .map((names) => names.filter((name) => (!wanted.length || wanted.includes(name)) && inPart(name) && existsSync(new URL(`./${name}.test.mjs`, import.meta.url))))
     .filter((names) => names.length);
+
+function partOf(arg) {
+  if (!arg) return [1, 1];
+  const [, nr, of] = /^--part=(\d+)\/(\d+)$/.exec(arg)?.map(Number) ?? [];
+  if (nr >= 1 && nr <= of) return [nr, of];
+  console.error(`${arg} is no part: write --part=2/5 for the second of five`);
+  process.exit(1);
+}
+
+// The first part has the suites that run side by side. The others get the rest in turn.
+function inPart(name) {
+  if (parts === 1) return true;
+  return part === (parallel.includes(name) ? 1 : 2 + (alone.indexOf(name) % (parts - 1)));
+}
 
 // The first group runs side by side. The suites of the second one also write to the database from a
 // process of their own (test/local-d1.mjs), which locks its file for a moment, and a request the server
@@ -153,7 +170,11 @@ const chosen = (groups) =>
 // auto-translate, checks-api, context-api, dashboard, error-texts, file-formats, formats, frontier, icu, kept-pages, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, react-package, status, texts, translate, turnstile.
 const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "error-texts", "file-formats", "format-routes", "formats", "frontier", "icu", "kept-pages", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-languages", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "texts", "translate", "trash", "turnstile"];
-const runs = chosen([parallel, ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-strings", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"], ["limits"], ["writes"]]);
+const oneByOne = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-strings", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"];
+// on the server with billing on, which is described where it starts
+const withBilling = ["plans", "billing", "seats", "account-billing", "plan-page", "public-pages", "public-motion"];
+const alone = [...oneByOne, "limits", "writes", ...withBilling];
+const runs = chosen([parallel, oneByOne, ["limits"], ["writes"]]);
 let status = 0;
 for (const names of runs) {
   const dev = startServer({ port: PORT, state: STATE, vars: VARS });
@@ -179,7 +200,7 @@ for (const names of runs) {
 // suite reads the pages that search engines read, with the prices that the stand-in has, and the public-motion suite goes from one of them to the
 // next. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
-const billingRuns = chosen([["plans"], ["billing"], ["seats"], ["account-billing"], ["plan-page"], ["public-pages"], ["public-motion"]]);
+const billingRuns = chosen(withBilling.map((name) => [name]));
 const billing = billingRuns.length ? startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS }) : null;
 if (billing) {
   await waitReady(billing);
@@ -197,10 +218,15 @@ for (const names of billingRuns) {
   status ||= result;
 }
 if (billing) await stopped(billing);
-const known = [...parallel, "account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-strings", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages", "public-motion"];
+const known = [...parallel, ...alone];
 const unknown = wanted.filter((name) => !known.includes(name));
 if (unknown.length) {
   console.error(`no suite in test/run.mjs is called ${unknown.join(", ")}`);
+  status = 1;
+}
+const unlisted = readdirSync(new URL(".", import.meta.url)).filter((file) => file.endsWith(".test.mjs") && !known.includes(file.slice(0, -".test.mjs".length)));
+if (unlisted.length) {
+  console.error(`no list in test/run.mjs has ${unlisted.join(", ")}, so it never runs`);
   status = 1;
 }
 process.exit(status);
