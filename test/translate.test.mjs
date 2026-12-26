@@ -922,18 +922,27 @@ test("the words of a glossary do not count in Markdown code and in the address o
     ["``a `string` in`` a string", ["string"]],
     ["```\nstring\n\nmember\n```\nmember", ["member"]],
     ["[Rights](/docs/teams#what-members-can-do) of a member", ["member"]],
+    ["[Rights]( /member ) of a member", ["member"]],
+    ["~~~\nstring\n\n~~~~\nmember", ["member"]],
+    ["````\n```\nstring\n`````\nmember", ["member"]],
     ["[a member](/teams_(member)_b \"every member\")", ["member", "member"]],
     ["![member](/member.png)", ["member"]],
     ["https://example.com/member?string=1 and www.example.com/member. A member", ["member"]],
     ["请访问https://example.com。成员", ["成员"]],
     // none of these is code or an address
     ["it`s a member", ["member"]],
+    ["~~~ a member ~~~", ["member"]],
+    ["see [this] (member)", ["member"]],
     ["one ` and `` two member", ["member"]],
     ["one ` sign\n\na member\n\nand ` one more", ["member"]],
     ["one ` sign\r\n\r\na member\r\n\r\nand ` one more", ["member"]],
     ["a list (member, string)", ["member", "string"]],
   ])
     assert.deepEqual(found(text), words, text);
+  // a word goes on over a line, but not over what stands between its parts
+  const pass = [{ term: "Night Pass" }];
+  assert.deepEqual(termsIn("Night\nPass", pass).length, 1);
+  for (const text of ["Night `test` Pass", "Night {day} Pass", "Night https://x.io Pass"]) assert.deepEqual(termsIn(text, pass), [], text);
   // what is never translated has to come back, in code too, but not in an address
   const kept = termsIn("Push `main` to main, see [main](/main) and https://example.com/main", [{ term: "main", keep: true }, { term: "push", keep: false }]);
   assert.deepEqual(kept.map(({ start }) => start), [0, 6, 15, 26]);

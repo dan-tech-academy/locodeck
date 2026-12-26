@@ -77,12 +77,15 @@ async function goThrough(
 }
 
 // What the model reads when a call ended before everything was done.
-const goOn = (tool: string, { next, wait }: { next: string | null; wait: number }, operation: string | null) =>
-  next === null
-    ? {}
-    : {
-        note: `Not all of it is done yet. ${wait ? `Wait ${wait} seconds, then call` : "Call"} ${tool} again with the same arguments${operation && tool === "bulk_update" ? `, operation "${operation}"` : ""} and cursor "${next}".`,
-      };
+function goOn(tool: string, { next, wait }: { next: string | null; wait: number }, operation: string | null) {
+  // a step that has to wait half-way may be the first one, which has no cursor
+  if (next === null && !wait) return {};
+  const also = [operation && tool === "bulk_update" ? `operation "${operation}"` : "", next === null ? "" : `cursor "${next}"`].filter(Boolean);
+  const [last, ...before] = also.reverse();
+  return {
+    note: `Not all of it is done yet. ${wait ? `Wait ${wait} seconds, then call` : "Call"} ${tool} again with the same arguments${before.map((it) => `, ${it}`).join("")}${last ? ` and ${last}` : ""}.`,
+  };
+}
 
 // The filter as it was meant. An empty text is refused here, as the lists that fill reads pass it over, and every
 // key would fit. Null stands for a field that is not given, as in all tools; a filter with nothing else in

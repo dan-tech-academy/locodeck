@@ -390,6 +390,7 @@ test("the words of the glossary", () => {
   const details = (base, text) => check(base, text, "pl", { terms: kept }).filter(({ code }) => code === "glossary_term").map(({ detail }) => detail);
   assert.deepEqual(details("Push to `main` to publish", "Wypchnij do `główna`, aby opublikować"), lost);
   assert.deepEqual(details("Push to `main` to publish", "Wypchnij do `main`, aby opublikować"), []);
+  assert.deepEqual(details("Push to `main`, see [more](/main)", "Wypchnij do `główna`, zobacz [więcej](/main)"), lost);
   assert.deepEqual(details("Send `{ main, other }` with it", "Wyślij z tym `{ main, other }`"), []);
   assert.deepEqual(details("The main.json file", "Plik `main.json`"), []);
   assert.deepEqual(details("The main branch, see [more](/main)", "Gałąź główna, zobacz [więcej](/main)"), lost);

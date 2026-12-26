@@ -16,17 +16,19 @@ const longer = (char) => {
   return /\p{Script=Latin}/u.test(char) ? "[\\p{Script=Latin}\\p{N}\\p{M}]" : `(?!${UNSPACED.source})[\\p{L}\\p{N}\\p{M}]`;
 };
 
-// Markdown code, as `strings.xml`. Code inside of a line ends in its paragraph, a block of code goes on.
-const MARKDOWN_CODE = /(?<!`)(?<ticks>`{1,2})(?!`)(?:(?!\n[ \t\r]*\n)[^])*?(?<!`)\k<ticks>(?!`)|(?<!`)(?<fence>`{3,})(?!`)[^]*?(?<!`)\k<fence>(?!`)/g;
+// Markdown code, as `strings.xml`. Code inside of a line ends in its paragraph, a block of code goes on. The signs that
+// end a block may be more than those that began it.
+const MARKDOWN_CODE = /(?<!`)(?<ticks>`{1,2})(?!`)(?:(?!\n[ \t\r]*\n)[^])*?(?<!`)\k<ticks>(?!`)|(?<!`)(?<fence>`{3,})(?!`)[^]*?\k<fence>`*|(?<=(?:^|\n) {0,3})(?<tildes>~{3,})(?!~)[^]*?\n {0,3}\k<tildes>~*/g;
 // Where a link leads, as the address in [Rights](/docs/teams#members). A title behind the address is for people.
 // Letters of other scripts end an address: "请访问https://example.com。"
-const ADDRESSES = /(?<=\])\([^()\s`]*(?:\([^()\s`]*\)[^()\s`]*)*|\b(?:https?:\/\/|www\.)[^\s<>"'()`\u0080-\uFFFF]+/g;
+const ADDRESSES = /(?<=\])\([ \t]*[^()\s`]*(?:\([^()\s`]*\)[^()\s`]*)*|\b(?:https?:\/\/|www\.)[^\s<>"'()`\u0080-\uFFFF]+/g;
 // What an app fills in or reads is no word of the text either: placeholders, tags, the head of a plural.
 const CODE = /\{\{[^{}]*\}\}|[$%]?\{\s*[\w.$-]+\s*\}|\{\s*\w+\s*,\s*(?:plural|selectordinal|select)\s*,|<(?:\/?[A-Za-z]|[!?])[^<>]*>|%\([^()\s]+\)\w|%(?:\d+\$)?(?:[@a-zA-Z]|l{1,2}[dux])/g;
 
-const blank = (code) => " ".repeat(code.length);
+// A sign that is no letter and no space, so that "Night {day} Pass" has no "Night Pass" in it.
+const blank = (code) => "\uFFFC".repeat(code.length);
 
-/** A text with spaces in place of its Markdown code, or of the addresses of its links, so that places stay the same. */
+/** A text with signs in place of its Markdown code, or of the addresses of its links, so that places stay the same. */
 export const withoutMarkdownCode = (text) => text.replace(MARKDOWN_CODE, blank);
 export const withoutAddresses = (text) => text.replace(ADDRESSES, blank);
 

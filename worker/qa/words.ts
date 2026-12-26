@@ -139,8 +139,8 @@ export function checkTerms({ view, base }: Pair, terms: QaTerm[], language: stri
   for (const entry of new Set(words.map(({ entry }) => entry))) {
     if (entry.keep) {
       // what the base text has only in code may stand in what an app fills in there: `{ project, key }`
-      const isCode = words.every((it) => it.entry !== entry || !prose.slice(it.start, it.end).trim());
-      if (!(isCode ? fold(view.text) : kept).includes(fold(entry.term).trim())) found.push({ code: "glossary_term", detail: `The glossary keeps "${entry.term}" as it is` });
+      const isCode = words.every((it) => it.entry !== entry || prose.slice(it.start, it.end) !== base.text.slice(it.start, it.end));
+      if (!(isCode ? fold(withoutAddresses(view.text)) : kept).includes(fold(entry.term).trim())) found.push({ code: "glossary_term", detail: `The glossary keeps "${entry.term}" as it is` });
     } else if (!entry.text.split(/[;/,]/).some((way) => way.trim() && uses(text, way, language))) {
       found.push({ code: "glossary_term", detail: `"${entry.term}" is "${entry.text}" in the glossary` });
     }
