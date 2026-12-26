@@ -73,12 +73,19 @@ jobs:
         run: |
           # a branch of a fork can have the same name
           open=$(gh pr list --head locodeck-translations --state open --json number,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .number')
+          git fetch --prune origin "+refs/heads/*:refs/remotes/origin/*"
+          # what somebody put right in the open one stays there until it is merged, and goes to the project then
+          if [ -n "$open" ] && git log --format=%ae origin/main..origin/locodeck-translations | grep -qvF "41898282+github-actions[bot]"; then
+            echo "::notice::Pull request $open has a change of somebody. Merge it, and the next run goes on from there."
+            exit 0
+          fi
           if git diff --quiet HEAD^ HEAD; then
             # both sides agree, so what an open one proposes is out of date
             if [ -n "$open" ]; then gh pr close "$open" --comment "Both sides have the same texts now."; fi
             exit 0
           fi
-          git push --force origin HEAD:refs/heads/locodeck-translations
+          # not over a change that came in just now
+          git push --force-with-lease=locodeck-translations:"$(git rev-parse --quiet --verify origin/locodeck-translations || true)" origin HEAD:refs/heads/locodeck-translations
           if [ -z "$open" ]; then
             gh pr create --base main --head locodeck-translations --title "Update translations" --body "Translations from locodeck."
           fi

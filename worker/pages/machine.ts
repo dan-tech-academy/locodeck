@@ -27,7 +27,10 @@ ${entries.flatMap(([path, updated]) => tags.map((tag) => `  <url><loc>${addressO
 export function pageMarkdown(page: Page, library: Library, owner: Owner): string {
   const linkTo = (href: string) => {
     const [path, place] = href.split("#");
-    return library.at(path) ? `${addressOf(path, owner)}.md${place ? `#${place}` : ""}` : `${owner.origin}${hrefIn(language(), href)}`;
+    if (path && !library.at(path)) return `${owner.origin}${hrefIn(language(), href)}`;
+    // the places of a page have English names, which only its HTML has beside a translated heading
+    if (place && language() !== BASE) return `${addressOf(path || page.path, owner)}#${place}`;
+    return path ? `${addressOf(path, owner)}.md${place ? `#${place}` : ""}` : href;
   };
   const list = page.hub ? `\n${library.of(page.kind).map((to) => line(to, owner)).join("\n")}\n` : "";
   const checked = page.meta.checked ? `${t("read.md.checked", { day: page.meta.checked })} ` : "";
