@@ -45,6 +45,8 @@ const FROM = {
 };
 /** Something new comes in: rise, drop or pop. */
 export const enter = (el, how = "rise", { delay = 0 } = {}) => play(el, [FROM[how], HERE], { ease: how === "pop" ? "spring-fast" : "spring", delay });
+/** What a page or a step of one consists of comes in from a little below, whole from the first frame. */
+export const arrive = (el) => play(el, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page", id: "arrive" });
 /** Several, one shortly after the other. */
 export const enterAll = (els, how = "rise") => [...els].forEach((el, n) => enter(el, how, { delay: Math.min(n, 8) * 30 }));
 /** It was pressed, and is done. */
@@ -158,6 +160,14 @@ export function partWith(el, how = "shrink", { origin = "", over = false, scrim 
     play(shade, [{ opacity: 1 }, { opacity: 0 }], { time: "out", ease: "fade", stay: true }).then(() => shade.remove());
   }
   return go(picture, how, origin);
+}
+/** Something else fills `el` after `change`: what was there goes over it, and it arrives. */
+export function replace(el, change) {
+  if (!el.hasChildNodes()) return change();
+  partWith(el, "fade");
+  const answer = change();
+  arrive(el);
+  return answer;
 }
 /** Takes `el` out of the document at once and shows it going. */
 export function leave(el, how, options) {

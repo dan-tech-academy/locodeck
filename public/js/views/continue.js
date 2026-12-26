@@ -8,7 +8,7 @@ import { navigate, safeNext } from "../router.js";
 import { startSession } from "../session.js";
 import { html } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
-import { bones, errorBox, showErrorBox } from "../ui/widgets.js";
+import { bones, errorBox, refuse } from "../ui/widgets.js";
 import { legalLinks, markPage, sayPage } from "./auth.js";
 import { SIGN_IN, logInFirst } from "./connect.js";
 
@@ -37,7 +37,7 @@ export async function render(ctx) {
     const slot = say(t("continue.failed"), message, html`${errorBox()}<button type="button" class="btn btn--primary btn--xl btn--wide" data-door="${provider}">${t("do.tryAgain")}</button><a class="btn btn--text btn--sm" href="${back}">${t("do.back")}</a>`);
     slot.querySelector("[data-door]").addEventListener(
       "click",
-      (e) => leaveBy(e.currentTarget, { purpose, next }, ctx.signal).catch((err) => showErrorBox(slot.querySelector(".oops"), err)),
+      (e) => leaveBy(e.currentTarget, { purpose, next }, ctx.signal).catch((err) => refuse(slot.querySelector(".oops"), err)),
       { signal: ctx.signal },
     );
   };

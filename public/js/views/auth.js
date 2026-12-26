@@ -9,9 +9,10 @@ import { getAuthConfig, startSession } from "../session.js";
 import { brand } from "../site.js";
 import { isDark } from "../theme.js";
 import { langLine } from "../ui/ask.js";
-import { html, nextId } from "../ui/dom.js";
+import { html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
+import { enter, replace, shake } from "../ui/motion.js";
+import { errorBox, refuse, setBusy, showErrorBox } from "../ui/widgets.js";
 import { askForCode, codeStep, forgetCode, keptCode } from "./email-code.js";
 
 export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -131,6 +132,7 @@ export function markField(form, input, message) {
   if (message) input.setAttribute("aria-invalid", "true");
   else input.removeAttribute("aria-invalid");
   showErrorBox(box, message || null);
+  if (message) shake(input.closest(".field"));
   return !message;
 }
 export const fieldError = (name) => errorBox({ attrs: `data-error="${name}"` });
@@ -166,7 +168,7 @@ export function authForm(container, { mode = "login", title = "", next = current
   function drawForm({ message = "", name: nameNow = "" } = {}) {
     const now = fresh();
     const byCode = typed.byCode;
-    container.innerHTML = String(html`<form class="auth" novalidate>
+    const markup = html`<form class="auth" novalidate>
       ${title ? heading(title) : ""}
       <div class="doors" data-doors hidden></div>
       ${isNew ? html`<label class="field"><span class="field__label">${t("word.name")}</span><input name="name" value="${nameNow}" autocomplete="name" maxlength="100" /></label>` : ""}
@@ -176,7 +178,8 @@ export function authForm(container, { mode = "login", title = "", next = current
       ${isNew ? html`<div class="auth__check" data-turnstile hidden></div>` : ""}
       ${errorBox({ attrs: "data-form-error" })}
       <button type="submit" class="btn btn--primary btn--xl btn--wide">${byCode ? t("auth.sendCode") : t(isNew ? "auth.create" : "do.logIn")}</button>
-    </form>`);
+    </form>`;
+    replace(container, () => setHtml(container, markup));
 
     const form = container.querySelector("form");
     const formError = form.querySelector("[data-form-error]");
@@ -205,7 +208,7 @@ export function authForm(container, { mode = "login", title = "", next = current
       "click",
       (e) => {
         const door = e.target.closest("[data-door]");
-        if (door) leaveBy(door, { next }, now).catch((err) => showErrorBox(formError, err));
+        if (door) leaveBy(door, { next }, now).catch((err) => refuse(formError, err));
       },
       { signal: now },
     );
@@ -242,11 +245,12 @@ export function authForm(container, { mode = "login", title = "", next = current
         }
         setBusy(submit, true, byCode ? t("doing.sending") : t(isNew ? "auth.creating" : "auth.loggingIn"));
         let sent = false;
+        let isIn = false;
         try {
           const body = { email: email.value.trim() };
           if (isNew) body.name = name.value.trim();
           const proof = check ? await check.response() : {};
-          if (proof.error) return showErrorBox(formError, proof.error);
+          if (proof.error) return refuse(formError, proof.error);
           if (proof.token) body.turnstile_token = proof.token;
           sent = true;
           if (byCode) {
@@ -255,7 +259,9 @@ export function authForm(container, { mode = "login", title = "", next = current
             return;
           }
           body.password = password.value;
-          done(await api(`/v1/auth/${isNew ? "signup" : "login"}`, { method: "POST", body }));
+          const session = await api(`/v1/auth/${isNew ? "signup" : "login"}`, { method: "POST", body });
+          isIn = true;
+          done(session);
         } catch (err) {
           if (now.aborted) return;
           if (err.status === 409) {
@@ -268,11 +274,12 @@ export function authForm(container, { mode = "login", title = "", next = current
           } else if (err.details?.field === "email") {
             markField(form, email, err.message);
             email.focus();
-          } else showErrorBox(formError, err);
+          } else refuse(formError, err);
         } finally {
           // a token is spent once sent, so every attempt that leaves the form open gets a new check
           if (sent && !now.aborted) check?.reset();
-          if (form.isConnected) setBusy(submit, false);
+          // whoever is in has this page before them until the next one is there
+          if (!isIn && form.isConnected) setBusy(submit, false);
         }
       },
       { signal: now },
@@ -310,17 +317,26 @@ const HELLO = [
 
 // The two halves every account page has: the form, and what it does.
 export function gatePage({ foot = "", stage, stageClass = "gate__stage" }) {
-  return html`<div class="gate">
-    <section class="tile gate__form">${brand()}<div data-auth></div><div class="gate__foot">${foot}</div></section>
-    <section class="${stageClass}" aria-hidden="true">${stage}</section>
+  return html`<div class="gate" data-frame="gate">
+    <section class="tile gate__form">${brand()}<div data-auth data-fill></div><div class="gate__foot">${foot}</div></section>
+    <section class="${stageClass}" aria-hidden="true" data-fill="${stageClass}">${stage}</section>
   </div>`;
 }
 
-// An account page whose picture is one big shape, with `body` where the form stands. Returns that place.
+// An account page whose picture is one big shape, with `body` where the form stands. Returns that place. Where such a
+// page stands already it is the same one, whose shape turns into the next.
 export function markPage(ctx, body, { palette, glyph, shape, foot = "" }) {
-  ctx.root.innerHTML = String(gatePage({ foot, stage: html`<span class="shape s-${shape}">${icon(glyph)}</span>`, stageClass: `ask__stage is-mark l-${palette}` }));
+  const mark = ctx.root.querySelector(".gate .is-mark > .shape");
+  const sign = String(icon(glyph));
+  if (!mark) setHtml(ctx.root, gatePage({ foot, stage: html`<span class="shape s-${shape}">${icon(glyph)}</span>`, stageClass: `ask__stage is-mark l-${palette}` }));
+  else {
+    mark.className = `shape s-${shape}`;
+    mark.parentElement.className = `ask__stage is-mark l-${palette}`;
+    if (mark.innerHTML !== sign) enter(setHtml(mark, sign).firstElementChild, "pop");
+    setHtml(ctx.root.querySelector(".gate__foot"), foot);
+  }
   const slot = ctx.root.querySelector("[data-auth]");
-  slot.innerHTML = String(body);
+  replace(slot, () => setHtml(slot, body));
   return slot;
 }
 
@@ -348,7 +364,8 @@ export async function render(ctx) {
   ctx.setTitle(t(isNew ? "auth.create" : "do.logIn"));
   const legal = await legalLinks();
   if (ctx.signal.aborted) return;
-  ctx.root.innerHTML = String(
+  setHtml(
+    ctx.root,
     gatePage({
       foot: html`${modeSwitch(mode, { signup: `#/signup${query}`, login: `#/login${query}` })}${legal}`,
       stage: HELLO.map(([tag, before, after]) => langLine(tag, html`${before}<span class="hole" data-name>{name}</span>${after}`)),

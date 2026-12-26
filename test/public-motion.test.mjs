@@ -4,6 +4,7 @@
 // here is skipped.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 
 const BASE = process.env.LOCODECK_TEST_BASE;
@@ -211,5 +212,186 @@ test("a link into the app makes its code ready, and asks nothing about anybody",
   assert.deepEqual(asked.filter((url) => url.startsWith("/v1/")), []);
   assert.equal(page.url(), `${BASE}/docs`);
   assert.equal(await page.locator("#app").count(), 0, "the app itself has not started");
+  assert.deepEqual(errors, []);
+});
+
+// ---------- log in, sign up, the code, a lost password ----------
+
+const RUN = randomBytes(4).toString("hex");
+const PASSWORD = "password123";
+async function signUp(name) {
+  const res = await fetch(`${BASE}/v1/auth/signup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `motion-${name}-${RUN}@example.com`, password: PASSWORD, name }) });
+  assert.equal(res.status, 201);
+  return res.json();
+}
+
+// This server sends no email: here it says that it does, and answers as if.
+async function asIfItSentEmail(context) {
+  await context.route(`${BASE}/`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('"password_reset":false,"email_code":false', '"password_reset":true,"email_code":true') });
+  });
+  await context.route("**/v1/auth/code", (route) => route.fulfill({ json: { request: "asked", expires_in: 600 } }));
+  await context.route("**/v1/auth/code/verify", (route) => route.fulfill({ status: 400, json: { error: { code: "wrong_code", message: "That is not the code." } } }));
+  await context.route("**/v1/auth/password/forgot", (route) => route.fulfill({ json: {} }));
+}
+async function gate(t, hash, options) {
+  const s = await open(t, "/robots.txt", { viewport: { width: 1200, height: 1100 }, script: countShakes, ...options });
+  await asIfItSentEmail(s.context);
+  await s.page.goto(`${BASE}/${hash}`, { waitUntil: "networkidle" });
+  return s;
+}
+const countShakes = () => {
+  window.shaken = [];
+  const { animate } = Element.prototype;
+  Element.prototype.animate = function (frames, options) {
+    if (options?.id === "shake") window.shaken.push(this.className);
+    return animate.call(this, frames, options);
+  };
+};
+
+// Writes down in each frame where the frame of the page stands and what is in it, until `stop` is called.
+const watchGate = (page) =>
+  page.evaluate(() => {
+    const trail = [];
+    let on = true;
+    const at = (x) => (x ? [x.getBoundingClientRect()].map(({ left, top }) => `${Math.round(left)} ${Math.round(top)}`)[0] : "");
+    const look = () => {
+      const view = document.querySelector("#app > .view:not([inert])");
+      const tile = view?.querySelector("[data-frame] > .tile");
+      trail.push({ tile: at(tile), logo: at(tile?.querySelector(".logo")), foot: at(document.querySelector(".foot--bare")), says: tile?.querySelector("h1")?.textContent ?? "" });
+      if (on) requestAnimationFrame(look);
+    };
+    look();
+    window.stopWatching = () => {
+      on = false;
+      return trail;
+    };
+  });
+
+test("the way through log in and sign up changes within one frame, and the email goes along", { skip: SKIP }, async (t) => {
+  const { page, errors } = await gate(t, "#/login");
+  await page.fill('[name="email"]', "ana@example.com");
+  await watchGate(page);
+  const to = async (press, title) => {
+    await page.click(`#app > .view:not([inert]) ${press}`);
+    await page.locator("#app > .view:not([inert]) h1", { hasText: title }).waitFor();
+  };
+  await to('a[href="#/signup"]', "Say hello.");
+  assert.equal(await page.inputValue('.view:not([inert]) [name="email"]'), "ana@example.com");
+  await to('a[href="#/login"]', "Welcome back.");
+  await to("[data-forgot]", "Lost your password?");
+  assert.equal(await page.inputValue('.view:not([inert]) [name="email"]'), "ana@example.com");
+  await to('[type="submit"]', "Check your email.");
+  await to('.gate__foot a[href="#/login"]', "Welcome back.");
+  await to("[data-by]", "Welcome back.");
+  assert.equal(await page.inputValue('.view:not([inert]) [name="email"]'), "ana@example.com");
+  await to('[type="submit"]', "Check your email.");
+  await page.waitForTimeout(600);
+  const trail = await page.evaluate(() => window.stopWatching());
+  for (const part of ["tile", "logo", "foot"]) assert.deepEqual([...new Set(trail.map((f) => f[part]))], [trail[0][part]], `the ${part} stands still`);
+  assert.deepEqual(trail.filter((f) => !f.says), [], "and nobody sees it without words");
+  // what was left is not kept behind the page
+  assert.equal(await page.locator("#app > .view").count(), 1);
+  assert.equal(await page.locator(".ghosts").evaluateAll((all) => all.reduce((n, x) => n + x.children.length, 0)), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("what did not work shakes once, keeps what was typed and can be tried again", { skip: SKIP }, async (t) => {
+  const { page, context, errors } = await gate(t, "#/login");
+  const shaken = () => page.evaluate(() => window.shaken.splice(0));
+  const submit = page.locator('#app [type="submit"]');
+  await submit.click();
+  assert.equal((await shaken()).length, 2, "both fields are empty");
+  await page.fill('[name="email"]', "nobody@example.com");
+  await page.fill('[name="password"]', "not the one");
+  await submit.click();
+  await page.locator('[data-error="password"]:visible').waitFor();
+  assert.deepEqual(await shaken(), ["field field--row"]);
+  for (const answer of [(route) => route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } }), (route) => route.abort()]) {
+    await context.route("**/v1/auth/login", answer);
+    await submit.click();
+    await page.locator("[data-form-error]:visible").waitFor();
+    await page.locator('#app [type="submit"]:enabled').waitFor();
+    assert.deepEqual(await shaken(), ["oops"]);
+    assert.equal(await page.inputValue('[name="password"]'), "not the one");
+    await context.unroute("**/v1/auth/login");
+  }
+  await page.click("[data-by]");
+  await submit.click();
+  await page.locator('[name="code"]').pressSequentially("123456");
+  await page.locator('[name="code"][aria-invalid]').waitFor();
+  assert.deepEqual(await shaken(), ["code6"]);
+  assert.deepEqual(errors, []);
+});
+
+test("from logging in to the projects and back there is no empty frame, over a slow connection", { skip: SKIP }, async (t) => {
+  const { user } = await signUp("ana");
+  const { page, context, errors } = await gate(t, "#/login", { colorScheme: "dark", viewport: { width: 1200, height: 800 } });
+  await context.route(/\/v1\//, (route) => setTimeout(() => route.continue().catch(() => {}), 300));
+  const eyes = await context.newPage();
+  await page.bringToFront();
+  await page.fill('[name="email"]', user.email);
+  await page.fill('[name="password"]', PASSWORD);
+  const frames = await framesOf(
+    page,
+    async () => {
+      await page.click('[type="submit"]');
+      // the button says so for as long as the page is there
+      await page.waitForFunction(() => localStorage.getItem("locodeck_token"));
+      assert.ok(await page.evaluate(() => Boolean(document.querySelector('[type="submit"][aria-busy]:disabled') || document.querySelector(".rail"))));
+      await page.locator(".page .view h1").waitFor();
+      await page.waitForTimeout(600);
+      await page.click(".rail__me");
+      await page.locator(".menu").getByText("Log out").click();
+      await page.locator(".auth input").first().waitFor();
+      await page.waitForTimeout(600);
+    },
+    { eyes },
+  );
+  assert.ok(Math.min(...frames) > 8, frames.join(" "));
+  assert.equal(await page.locator(".app").count(), 0);
+  // and in again: the rail is alive
+  await page.fill('[name="email"]', user.email);
+  await page.fill('[name="password"]', PASSWORD);
+  await page.click('[type="submit"]');
+  await page.click('.rail a[href="#/team"]');
+  await page.locator('.app:not([inert]) .rail a[href="#/team"][aria-current]').waitFor();
+  assert.equal(await page.locator(".app").getAttribute("style"), null);
+  assert.deepEqual(errors, []);
+});
+
+test("a page that asks a question keeps its frame and its picture while the question changes", { skip: SKIP }, async (t) => {
+  const { token } = await signUp("device");
+  const { page, errors } = await gate(t, "#/device");
+  const picture = () => page.evaluate(() => document.querySelector(".view:not([inert]) .ask__stage").kept);
+  const mark = () => page.evaluate(() => (document.querySelector(".view:not([inert]) .ask__stage").kept = true));
+  await mark();
+  await page.click('.view:not([inert]) [data-mode="signup"]');
+  await page.locator('[name="name"]').waitFor();
+  assert.equal(await picture(), true);
+  await page.evaluate((value) => localStorage.setItem("locodeck_token", value), token);
+  await page.goto(`${BASE}/robots.txt`);
+  await page.goto(`${BASE}/#/device`, { waitUntil: "networkidle" });
+  await page.fill('[name="code"]', "nonsense");
+  await page.click('[type="submit"]');
+  assert.deepEqual(await page.evaluate(() => window.shaken), ["field"]);
+  await page.fill('[name="code"]', "BCDF-GHJK");
+  await page.click('[type="submit"]');
+  await page.locator(".view:not([inert]) .bones").waitFor({ state: "attached" }).then(mark);
+  await page.locator(".view:not([inert]) .ask__stage.is-no").waitFor();
+  assert.equal(await picture(), true);
+  assert.deepEqual(errors, []);
+});
+
+test("with less motion the forms change at once and nothing moves", { skip: SKIP }, async (t) => {
+  const { page, errors } = await gate(t, "#/login", { motion: false });
+  await page.click('a[href="#/signup"]');
+  await page.locator('[name="name"]').waitFor();
+  assert.equal(await page.locator("#app > .view").count(), 1);
+  await page.click('[type="submit"]');
+  await page.click("[data-by]");
+  await page.click("[data-by]");
+  assert.deepEqual(await page.evaluate(() => [window.shaken, document.getAnimations().length]), [[], 0]);
   assert.deepEqual(errors, []);
 });

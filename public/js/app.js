@@ -14,7 +14,7 @@ import { clearSession, dropProject, ensureListed, getAuthConfig, getMe, getProje
 import { ask, isKept, isSince } from "./store.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
-import { play, unfold } from "./ui/motion.js";
+import { arrive, partWith, play, unfold } from "./ui/motion.js";
 import { toast } from "./ui/toast.js";
 import { el, html, on, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
@@ -208,18 +208,20 @@ const turn = () => new Promise((go) => setTimeout(go));
 // The page that is left stays where it stands, over the next one, which is there and works from the first moment, and
 // goes as soon as that one has something to show. That is the page beside the rail, or the rail with it.
 let leaving = null;
-const PINNED = ["position", "z-index", "left", "top", "width", "margin", "pointer-events", "--foot"];
 
 function pin(root, at) {
   leaving = root;
   if (root.inert) return;
-  // what is measured by the room that the foot leaves keeps its height without it
-  const foot = getComputedStyle(root).getPropertyValue("--foot");
   root.inert = true;
   root.setAttribute("aria-hidden", "true");
   if (root !== shell?.root) for (const x of [root, ...root.querySelectorAll("[id]")]) x.removeAttribute("id");
-  const over = root.parentElement === app ? "calc(var(--z-rail) + 1)" : "1";
-  ["fixed", over, `${at.left}px`, `${at.top}px`, `${at.width}px`, "0", "none", foot].forEach((value, i) => root.style.setProperty(PINNED[i], value));
+  const place = { position: "fixed", zIndex: 1, left: `${at.left}px`, top: `${at.top}px`, width: `${at.width}px`, margin: "0", pointerEvents: "none" };
+  if (root.parentElement !== app) return void Object.assign(root.style, place);
+  // what is measured by the room that the foot leaves keeps its height without it
+  root.style.setProperty("--foot", getComputedStyle(root).getPropertyValue("--foot"));
+  // it scrolls by itself now, since the rail sticks to what scrolls
+  Object.assign(root.style, place, { zIndex: "calc(var(--z-rail) + 1)", top: "0", height: "100dvh", overflow: "hidden" });
+  root.scrollTop = -at.top;
 }
 
 // The rail comes back with the next page that has one.
@@ -227,7 +229,7 @@ function unpin(root) {
   if (leaving === root) leaving = null;
   root.inert = false;
   root.removeAttribute("aria-hidden");
-  for (const name of PINNED) root.style.removeProperty(name);
+  root.removeAttribute("style");
   for (const a of root.getAnimations()) a.cancel();
 }
 
@@ -248,16 +250,17 @@ function letGo() {
 // Where the things stand that the next page may show as well: a project's card and the head of its page.
 const placesIn = (root) => new Map([...(root?.querySelectorAll("[data-same]") ?? [])].map((x) => [x.dataset.same, x.getBoundingClientRect()]));
 
-// Two pages in the same frame, such as log in and sign up: it stands still, and only what fills it comes in.
+// Two pages in the same frame, such as log in and sign up: it stands still, and only what fills it with something
+// else comes in.
 function movesIn(root, old) {
   const frame = root.querySelector("[data-frame]");
-  const same = frame && frame.dataset.frame === old?.querySelector("[data-frame]")?.dataset.frame;
-  return same ? [...frame.querySelectorAll("[data-fill]")] : [root];
+  if (!frame || frame.dataset.frame !== old?.querySelector("[data-frame]")?.dataset.frame) return [root];
+  return [...frame.querySelectorAll("[data-fill]")].filter((x) => !x.dataset.fill || !old.querySelector(`[data-fill="${x.dataset.fill}"]`));
 }
 
 let entrance = Promise.resolve();
 function comeIn(root, places, old) {
-  entrance = Promise.all(movesIn(root, old).map((x) => play(x, [{ transform: "translateY(16px)" }, { transform: "none" }], { time: "page" })));
+  entrance = Promise.all(movesIn(root, old).map(arrive));
   for (const x of root.querySelectorAll("[data-same]")) {
     const from = places.get(x.dataset.same);
     if (from && from.bottom > 0 && from.top < innerHeight) unfold(x, from);
@@ -395,6 +398,7 @@ async function render() {
     const foot = layout === "bare" && route.public && !route.site && path !== "/edit" ? el(languageFoot()) : null;
     // The page that is left stays in its place in the document, since what moves there begins its motion again
     // when it is put elsewhere. The new one stands before it, for whoever looks for something on the page.
+    if (!foot) partWith(app.querySelector(":scope > .foot--bare"), "fade");
     for (const x of [...container.childNodes]) if (x !== leaves) x.remove();
     container.prepend(root, ...(foot ? [foot] : []));
     if (leaves?.isConnected) pin(leaves, at);
