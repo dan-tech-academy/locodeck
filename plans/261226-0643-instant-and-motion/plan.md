@@ -1,6 +1,6 @@
 # Every press answers at once, and pages move into each other
 
-Status: built and checked on 2026-12-26, waits for the owner's review of the pull request. Issue: [#90](https://github.com/dan-tech-academy/locodeck/issues/90). What the owner saw and chose: [preview](../reports/261226-0612-advise-motion-preview.html), at its middle strength.
+Status: approved by the owner and merged with [#100](https://github.com/dan-tech-academy/locodeck/pull/100) on 2026-12-27, released as 0.16.0. Issue: [#90](https://github.com/dan-tech-academy/locodeck/issues/90). What the owner saw and chose: [preview](../reports/261226-0612-advise-motion-preview.html), at its middle strength.
 
 ## Outcome
 

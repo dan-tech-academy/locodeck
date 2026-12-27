@@ -395,7 +395,7 @@
   }
 
   window.Locodeck = {
-    version: "0.15.2",
+    version: "0.16.0",
     init: init,
     load: load,
     t: t,
