@@ -5,7 +5,7 @@
 // and app.js loads it anew when somebody goes to another page.
 
 /** The version of locodeck. The Worker has it from here as well (worker/util.ts). */
-export const VERSION = "0.15.2";
+export const VERSION = "0.16.0";
 
 // for how long an answer tells which version is live
 const RECENT = 30_000;
