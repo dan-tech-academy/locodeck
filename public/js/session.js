@@ -2,6 +2,9 @@
 // billing state, and the instance settings the dashboard reads once per page load.
 import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
 import { isUntold, keepLanguage, readerLanguage, t } from "./i18n.js";
+import { forget, isSince, isWrong, outdate, patch, read } from "./store.js";
+import { forgetTexts, forgetTextsOf } from "./texts.js";
+import { allSent } from "./writes.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
@@ -11,12 +14,13 @@ const UNSAVED_KEY = "locodeck_unsaved";
 // more comments than this nobody has begun and means to send
 const MOST_COMMENTS = 50;
 const PROJECT_TTL = 30_000;
+const LIST = "/v1/projects";
+const BILLING = "/v1/billing";
 
 let mePromise = null;
-let projectsPromise = null;
-let billingPromise = null;
+// whose token this browser had when that was asked: another tab can sign in as somebody else
+let askedWith = "";
 let configPromise = null;
-const projectCache = new Map();
 const listeners = new Set();
 let takenBackHandler = () => {};
 
@@ -30,7 +34,9 @@ function emit() {
 }
 
 export function getMe() {
+  if (askedWith !== getToken()) mePromise = null;
   if (!mePromise) {
+    askedWith = getToken();
     const request = api("/v1/me")
       .then(({ user }) => {
         // somebody can have signed in since this was asked
@@ -52,7 +58,7 @@ export async function setMyLanguage(language) {
   const { user } = await api("/v1/me", { method: "PATCH", body: { language } });
   // somebody else can have signed in since
   if (getToken() !== token) return;
-  mePromise = Promise.resolve(user);
+  [mePromise, askedWith] = [Promise.resolve(user), token];
   forgetOthers(user.id);
 }
 
@@ -111,16 +117,7 @@ export function getAuthConfig() {
 // The signed-in account's plan, usage and credits. Kept for the session, so the pricing page can
 // mark the current plan without another request; views that show the figures pass force to read
 // them fresh.
-export function getBilling({ force = false, signal } = {}) {
-  if (!billingPromise || force) {
-    const request = api("/v1/billing", { signal }).catch((e) => {
-      if (billingPromise === request) billingPromise = null;
-      throw e;
-    });
-    billingPromise = request;
-  }
-  return billingPromise;
-}
+export const getBilling = ({ force = false, signal } = {}) => read(BILLING, { fresh: force || isWrong(BILLING), signal });
 
 // What the account was when the browser left for Polar's payment page. The payment can reach the API
 // before the browser is back; next to this it still shows as one. Reading it takes it away.
@@ -138,49 +135,42 @@ export function takePaying() {
   }
 }
 
-export function listProjects({ force = false } = {}) {
-  if (!projectsPromise || force) {
-    projectsPromise = api("/v1/projects")
-      .then((r) => r.data)
-      .catch((e) => {
-        projectsPromise = null;
-        throw e;
-      });
-  }
-  return projectsPromise;
-}
+export const listProjects = async ({ force = false } = {}) => (await read(LIST, { fresh: force || isWrong(LIST) })).data;
 
 // Unknown slugs fail from the project list, so a stale link costs no 404 request.
 export async function ensureListed(slug) {
-  let list = await listProjects();
-  if (!list.some((p) => p.slug === slug)) list = await listProjects({ force: true });
-  if (!list.some((p) => p.slug === slug)) throw new ApiError(t("project.notThere", { slug }), { status: 404, code: "not_found" });
+  const isIn = (list) => list.some((p) => p.slug === slug);
+  if (isIn((await read(LIST)).data) || isIn(await listProjects({ force: true }))) return;
+  throw new ApiError(t("project.notThere", { slug }), { status: 404, code: "not_found" });
 }
 
-export function getProject(slug, { force = false } = {}) {
-  const hit = projectCache.get(slug);
-  if (hit && !force && Date.now() - hit.at < PROJECT_TTL) return hit.promise;
-  const promise = ensureListed(slug)
-    .then(() => api(projectPath(slug)))
-    .catch((e) => {
-      projectCache.delete(slug);
-      throw e;
-    });
-  projectCache.set(slug, { promise, at: Date.now() });
-  return promise;
+export async function getProject(slug, { force = false } = {}) {
+  await ensureListed(slug);
+  const path = projectPath(slug);
+  return read(path, { fresh: force || !isSince(path, Date.now() - PROJECT_TTL) });
 }
+
+/** What a page of a project reads: the project and the paths below it. For the `needs` of a view (app.js). */
+export const projectNeeds = (slug, ...paths) => [LIST, projectPath(slug), ...paths.map((path) => projectPath(slug, path))];
 
 export function baseLanguage(project) {
   return project.languages.find((l) => l.is_base === 1 || l.is_base === true) || project.languages[0] || null;
 }
 
 export function invalidateProject(slug) {
-  projectCache.delete(slug);
+  outdate(projectPath(slug));
   emit();
 }
 
 export function invalidateProjects() {
-  projectsPromise = null;
+  outdate(LIST, { only: true });
+  emit();
+}
+
+/** Nothing that was known of a project counts any more: what somebody may do in it is another thing now. */
+export function dropProject(slug) {
+  forget(LIST, { only: true });
+  forget(projectPath(slug));
   emit();
 }
 
@@ -195,11 +185,28 @@ export function takenBack(slug) {
   return takenBackHandler(slug);
 }
 
-// After a project is deleted: drop it from both caches and notify once, so listeners see it as
-// unknown from the project list instead of asking the server for it.
+/** A project has another name from here on, wherever it stands. `sent` is the request that says so, which can still fail. */
+export function renameProject(slug, name, sent) {
+  const named = (projects) => {
+    for (const p of projects || []) if (p.slug === slug) p.name = name;
+  };
+  patch(projectPath(slug), (project) => void (project.name = name), sent);
+  patch(LIST, ({ data }) => named(data), sent);
+  patch("/v1/team", ({ members, invites }) => [...members, ...invites].forEach((row) => named(row.projects)), sent);
+  emit();
+  sent.catch(emit);
+}
+
+// After a project is deleted or left: drop it from both caches and notify once, so listeners see it as
+// unknown from the project list instead of asking the server for it. What whoever is here typed in it and could not
+// store goes too, or it would be in the fields of another project that gets the same address. What somebody else
+// typed in this tab stays theirs.
 export function forgetProject(slug) {
-  projectCache.delete(slug);
-  projectsPromise = null;
+  forgetTextsOf(writer, slug);
+  for (const [place] of keptTexts()) if (place[0] === writer && place[1] === slug) dropText(place);
+  forget(projectPath(slug));
+  patch(LIST, (list) => void (list.data = list.data.filter((p) => p.slug !== slug)));
+  outdate(LIST, { only: true });
   if (lastProject() === slug) setLastProject("");
   emit();
 }
@@ -318,6 +325,9 @@ export function dropText(place) {
   if (unsavedTexts().delete(JSON.stringify(place))) keepUnsaved();
 }
 
+/** All of them, each as [place, kept]. */
+export const keptTexts = () => [...unsavedTexts()].map(([place, kept]) => [JSON.parse(place), kept]);
+
 /** Whether something that was typed is nowhere but in this page, and gone when it is loaded anew. */
 export const holdsWork = () => Boolean(unkept) || !isUnsavedKept;
 
@@ -326,6 +336,7 @@ export function forgetPlaces() {
   unkept = null;
   unsaved = new Map();
   keepUnsaved();
+  forgetTexts();
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);
   localStorage.removeItem(COMMENTS_KEY);
@@ -343,14 +354,14 @@ export function startSession(token) {
 
 export function clearSession() {
   mePromise = null;
-  projectsPromise = null;
-  billingPromise = null;
-  projectCache.clear();
+  forget();
   sessionStorage.removeItem(PAYING_KEY);
   emit();
 }
 
 export async function logout() {
+  // what was changed a moment ago is stored before the token ends
+  await allSent();
   try {
     await api("/v1/auth/logout", { method: "POST" });
   } catch {

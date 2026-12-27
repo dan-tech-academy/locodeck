@@ -5,15 +5,19 @@
 import { api, enc, projectPath } from "../api.js";
 import { listOf, rich, t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
+import { navigate } from "../router.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
+import { nameOf, sendAbout } from "../strings.js";
 import { namesIn } from "../team.js";
 import { debounce, el, fold, html, modKey, nextId, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape, personShape } from "../ui/look.js";
+import { enter, flip as slide, partWith } from "../ui/motion.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
+import { send } from "../writes.js";
 import { readComments, renewBell } from "./bell.js";
-import { composing, langName } from "./shared.js";
+import { composing, langName, notStored, stringsHref } from "./shared.js";
 import { byWhom } from "./undo.js";
 
 // as the server has it (worker/comments.ts)
@@ -101,9 +105,16 @@ export const talkSays = ({ open, begun }) => [open ? threadsSay(open) : "", begu
 
 const growsAlone = () => CSS.supports("field-sizing", "content");
 
-// A field for a comment. What is typed is kept (`kept` is { get, keep, drop } for this place) until `onSend`
-// has sent it. It gets { text, mentions, whole }. `was` is the comment that is changed. `whole` offers to
-// speak of the whole string instead of one language, and `onCancel` drops a change.
+// A comment behind what was typed in its field since.
+function behind(now, comment) {
+  const lead = now?.text.trim() ? `${now.text}\n\n` : "";
+  const names = comment.names.map((name) => ({ ...name, start: name.start + lead.length, end: name.end + lead.length }));
+  return { text: lead + comment.text, names: [...(lead ? now.names : []), ...names], whole: lead ? now.whole : comment.whole };
+}
+
+// A field for a comment. What is typed is kept (`kept` is { get, keep, drop } for this place). `onSend` gets
+// { text, names, whole } and shows it in its thread, and the field is free for the next one. `was` is the comment
+// that is changed. `whole` offers to speak of the whole string instead of one language, and `onCancel` drops a change.
 function commentField({ label, says, sends, kept, people, was = { text: "", names: [] }, whole = false, onSend, onCancel = null }) {
   const id = nextId("say");
   const begun = kept.get() || { ...was, whole: false };
@@ -126,7 +137,6 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
   const wholeBtn = $("[data-whole]");
   let { text: before, names, whole: isWhole } = begun;
   area.value = before;
-  let busy = false;
   // everybody else in the project, once they are known
   let known = null;
   let offered = [];
@@ -206,30 +216,21 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
     );
   };
 
-  const send = async () => {
-    if (busy || sendBtn.disabled) return;
-    busy = true;
+  const sendIt = () => {
+    if (sendBtn.disabled) return;
     fail(null);
-    // a button that waits cannot keep the focus, and the text cannot change under the request
+    const text = area.value;
+    const comment = { text, names: names.filter((n) => text.slice(n.start, n.end) === `@${n.name}`).sort((a, b) => a.start - b.start), whole: isWhole };
+    // a button that has nothing to send cannot keep the focus
     if (box.contains(document.activeElement)) area.focus({ preventScroll: true });
-    area.readOnly = true;
-    setBusy(sendBtn, true);
-    try {
-      const text = area.value;
-      const meant = names.filter((n) => text.slice(n.start, n.end) === `@${n.name}`).sort((a, b) => a.start - b.start);
-      await onSend({ text, mentions: meant.map((n) => n.id), whole: isWhole });
-      kept.drop();
-      [area.value, before, names] = ["", "", []];
-    } catch (err) {
-      if (box.isConnected) fail(err);
-      else toastError(err, t("thread.notSent"));
-    } finally {
-      busy = false;
-      area.readOnly = false;
-      setBusy(sendBtn, false);
-      sync();
-      paintOffers();
-    }
+    clear();
+    onSend(comment);
+  };
+  const clear = () => {
+    kept.drop();
+    [area.value, before, names] = ["", "", []];
+    sync();
+    paintOffers();
   };
 
   area.addEventListener("input", () => {
@@ -246,7 +247,7 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
     if (composing(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      send();
+      sendIt();
       return;
     }
     if (!offered.length || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -275,9 +276,9 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
   box.addEventListener("mousedown", (e) => e.target.closest("button") && e.preventDefault());
   box.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
-    if (!btn || busy) return;
+    if (!btn) return;
     if (btn.dataset.person) pick(offered[btn.dataset.person]);
-    else if (btn === sendBtn) send();
+    else if (btn === sendBtn) sendIt();
     else if (btn === wholeBtn) {
       isWhole = !isWhole;
       keep();
@@ -297,22 +298,20 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
       area.focus({ preventScroll: true });
       area.setSelectionRange(area.value.length, area.value.length);
     },
-    // Takes in what was typed elsewhere, behind what stands here. False while a comment is on its way.
+    // Takes in what was typed elsewhere, or could not be sent, behind what stands here.
     add(comment) {
-      if (busy) return false;
-      const lead = area.value.trim() ? `${area.value}\n\n` : "";
-      const [from, to] = [area.selectionStart, area.selectionEnd];
-      names = [...(lead ? names : []), ...comment.names.map((n) => ({ ...n, start: n.start + lead.length, end: n.end + lead.length }))];
-      before = lead + comment.text;
+      const [from, to] = area.value ? [area.selectionStart, area.selectionEnd] : [comment.text.length, comment.text.length];
+      ({ text: before, names, whole: isWhole } = behind({ text: area.value, names, whole: isWhole }, comment));
       area.value = before;
       area.setSelectionRange(from, to);
       keep();
       sync();
-      return true;
     },
+    fail,
+    clear,
     // Drops a change that is not wanted any more; false when there is none to drop.
     cancel() {
-      if (!onCancel || busy) return Boolean(onCancel);
+      if (!onCancel) return false;
       kept.drop();
       onCancel();
       return true;
@@ -336,12 +335,13 @@ function arrange(list, nodes) {
   }
 }
 
-// A button that waits cannot keep the keyboard, and without it the cell would take itself for left. So what the
-// button stands in holds it meanwhile.
-const hold = (node) => node.contains(document.activeElement) && node.focus({ preventScroll: true });
+// A button that waits or goes cannot keep the keyboard, and without it the cell would take itself for left. So what
+// the button stands in, `by`, holds it meanwhile.
+const hold = (node, by = node) => node.contains(document.activeElement) && by.focus({ preventScroll: true });
 
-/** The comments of a project's strings. `onCount(row)` hears when a string has more or fewer open threads. */
-export function projectTalk({ slug, project, signal, onCount }) {
+/** The comments of a project's strings. `onCount(row)` hears when a string has more or fewer open threads, and
+ * `moved(change)` runs what makes a cell longer or shorter. `isLeft()` says whether the page goes. */
+export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
   const { access, languages } = project;
   const base = baseLanguage(project).tag;
   const find = (tag) => languages.find((l) => l.tag === tag);
@@ -419,6 +419,47 @@ export function projectTalk({ slug, project, signal, onCount }) {
     return { ...others, "": onAll + onSource };
   };
   const placeOf = (row, tag) => `${row.key_id}/${tag === base ? "" : tag}`;
+  // the fields that stand on the page, by the name that what is typed in them is kept under
+  const fields = new Map();
+  const fieldAt = (id, options) => {
+    const field = commentField(options);
+    fields.set(id, field);
+    return field;
+  };
+  // What could not be sent goes back to the field that it was typed in. When nobody sees that any more, it is there
+  // again with its cell.
+  const bringBack = (id, row, place, comment, err) => {
+    const field = fields.get(id);
+    if (field?.el.isConnected) {
+      field.add(comment);
+      field.fail(err);
+      // the field keeps it, but nobody reads that there any more
+      if (!isLeft()) return;
+    } else {
+      begun.keep(id, { ...behind(begun.get(id), comment), place });
+      places = null;
+      onCount(row);
+    }
+    if (!isLeft()) return toastError(err, t("thread.notSent"));
+    const langs = place.slice(row.key_id.length + 1);
+    const back = stringsHref(slug, { ...(langs ? { langs } : {}), q: nameOf(row).key, open: nameOf(row).namespace });
+    toast(t("thread.notSent"), { type: "error", detail: err.message, error: err, duration: 15_000, action: { label: t("do.open"), onClick: () => navigate(back) } });
+  };
+  // What somebody writes, as the server will answer with it.
+  let made = 0;
+  const written = ({ text, names }) => {
+    const lead = text.length - text.trimStart().length;
+    return { text: text.trim(), mentions: names.map((n) => ({ user_id: n.id, name: n.name, start: n.start - lead, end: n.end - lead })) };
+  };
+  const mine = (comment) => ({ id: `new ${++made}`, by: { type: "user", name: me.name }, yours: true, ...written(comment), created_at: new Date().toISOString(), edited_at: null, isComing: true });
+  const bodyOf = ({ text, names }) => ({ text, mentions: names.map((n) => n.id) });
+  // The thread without one of its comments: the first leaves its place as long as there are answers.
+  const without = (thread, id) => {
+    const [first, ...answers] = thread.comments;
+    if (first.id === id) return answers.length ? { ...thread, comments: [{ ...first, text: "", mentions: [] }, ...answers] } : null;
+    const left = answers.filter((comment) => comment.id !== id);
+    return left.length || first.text ? { ...thread, comments: [first, ...left] } : null;
+  };
   const keptAt = (id, place) => ({
     get: () => begun.get(id),
     keep(comment) {
@@ -480,6 +521,11 @@ export function projectTalk({ slug, project, signal, onCount }) {
 
     const threadView = (first) => {
       let data = first;
+      // what the server has of it, and what is on its way: each of these changes it as the server will
+      let known = first;
+      const under = [];
+      const now = () => under.reduce((thread, change) => thread && change(thread), known);
+      let isDrawn = false;
       const node = el(html`<li class="thread" tabindex="-1" data-thread="${first.id}">
         <p class="thread__on" hidden></p>
         <ol data-said></ol>
@@ -489,16 +535,53 @@ export function projectTalk({ slug, project, signal, onCount }) {
       const list = node.querySelector("[data-said]");
       const oops = node.querySelector(".oops");
       const said = new Map();
-      const answer = commentField({
+      // Shows what `change` makes of the thread, and sends it with `request`. Resolves to the server's answer. A
+      // comment that is new here, `coming`, has an id of its own until then.
+      const act = async (change, request, says, coming = null) => {
+        under.push(change);
+        put(self, now());
+        let res = null;
+        try {
+          res = await send(["thread", first.id], request);
+        } finally {
+          under.splice(under.indexOf(change), 1);
+          if (res) {
+            known = res.thread;
+            if (res.not_found) nobody.set(res.id, res.not_found);
+            const item = said.get(coming?.id);
+            if (item) {
+              said.delete(coming.id);
+              said.set(res.id, item);
+              item.line.dataset.comment = res.id;
+            }
+          }
+          put(self, now());
+        }
+        announce([says, saysNobody(res.not_found)].filter(Boolean).join(". "));
+        return res;
+      };
+      const path = (id) => projectPath(slug, `/comments/${enc(id)}`);
+      const answer = fieldAt(first.id, {
         label: t("thread.answer"),
         says: () => t("thread.answer"),
         sends: t("do.send"),
-        kept: keptAt(data.id, place),
+        kept: keptAt(first.id, place),
         people,
-        onSend: async ({ text, mentions }) => {
-          took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }).catch(comesBack), t("thread.answered"));
-          // whoever answers has read the thread, which the server knows by itself
-          renewBell();
+        onSend: async (comment) => {
+          const own = mine(comment);
+          try {
+            // an answer opens a thread that was resolved
+            await act(
+              (thread) => ({ ...thread, resolved_at: null, resolved_by: null, comments: [...thread.comments, own] }),
+              () => api(projectPath(slug, "/comments"), { method: "POST", body: { thread: first.id, ...bodyOf(comment) } }),
+              t("thread.answered"),
+              own,
+            );
+            // whoever answers has read the thread, which the server knows by itself
+            renewBell();
+          } catch (err) {
+            comesBack(first.id, comment, err);
+          }
         },
       });
       node.querySelector("[data-answer]").replaceWith(answer.el);
@@ -515,37 +598,54 @@ export function projectTalk({ slug, project, signal, onCount }) {
       };
       const edit = (item) => {
         const { comment, line } = item;
-        const kept = keptAt(`${comment.id}/edit`, place);
+        const name = `${comment.id}/edit`;
         const over = () => {
           item.field = null;
           item.drawn = "";
           paintComment(item);
           line.querySelector('[data-talk="edit"]')?.focus({ preventScroll: true });
         };
-        item.field = commentField({
+        item.field = fieldAt(name, {
           label: t("thread.edit"),
           says: () => "",
           sends: t("do.save"),
-          kept,
+          kept: keptAt(name, place),
           people,
           was: { text: comment.text, names: comment.mentions.filter((m) => m.user_id).map((m) => ({ id: m.user_id, name: m.name, start: m.start, end: m.end })) },
-          onSend: async ({ text, mentions }) => {
-            const res = await api(projectPath(slug, `/comments/${enc(comment.id)}`), { method: "PATCH", body: { text, mentions } }).catch(comesBack);
-            // before the answer is drawn, which leaves alone what is being changed
-            kept.drop();
+          onSend: async (change) => {
+            const edited = { ...written(change), edited_at: new Date().toISOString() };
             over();
-            took(res, t("thread.changed"));
-            line.querySelector('[data-talk="edit"]')?.focus({ preventScroll: true });
+            try {
+              await act(
+                (thread) => ({ ...thread, comments: thread.comments.map((c) => (c.id === comment.id ? { ...c, ...edited } : c)) }),
+                () => api(path(comment.id), { method: "PATCH", body: bodyOf(change) }),
+                t("thread.changed"),
+              );
+            } catch (err) {
+              // the field is there again with what was typed, unless the comment is not
+              if (err?.status === 404 || !line.isConnected || item.field) return comesBack(name, change, err);
+              const isHere = line.contains(document.activeElement);
+              begun.keep(name, { ...change, place });
+              edit(item);
+              item.field.fail(err);
+              if (isHere) item.field.focus();
+            }
           },
           onCancel: over,
         });
         line.replaceChildren(item.field.el);
       };
       const paintComment = (item) => {
-        const now = JSON.stringify([item.comment, nobody.get(item.comment.id)]);
-        if (item.field || item.drawn === now) return;
-        item.drawn = now;
-        setHtml(item.line, commentView(item.comment));
+        const { line, comment } = item;
+        const drawn = JSON.stringify([comment, nobody.get(comment.id)]);
+        if (item.field || item.drawn === drawn) return;
+        item.drawn = drawn;
+        // the keyboard stays at the button that it is on
+        const at = line.contains(document.activeElement) ? document.activeElement.dataset.talk : "";
+        if (at) node.focus({ preventScroll: true });
+        setHtml(line, commentView(comment));
+        line.inert = Boolean(comment.isComing);
+        if (at) line.querySelector(`[data-talk="${at}"]`)?.focus({ preventScroll: true });
       };
 
       const update = (thread) => {
@@ -560,25 +660,34 @@ export function projectTalk({ slug, project, signal, onCount }) {
         );
         const who = byWhom(data.comments[0].by, data.comments[0].yours);
         node.setAttribute("aria-label", data.resolved_at ? t("thread.settledOf", { who }) : who);
+        const fresh = [];
         const lines = data.comments.map((comment) => {
           let item = said.get(comment.id);
           if (!item) {
             item = { comment, line: el(html`<li class="said" data-comment="${comment.id}"></li>`), field: null, drawn: "" };
             said.set(comment.id, item);
           }
+          const isNew = isDrawn && !item.line.isConnected;
           item.comment = comment;
           paintComment(item);
           watch(item.line, comment);
           if (!item.field && comment.yours && comment.text && begun.get(`${comment.id}/edit`)) edit(item);
+          if (isNew) fresh.push(item.line);
           return item.line;
         });
+        if (isDrawn) for (const line of list.children) if (!lines.includes(line)) partWith(line, "shrink");
         arrange(list, lines);
+        for (const line of fresh) enter(line);
+        isDrawn = true;
+        node.inert = Boolean(data.isComing);
         node.classList.toggle("is-settled", Boolean(data.resolved_at));
         const btn = node.querySelector('[data-talk="resolve"]');
         btn.hidden = !mayResolve(data);
         setHtml(btn, data.resolved_at ? html`${icon("undo")}<span>${t("thread.openAgain")}</span>` : html`${icon("check")}<span>${t("thread.resolve")}</span>`);
       };
 
+      // in the thread, or in a message once its cell is closed
+      const failed = (err, title) => (node.isConnected ? showErrorBox(oops, err) : notStored(err, title, signal));
       node.addEventListener("click", async (e) => {
         const btn = e.target.closest("[data-talk]");
         if (!btn) return;
@@ -589,81 +698,116 @@ export function projectTalk({ slug, project, signal, onCount }) {
           item.field.focus();
         } else if (btn.dataset.talk === "delete") {
           if (!sure(btn, t("thread.delete"))) return;
-          // the keyboard stays with the thread while its button is away
+          // the keyboard stays with the thread once its button is gone
           node.focus({ preventScroll: true });
-          item.line.classList.add("is-going");
+          const { id } = item.comment;
           try {
-            const res = await api(projectPath(slug, `/comments/${enc(item.comment.id)}`), { method: "DELETE" });
-            begun.drop(`${item.comment.id}/edit`);
-            took(res, t("thread.deleted"), data);
+            await act((thread) => without(thread, id), () => api(path(id), { method: "DELETE" }), t("thread.deleted"));
+            begun.drop(`${id}/edit`);
           } catch (err) {
-            item.line.classList.remove("is-going");
             if (err?.status === 404) again();
-            else showErrorBox(oops, err);
+            else failed(err, t("oops.delete"));
           }
         } else if (btn.dataset.talk === "resolve") {
           const resolved = !data.resolved_at;
-          hold(node);
-          setBusy(btn, true);
-          try {
-            const res = await api(projectPath(slug, `/comments/${enc(data.id)}`), { method: "PATCH", body: { resolved } });
-            setBusy(btn, false);
-            const here = panel.contains(document.activeElement) || document.activeElement === document.body;
-            took(res, t(resolved ? "thread.resolved" : "thread.opened"));
-            if (here) (resolved && $("[data-settled]").hidden ? $('[data-talk="settled"]') : node.querySelector('[data-talk="resolve"]')).focus({ preventScroll: true });
-          } catch (err) {
-            setBusy(btn, false);
-            if (err?.status === 404) again();
-            else showErrorBox(oops, err);
-          }
+          // the thread goes to another list, and lets go of the keyboard
+          hold(panel);
+          const done = act(
+            (thread) => ({ ...thread, resolved_at: resolved ? new Date().toISOString() : null, resolved_by: resolved ? { type: "user", name: me.name } : null }),
+            () => api(path(first.id), { method: "PATCH", body: { resolved } }),
+            t(resolved ? "thread.resolved" : "thread.opened"),
+          );
+          (resolved && $("[data-settled]").hidden ? $('[data-talk="settled"]') : btn).focus({ preventScroll: true });
+          done.catch((err) => {
+            if (err?.status === 404) return again();
+            failed(err, t("oops.change"));
+            if (document.activeElement === panel) btn.focus({ preventScroll: true });
+          });
         }
       });
-      update(first);
-      return {
+      const self = {
+        id: first.id,
         el: node,
+        answer,
         update,
+        // Takes in what the server has of it now, under what is on its way.
+        learn(thread) {
+          known = thread;
+          if (now()) update(now());
+        },
         // Drops the change of a comment that has the keyboard; false when there is none.
         cancel: () => [...said.values()].some((item) => item.field?.el.contains(document.activeElement) && item.field.cancel()),
         get data() {
           return data;
         },
       };
+      update(first);
+      return self;
     };
 
     // ---------- all of them ----------
 
     const isOpen = (thread) => Boolean(thread) && !thread.resolved_at;
-    // Takes in what the server answered: { id, thread, not_found }, with a thread of null when it is gone.
-    const took = (res, says, was = res.thread) => {
-      const before = threads.get(was.id);
-      const wasOpen = isOpen(before?.data);
-      if (res.not_found) nobody.set(res.id, res.not_found);
-      if (!res.thread) {
-        const held = before.el.contains(document.activeElement);
-        threads.delete(was.id);
-        const left = begun.get(was.id);
-        if (left) toField([[was.id, left]]);
+    // Shows a thread as `thread` says, which is null when it is gone, and counts it.
+    const put = (view, thread) => {
+      const there = threads.get(view.id);
+      // everything was read again meanwhile
+      if (there && there !== view) return;
+      const wasOpen = isOpen(there?.data);
+      const held = view.el.contains(document.activeElement);
+      const show = () => {
+        if (thread) {
+          threads.set(view.id, view);
+          view.update(thread);
+        } else threads.delete(view.id);
         paint();
-        if (held) field.focus();
-      } else {
-        if (before) before.update(res.thread);
-        else threads.set(res.thread.id, threadView(res.thread));
-        paint();
+      };
+      moved(() => slide(() => panel.querySelectorAll(".thread"), show, { gone: "shrink", key: (node) => node.dataset.as || node.dataset.thread }));
+      // an answer that was begun there waits in the field for a new comment
+      const left = thread ? null : begun.get(view.id);
+      if (left) {
+        toField([[view.id, left]]);
+        view.answer.clear();
       }
-      move(countedAs(was.language), isOpen(res.thread) - wasOpen);
+      if (!thread && held) field.focus();
+      move(countedAs(view.data.language), isOpen(thread) - wasOpen);
       paintFlip();
-      announce([says, saysNobody(res.not_found)].filter(Boolean).join(". "));
+    };
+    // A new thread stands there at once, and has the id of the server a moment later.
+    const begin = async (comment) => {
+      const language = comment.whole || tag === base ? null : tag;
+      const own = mine(comment);
+      const view = threadView({ id: own.id, language, resolved_at: null, resolved_by: null, comments: [own], isComing: true });
+      put(view, view.data);
+      let res;
+      try {
+        res = await sendAbout(slug, row, (name) => api(projectPath(slug, "/comments"), { method: "POST", body: { ...name, language, ...bodyOf(comment) } }));
+      } catch (err) {
+        put(view, null);
+        bringBack(place, row, place, comment, err);
+        return;
+      }
+      if (res.not_found) nobody.set(res.id, res.not_found);
+      const real = threadView(res.thread);
+      real.el.dataset.as = own.id;
+      if (threads.delete(own.id) && !threads.has(real.id)) {
+        threads.set(real.id, real);
+        paint();
+      } else put(real, res.thread);
+      announce([t("thread.sent"), saysNobody(res.not_found)].filter(Boolean).join(". "));
     };
 
     const paint = () => {
       // the cell's own threads first, and of each the newest
       const own = (t) => (t.data.language ?? "") === about[0];
-      const all = [...threads.values()].sort((a, b) => own(b) - own(a) || (a.data.comments[0].created_at < b.data.comments[0].created_at ? 1 : -1));
+      const isComing = (t) => Boolean(t.data.isComing);
+      const all = [...threads.values()].sort((a, b) => own(b) - own(a) || isComing(b) - isComing(a) || (a.data.comments[0].created_at < b.data.comments[0].created_at ? 1 : -1));
       const settled = all.filter((t) => !isOpen(t.data));
       const had = panel.contains(document.activeElement) ? document.activeElement : null;
       arrange($("[data-open]"), all.filter((t) => isOpen(t.data)).map((t) => t.el));
       arrange($("[data-settled]"), settled.map((t) => t.el));
       const more = $('[data-talk="settled"]');
+      if (!settled.length) hold(more, panel);
       more.hidden = !settled.length;
       more.querySelector("span").textContent = t("thread.settled", { n: settled.length });
       if (!settled.length) unfold(false);
@@ -678,11 +822,12 @@ export function projectTalk({ slug, project, signal, onCount }) {
 
     const read = async (language) => {
       const from = next.get(language);
-      const query = `key=${enc(row.key)}&namespace=${enc(row.namespace)}&language=${enc(language)}${from ? `&cursor=${enc(from)}` : ""}`;
+      const { namespace, key } = nameOf(row);
+      const query = `key=${enc(key)}&namespace=${enc(namespace)}&language=${enc(language)}${from ? `&cursor=${enc(from)}` : ""}`;
       const { data, next_cursor: to } = await api(projectPath(slug, `/comments?${query}`), { signal });
       for (const thread of data) {
         const shown = threads.get(thread.id);
-        if (shown) shown.update(thread);
+        if (shown) shown.learn(thread);
         else threads.set(thread.id, threadView(thread));
       }
       next.set(language, to);
@@ -699,15 +844,14 @@ export function projectTalk({ slug, project, signal, onCount }) {
       try {
         await ready;
         if (!field) {
-          field = commentField({
+          field = fieldAt(place, {
             label: t("thread.comment"),
             says: (whole) => (tag === base || whole ? t("thread.onString") : t("thread.onLanguage", { language: langName(find(tag)) })),
             sends: t("do.send"),
             kept: keptAt(place, place),
             people,
             whole: tag !== base,
-            onSend: async ({ text, mentions, whole }) =>
-              took(await api(projectPath(slug, "/comments"), { method: "POST", body: { namespace: row.namespace, key: row.key, language: whole || tag === base ? null : tag, text, mentions } }), t("thread.sent")),
+            onSend: begin,
           });
           $("[data-new]").replaceWith(field.el);
         }
@@ -730,7 +874,10 @@ export function projectTalk({ slug, project, signal, onCount }) {
     };
     // It waits in the field for a new comment then, to be sent or cleared there.
     const toField = (left) => {
-      for (const [id, comment] of left) if (field.add(comment)) begun.drop(id);
+      for (const [id, comment] of left) {
+        field.add(comment);
+        begun.drop(id);
+      }
       places = null;
     };
     // Somebody else changed what is shown: it is asked for from the start.
@@ -741,18 +888,19 @@ export function projectTalk({ slug, project, signal, onCount }) {
       return loading;
     };
 
-    // A comment went before what was typed about it was sent: that goes to the field, and the keyboard with it.
-    const comesBack = async (err) => {
-      if (err?.status !== 404 || !panel.isConnected) throw err;
+    // What was typed about a comment could not be sent. When the comment went before that, it goes to the field for
+    // a new one, and the keyboard with it.
+    const comesBack = async (id, comment, err) => {
+      if (err?.status !== 404 || !panel.isConnected) return bringBack(id, row, place, comment, err);
       const held = panel.contains(document.activeElement);
       hold(panel);
+      begun.keep(id, { ...behind(begun.get(id), comment), place });
       await again();
-      if (held && panel.contains(document.activeElement)) {
-        field.focus();
-        const { top, bottom } = field.el.getBoundingClientRect();
-        if (top < EDGE || bottom > innerHeight - EDGE) field.el.scrollIntoView({ block: "center" });
-      }
-      throw err;
+      toastError(err, t("thread.notSent"));
+      if (!held || !panel.contains(document.activeElement)) return;
+      field.focus();
+      const { top, bottom } = field.el.getBoundingClientRect();
+      if (top < EDGE || bottom > innerHeight - EDGE) field.el.scrollIntoView({ block: "center" });
     };
 
     const show = (on) => {

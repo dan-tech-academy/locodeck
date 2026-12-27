@@ -4,6 +4,7 @@ import { api, enc, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { el, fmtNumber, fold, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
+import { flip } from "../ui/motion.js";
 import { announce, bones, errorBox, fieldError, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { composing } from "./shared.js";
 import { openSurface } from "./surface.js";
@@ -274,7 +275,10 @@ export function tagField({ tags = [], known, label = t("word.tags"), quiet = fal
   const has = (tag) => held.some((t) => sameTag(t, tag));
 
   const paintHeld = () => {
-    setHtml(box.querySelector("[data-held]"), html`${held.map((tag) => html`<button type="button" class="chip" data-drop="${tag}" aria-label="${t("tags.takeOff", { tag })}"><span class="truncate">${tag}</span>${icon("x")}</button>`)}`);
+    const slot = box.querySelector("[data-held]");
+    const draw = () => setHtml(slot, html`${held.map((tag) => html`<button type="button" class="chip" data-drop="${tag}" aria-label="${t("tags.takeOff", { tag })}"><span class="truncate">${tag}</span>${icon("x")}</button>`)}`);
+    if (box.isConnected) flip(() => slot.children, draw, { fresh: "pop", gone: "shrink", key: (chip) => chip.dataset.drop });
+    else draw();
     input.placeholder = held.length ? "" : "ios, release-2.1";
   };
   const paintOffers = () => {

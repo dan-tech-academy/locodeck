@@ -154,6 +154,14 @@
   --lift-s: 0 10px 28px rgb(8 12 34 / 0.2);
 
   /* Layers */
+  /* How long motion takes (js/ui/motion.js). One number makes all of it quicker or slower: at 1 it is at its
+     fullest, and 0 would be none. */
+  --pace: 0.7;
+  --t-out: calc(var(--pace) * 220ms);
+  --t-in: calc(var(--pace) * 460ms);
+  --t-move: calc(var(--pace) * 500ms);
+  --t-page: calc(var(--pace) * 520ms);
+
   --z-rail: 8;
   --z-menu: 40;
   --z-toast: 60;

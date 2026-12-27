@@ -30,6 +30,19 @@
 :root:not([data-signed-in]) .when-in, :root[data-signed-in] .when-out { display: none; }
 /* the page the Worker sent, while its address asks for a screen of the app instead */
 :root[data-app] #served-page { display: none; }
+/* until that screen is drawn (js/app.js) the page that was left stays on show, at most this long */
+:root[data-app]::view-transition-group(gone), :root[data-app]::view-transition-old(gone) { animation: page-stay 4s; }
+
+/* The head stands still from page to page, and what is below it comes in; the first section of the front page has it
+   inside. Not for somebody who comes back ([data-back], index.html): the browser would scroll along with it, away
+   from where they were. */
+:root:active-view-transition:not([data-back]) .view > .site > :not(.top, :has(> .top)),
+:root:active-view-transition:not([data-back]) .top ~ .hero__grid { animation: page-in var(--t-page) var(--spring); }
+
+/* a section that somebody has not scrolled to yet (js/site-motion.js); on paper all of them are there */
+@media screen and (prefers-reduced-motion: no-preference) {
+  .is-below { opacity: 0; }
+}
 
 /* ---------- cards that lead on, and questions ---------- */
 
@@ -94,10 +107,10 @@
 .phone__acts .str + .str:hover { background: var(--l-wave); }
 .str.is-missing, .phone__acts .str.is-missing { background: var(--attention-container); color: var(--on-attention-container); }
 .str.is-missing:hover, .phone__acts .str.is-missing:hover { background: color-mix(in srgb, var(--attention-container), var(--on-attention-container) 14%); }
-.str.is-new { animation: pop 0.5s var(--spring-fast); }
+.str.is-new { animation: pop var(--t-in) var(--spring-fast); }
 
-.sheet { position: absolute; inset: auto 10px 10px; display: grid; gap: 16px; padding: 26px 22px 22px; border-radius: 42px; background: var(--ink); color: var(--on-ink); visibility: hidden; transform: translateY(calc(100% + 24px)); transition: transform 0.5s var(--spring), visibility 0s 0.5s; }
-.sheet.is-open { visibility: visible; transform: none; transition: transform 0.5s var(--spring), visibility 0s; }
+.sheet { position: absolute; inset: auto 10px 10px; display: grid; gap: 16px; padding: 26px 22px 22px; border-radius: 42px; background: var(--ink); color: var(--on-ink); visibility: hidden; transform: translateY(calc(100% + 24px)); transition: transform var(--t-out) var(--fade), visibility 0s var(--t-out); }
+.sheet.is-open { visibility: visible; transform: none; transition: transform var(--t-in) var(--spring), visibility 0s; }
 .sheet__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .sheet__key { color: var(--ink-variant); font-family: var(--code); font-size: 0.875rem; font-variation-settings: normal; }
 .sheet .field { background: var(--ink-fill); }
@@ -138,7 +151,7 @@
 .catch__demo > p { padding: 22px 26px; border-radius: var(--r-l); background: color-mix(in srgb, var(--block) 62%, transparent); font-size: 1.75rem; font-weight: 720; letter-spacing: -0.03em; line-height: 1.2; }
 .catch__demo > p:last-of-type { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-inline-end: 18px; background: var(--block); color: var(--on-surface); }
 .catch__demo .chip { letter-spacing: 0; }
-.catch.is-ok .hole { animation: pop 0.5s var(--spring-fast); }
+.catch.is-ok .hole { animation: pop var(--t-in) var(--spring-fast); }
 
 /* the last word */
 .close { display: grid; align-content: space-between; gap: 48px; min-height: 520px; background: var(--primary); color: var(--on-primary); }

@@ -5,10 +5,16 @@ import { listOf, t } from "../i18n.js";
 import { doors, leaveBy, providerName } from "../providers.js";
 import { navigate } from "../router.js";
 import { getAuthConfig } from "../session.js";
-import { fmtDay, html, setHtml } from "../ui/dom.js";
+import { patch, read } from "../store.js";
+import { fmtDay, html, renewHtml, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, chip, pageBar, setBusy, sure } from "../ui/widgets.js";
+
+const METHODS = "/v1/auth/methods";
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = () => [METHODS];
 
 const way = ({ glyph, shape, title, line, end }) =>
   html`<li><span class="shape s-${shape}" aria-hidden="true">${icon(glyph)}</span><span class="grow"><b>${title}</b>${line ? html`<span class="t-label">${line}</span>` : ""}</span>${end}</li>`;
@@ -17,7 +23,7 @@ export async function render(ctx) {
   ctx.setTitle(t("shell.signIn"));
   setHtml(ctx.root, html`${pageBar({ title: t("shell.signIn") })}<section class="tile list ways-in" aria-label="${t("ways.label")}" data-ways>${bones(3)}</section>`);
   const tile = ctx.root.querySelector("[data-ways]");
-  const [config, open, first] = await Promise.all([getAuthConfig(), doors(), api("/v1/auth/methods", { signal: ctx.signal })]);
+  const [config, open, first] = await Promise.all([getAuthConfig(), doors(), read(METHODS, { signal: ctx.signal })]);
   if (ctx.signal.aborted) return;
   let ways = first;
 
@@ -37,7 +43,7 @@ export async function render(ctx) {
   const paint = () => {
     const connected = ways.providers.map((p) => p.provider);
     const providers = [...new Set([...open.map((p) => p.id), ...connected])];
-    setHtml(
+    renewHtml(
       tile,
       html`<ul>
         ${providers.map(providerRow)}
@@ -55,6 +61,10 @@ export async function render(ctx) {
     );
   };
   paint();
+  ctx.renew = async () => {
+    ways = await read(METHODS, { signal: ctx.signal });
+    paint();
+  };
 
   tile.addEventListener(
     "click",
@@ -69,6 +79,8 @@ export async function render(ctx) {
         setBusy(button, true);
         if (off) {
           ways = await api(`/v1/auth/methods/${off}`, { method: "DELETE", signal: ctx.signal });
+          patch(METHODS, () => ways);
+          setBusy(button, false);
           paint();
           tile.querySelector(`[data-door="${off}"]`)?.focus({ preventScroll: true });
           announce(t("ways.disconnected", { name: providerName(off) }));

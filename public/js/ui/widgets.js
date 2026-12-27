@@ -4,6 +4,7 @@
 import { speaks, t } from "../i18n.js";
 import { html, raw, esc, nextId } from "./dom.js";
 import { icon } from "./icons.js";
+import { shake } from "./motion.js";
 import { BILLING_HREF, isPlanLimit, planLimitTitle, planLimitActionLabel } from "../plans.js";
 
 // ---------- busy buttons ----------
@@ -256,6 +257,12 @@ export function showErrorBox(box, err) {
   }
   box.querySelector(".oops__text").innerHTML = String(errorDetail(err));
   box.hidden = false;
+}
+
+/** The answer to a press that did not work: it shakes as it is said. */
+export function refuse(box, err) {
+  showErrorBox(box, err);
+  shake(box);
 }
 
 // A form's answer: what went wrong, with the input the API named marked and focused; no error

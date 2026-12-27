@@ -13,7 +13,7 @@ import { pricingFaq } from "../public/js/views/pricing.js";
 import { LANGUAGES, addressIn } from "../public/js/languages.js";
 import { formatMoney, priceLabel, priceList } from "../public/js/plans.js";
 import { PLANS } from "../worker/plans.ts";
-import { startPolar, stopPolar } from "./polar-stand-in.mjs";
+import { pricesThere, startPolar, stopPolar } from "./polar-stand-in.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE;
 const SKIP = !BASE && "needs the test server (run through npm test)";
@@ -49,15 +49,6 @@ function readingOf(html) {
   };
 }
 
-// The pages show the prices that Polar tells the server, which keeps them for ten minutes, and for a minute
-// that it did not get them: a suite before this one can have asked while nobody answered.
-async function pricesThere() {
-  for (const end = Date.now() + 70_000; Date.now() < end; await new Promise((go) => setTimeout(go, 1000))) {
-    const { plans } = await (await fetch(`${BASE}/v1/billing/plans`)).json();
-    if (plans.every((plan) => plan.id === "free" || (plan.price && plan.yearly?.price))) return;
-  }
-  throw new Error("the server has no prices, although the stand-in for Polar answers");
-}
 if (!SKIP) {
   await startPolar();
   after(stopPolar);

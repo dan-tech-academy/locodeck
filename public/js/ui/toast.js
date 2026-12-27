@@ -2,6 +2,7 @@
 import { t } from "../i18n.js";
 import { html, el } from "./dom.js";
 import { icon } from "./icons.js";
+import { isStill, leave, settle } from "./motion.js";
 import { navigate } from "../router.js";
 import { BILLING_HREF, isPlanLimit, planLimitActionLabel } from "../plans.js";
 
@@ -51,7 +52,8 @@ export function toast(title, { type = "success", detail = "", action = null, dur
     node.classList.add("is-leaving");
     // the keyboard is free at once: a page that is done sooner than this is gone sees that it has no place
     if (node.contains(document.activeElement)) document.activeElement.blur();
-    setTimeout(() => node.remove(), 180);
+    // the others take its place
+    setTimeout(() => settle(() => c.children, () => node.remove()), isStill() ? 0 : 160);
   };
   const run = () => {
     if (leaving()) return;
@@ -74,8 +76,13 @@ export function toast(title, { type = "success", detail = "", action = null, dur
     dismiss();
   });
 
-  while (c.children.length >= MAX) c.firstElementChild.remove();
-  c.appendChild(node);
+  settle(
+    () => c.children,
+    () => {
+      while (c.children.length >= MAX) leave(c.firstElementChild, "fade", { over: true });
+      c.appendChild(node);
+    },
+  );
   run();
   return dismiss;
 }

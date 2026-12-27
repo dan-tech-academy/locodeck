@@ -6,11 +6,12 @@ import { api, getToken, isRefused, enc } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { navigate } from "../router.js";
 import { getMe, listProjects, logout } from "../session.js";
-import { answerStage, askMe, askPage } from "../ui/ask.js";
+import { answerStage, ask, askMe } from "../ui/ask.js";
 import { html, fmtRelative } from "../ui/dom.js";
 import { may, youMay } from "../rights.js";
 import { icon } from "../ui/icons.js";
-import { bones, chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
+import { shake } from "../ui/motion.js";
+import { bones, chip, errorBox, refuse, setBusy, showErrorBox } from "../ui/widgets.js";
 import { authForm, modeSwitch } from "./auth.js";
 import { framedPage, scopeChips } from "./authorize.js";
 
@@ -42,7 +43,7 @@ export async function render(ctx) {
   const code = raw ? normalizeCode(raw) : null;
   // Each state moves focus to its title (or to the field to fill in), not to a button.
   const paint = (parts, focus = "#ask-title") => {
-    ctx.root.innerHTML = String(askPage({ palette: "mint", home: false, stage: terminal({ code: code || undefined }), stageClass: "is-term", ...parts }));
+    ask(ctx.root, { palette: "mint", home: false, stage: terminal({ code: code || undefined }), stageClass: "is-term", ...parts });
     ctx.root.querySelector(focus)?.focus({ preventScroll: true });
   };
   const answer = (title, message, { yes = false, last = yes ? "Approved" : "Denied", actions = "", foot = "", slug } = {}) => {
@@ -78,6 +79,7 @@ export async function render(ctx) {
       if (message) input.setAttribute("aria-invalid", "true");
       else input.removeAttribute("aria-invalid");
       showErrorBox(form.querySelector(".oops"), message || null);
+      if (message) shake(input.closest(".field"));
     };
     // the letters show up in the terminal as they are typed
     const echo = () => {
@@ -158,7 +160,7 @@ export async function render(ctx) {
         setBusy(btn, false);
         for (const x of others) x.disabled = false;
         // a plan with no room for another key in this project shows its Upgrade action here
-        showErrorBox(errorEl, err || t("oops.again"));
+        refuse(errorEl, err || t("oops.again"));
       }
     };
     approve?.addEventListener("click", () => decide("approve"), { signal: ctx.signal });
@@ -195,7 +197,8 @@ export async function render(ctx) {
   };
 
   async function loadRequest() {
-    paint({ title: html`<span class="sr-only">${t("doing.loading")}</span>`, body: bones(3) }, null);
+    // a button that is busy says so already
+    if (!ctx.root.querySelector("[data-busy]")) paint({ title: html`<span class="sr-only">${t("doing.loading")}</span>`, body: bones(3) }, null);
     try {
       const [req, me] = await Promise.all([api(`/v1/auth/device/${enc(code)}`, { signal: ctx.signal }), getMe().catch(() => null)]);
       if (ctx.signal.aborted) return;

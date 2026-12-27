@@ -2,15 +2,15 @@
 // its form: what can change in it is a field, filled from a project of the person looking. A GET is
 // sent from here; any other call is copied as curl. What a call does in full is one press away.
 // The document is English, and what comes from it says so (lang) on a page in another language.
-import { api, authFetch } from "../api.js";
+import { api, authFetch, projectPath } from "../api.js";
 import { listOf, rich, t } from "../i18n.js";
-import { getProject, lastProject, listProjects } from "../session.js";
 import { parseHash, setPath } from "../router.js";
+import { read } from "../store.js";
 import { answerExample, callsOf, curlOf, fieldsOf, groupsOf, limitsOf, makeDeref, sectionsOf, slotsOf, typeLabel, urlOf } from "../openapi.js";
 import { debounce, esc, fmtBytes, html, raw, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { bones, chip, codeBlock, copyButton, emptyState, highlight, setBusy } from "../ui/widgets.js";
-import { exampleFacts } from "./shared.js";
+import { exampleFacts, exampleNeeds, projectAtHand } from "./shared.js";
 
 const COLOR = { get: "sky", post: "mint", put: "amber", patch: "violet", delete: "coral" };
 // the group that is ours, by the name it has in addresses; the others have the names of the document
@@ -131,17 +131,25 @@ const callEntry = (call, more) =>
 
 // ---------- the page ----------
 
+const PROJECTS = "/v1/projects";
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it: the document, once, and the project at hand. */
+export const needs = async () => {
+  const [{ data }] = await Promise.all([read(PROJECTS), loadSpec()]);
+  const at = projectAtHand(data);
+  return [PROJECTS, ...(at ? await exampleNeeds(at.slug) : [])];
+};
+
 export async function render(ctx) {
   const { signal, root } = ctx;
   ctx.setTitle(t("apiPage.title"));
   setHtml(root, html`<header class="bar"><h1 class="t-display">${t("apiPage.title")}</h1></header><div class="calls"><div class="bones"></div><div class="tile">${bones(5)}</div></div>`);
 
   const factsNow = async () => {
-    const projects = (await listProjects()).filter((p) => !p.suspended);
-    const slug = projects.find((p) => p.slug === lastProject())?.slug || projects[0]?.slug;
-    return slug ? { ...(await exampleFacts(await getProject(slug), signal)), real: true } : null;
+    const at = projectAtHand((await read(PROJECTS, { signal })).data);
+    return at ? { ...(await exampleFacts(await read(projectPath(at.slug), { signal }), signal)), real: true } : null;
   };
-  const [spec, facts] = await Promise.all([loadSpec(), factsNow().catch(() => null)]);
+  const [spec, known] = await Promise.all([loadSpec(), factsNow().catch(() => null)]);
+  let facts = known;
   if (signal.aborted) return;
 
   const deref = makeDeref(spec);
@@ -166,9 +174,10 @@ export async function render(ctx) {
     const mine = facts && call.method === "get" && { slug: facts.slug, language: facts.lang, tag: facts.lang, languages: facts.lang, key: facts.key, namespace }[p.name];
     return mine || p.value;
   };
+  const filled = ({ values, shown, body, sent }) => JSON.stringify([values, [...shown], body, sent]);
   const formOf = (call) => {
     if (!s.forms.has(call.id)) {
-      s.forms.set(call.id, {
+      const form = {
         values: Object.fromEntries(call.params.map((p) => [p.name, start(call, p)])),
         shown: new Set(call.params.filter((p) => p.in === "query" && (p.shown || start(call, p) !== p.value)).map((p) => p.name)),
         look: call.params.find((p) => p.choices.length && p.shown)?.name || "",
@@ -176,7 +185,8 @@ export async function render(ctx) {
         code: call.answers[0]?.code || "",
         live: null,
         sent: 0,
-      });
+      };
+      s.forms.set(call.id, Object.assign(form, { blank: filled(form) }));
     }
     return s.forms.get(call.id);
   };
@@ -516,6 +526,16 @@ export async function render(ctx) {
     },
     { signal },
   );
+
+  // Another project, or another string in it, fills the calls that nobody has changed or sent yet.
+  ctx.renew = async () => {
+    const now = await factsNow().catch(() => facts);
+    if (JSON.stringify(now) === JSON.stringify(facts)) return;
+    facts = now;
+    const isHeld = at(".call--open")?.contains(document.activeElement);
+    for (const [id, form] of s.forms) if (filled(form) === form.blank && !(isHeld && form === s.form)) s.forms.delete(id);
+    if (s.open?.params && !s.forms.has(s.open.id) && rowOf(s.open)) paintCall();
+  };
 
   if (asked && !s.open) {
     ctx.setTitle(t("apiPage.noSuch"), t("apiPage.title"));

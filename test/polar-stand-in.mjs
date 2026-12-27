@@ -1,5 +1,5 @@
 // What the suites that run against the billing test server share (test/billing.test.mjs, test/seats.test.mjs,
-// test/account-billing.test.mjs, test/public-pages.test.mjs): a stand-in for Polar's API, signed webhook
+// test/account-billing.test.mjs, test/public-pages.test.mjs, test/public-motion.test.mjs): a stand-in for Polar's API, signed webhook
 // deliveries, Polar's subscription shape, an account's plan set in the server's local database, and what
 // the server logs.
 // test/run.mjs starts that server with Polar's API pointed at LOCODECK_TEST_POLAR_PORT and gives it
@@ -347,6 +347,16 @@ export async function stopPolar() {
   if (!listening) return;
   listening = false;
   await new Promise((resolve) => standIn.close(resolve));
+}
+
+// The public pages show the prices that Polar tells the server, which keeps them for ten minutes, and for a minute
+// that it did not get them: a suite before this one can have asked while nobody answered.
+export async function pricesThere() {
+  for (const end = Date.now() + 70_000; Date.now() < end; await new Promise((go) => setTimeout(go, 1000))) {
+    const { plans } = await (await fetch(`${BASE}/v1/billing/plans`)).json();
+    if (plans.every((plan) => plan.id === "free" || (plan.price && plan.yearly?.price))) return;
+  }
+  throw new Error("the server has no prices, although the stand-in for Polar answers");
 }
 
 // ---------- webhooks ----------

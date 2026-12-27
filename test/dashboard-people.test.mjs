@@ -223,6 +223,15 @@ test("the team page changes what somebody may do in a project, adds one and take
   await call("POST", `/v1/projects/shop-${slug}/languages`, { tag: "vi", name: "Tiếng Việt" }, owner.token);
   const { page, close } = await open(owner, "#/team");
   const rowsNow = async () => (await call("GET", "/v1/team", undefined, owner.token)).members[0].projects.map((p) => [p.slug, p.permission, p.languages]).sort();
+  // the page shows a right before the server has it
+  const isStored = async (rows) => {
+    let now;
+    for (let i = 0; i < 40 && JSON.stringify(now) !== JSON.stringify(rows); i++) {
+      now = await rowsNow();
+      await page.waitForTimeout(50);
+    }
+    assert.deepEqual(now, rows);
+  };
 
   await page.getByRole("button", { name: "Trail Guide: Can translate Vietnamese" }).click();
   const dialog = page.getByRole("dialog", { name: "Linh" });
@@ -233,7 +242,7 @@ test("the team page changes what somebody may do in a project, adds one and take
   // then is it taken out and the focus goes back to the project.
   await page.locator("dialog").waitFor({ state: "detached" });
   assert.equal(await focused(page), "Trail Guide: Can review Japanese and Vietnamese");
-  assert.deepEqual(await rowsNow(), [[slug, "review", ["ja", "vi"]]]);
+  await isStored([[slug, "review", ["ja", "vi"]]]);
 
   // one more project starts with what they have, less the languages it lacks
   await page.locator(`li[data-id="${linh.id}"] [data-more-jobs]`).click();
@@ -241,7 +250,7 @@ test("the team page changes what somebody may do in a project, adds one and take
   await dialog.locator('[data-lang="vi"][aria-pressed="true"]').waitFor();
   await dialog.getByRole("button", { name: "Add" }).click();
   await page.getByRole("button", { name: "Web shop: Can review Vietnamese" }).waitFor();
-  assert.deepEqual(await rowsNow(), [[slug, "review", ["ja", "vi"]], [`shop-${slug}`, "review", ["vi"]]]);
+  await isStored([[slug, "review", ["ja", "vi"]], [`shop-${slug}`, "review", ["vi"]]]);
 
   // out takes a second press
   await page.getByRole("button", { name: "Web shop: Can review Vietnamese" }).click();
@@ -249,7 +258,7 @@ test("the team page changes what somebody may do in a project, adds one and take
   await page.waitForTimeout(400);
   await dialog.locator("[data-out]").click();
   await dialog.waitFor({ state: "detached" });
-  assert.deepEqual(await rowsNow(), [[slug, "review", ["ja", "vi"]]]);
+  await isStored([[slug, "review", ["ja", "vi"]]]);
   await close();
 });
 
@@ -276,6 +285,8 @@ test("everybody sees what each person of a project may do, and its owner changes
   await page.waitForTimeout(400);
   await dialog.locator("[data-out]").click();
   await page.getByRole("button", { name: "Linh: Not in this project" }).waitFor();
+  // the face is pale at once, and it is said when the server knows it
+  await page.locator(".toast").waitFor();
   assert.deepEqual(await toasts(), ["Linh is out Still has a seat on your team."]);
   await page.getByRole("button", { name: "Linh: Not in this project" }).click();
   await dialog.getByRole("button", { name: "Add" }).click();

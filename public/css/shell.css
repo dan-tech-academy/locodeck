@@ -7,8 +7,7 @@
 
 .app { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: start; min-height: 100dvh; }
 .page { min-width: 0; min-height: 100dvh; padding: 0 20px 20px 4px; outline: 0; }
-.view { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--gap); min-width: 0; animation: view-in 0.45s var(--spring); }
-@keyframes view-in { from { transform: translateY(14px); } }
+.view { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--gap); min-width: 0; }
 
 /* the page's title and its actions; exactly one of them is loud */
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 116px; padding: 26px 8px 12px 12px; }
@@ -33,7 +32,12 @@
 .rail__pip .icon { width: 24px; height: 24px; }
 .rail__link:hover .rail__pip { background: var(--fill-high); }
 .rail__link[aria-current] { color: var(--on-surface); }
-.rail__link[aria-current] .rail__pip { border-radius: 19px; background: var(--primary-container); color: var(--on-primary-container); }
+/* its page is on its way */
+.rail__link.is-going .rail__pip { animation: going 0.55s var(--fade) infinite alternate; }
+/* The mark lies under the icons of the whole rail, so it can glide from one to the next (js/shell.js). On a phone it
+   is as wide as the item. */
+.rail__link[aria-current] .rail__pip { position: relative; border-radius: 19px; background: none; color: var(--on-primary-container); }
+.rail__link[aria-current] .rail__pip::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--primary-container); transform-origin: 0 50%; }
 .rail__gap { flex: 0 1 28px; }
 .rail__bell { appearance: none; position: relative; display: grid; flex: none; place-items: center; width: 64px; margin-top: auto; padding: 0; border: 0; border-radius: 19px; background: none; color: var(--on-surface-variant); cursor: pointer; }
 .rail__bell .rail__pip { height: 48px; }
@@ -58,7 +62,9 @@
   .rail__link { display: flex; align-items: center; gap: 0; width: auto; padding: 0; border-radius: 26px; }
   .rail__link--late, .rail__link b { display: none; }
   .rail__pip { width: 56px; height: 52px; border-radius: 26px; }
-  .rail__link[aria-current] { background: var(--primary-container); color: var(--on-primary-container); }
+  /* behind the others, which its mark passes on the way */
+  .rail__link[aria-current] { position: relative; z-index: -1; color: var(--on-primary-container); }
+  .rail__link[aria-current] .rail__pip { position: static; }
   .rail__link[aria-current] b { display: block; margin-inline-start: -6px; padding-inline-end: 18px; font-size: 0.9375rem; }
   .rail__me, .rail__bell { margin: 0; padding: 0; }
   .rail__bell, .rail__bell .rail__pip { width: 64px; height: 52px; border-radius: 26px; }

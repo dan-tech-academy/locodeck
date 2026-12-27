@@ -3,8 +3,9 @@
 import { api } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { providerName } from "../providers.js";
-import { fmtDay, html, nextId } from "../ui/dom.js";
-import { chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
+import { fmtDay, html, nextId, setHtml } from "../ui/dom.js";
+import { replace, shake } from "../ui/motion.js";
+import { chip, errorBox, refuse, setBusy, showErrorBox } from "../ui/widgets.js";
 
 const LENGTH = 6;
 const SHAPES = ["s-cookie9 l-coral", "s-sunny l-amber", "s-clover l-lime", "s-pentagon l-sky", "s-gem l-violet", "s-flower l-pink"];
@@ -71,6 +72,7 @@ export function wireCode(form, signal, { auto = true } = {}) {
     if (message) input.setAttribute("aria-invalid", "true");
     else input.removeAttribute("aria-invalid");
     showErrorBox(oops, message || null);
+    if (message) shake(form.querySelector(".code6"));
   };
   let full = false;
   input.addEventListener(
@@ -113,13 +115,14 @@ export function wireCode(form, signal, { auto = true } = {}) {
 // `onSession` gets the API's answer, and `onBack` a message to say there, or none.
 export function codeStep(container, { asked, heading, onSession, onBack, signal }) {
   const isNew = asked.mode === "signup";
-  container.innerHTML = String(html`<form class="auth" novalidate>
+  const markup = html`<form class="auth" novalidate>
     ${heading(t("emailCode.checkInbox"))}
     <p class="t-sub">${rich(isNew ? "emailCode.onWay" : "emailCode.onWayIf", { email: asked.email, b: (words) => html`<strong>${words}</strong>` })}</p>
     ${codeField()}${errorBox({ attrs: "data-form-error" })}
     <button type="submit" class="btn btn--primary btn--xl btn--wide">${t(isNew ? "auth.create" : "do.logIn")}</button>
     <button type="button" class="btn btn--text btn--sm" data-back>${t("emailCode.notThere")}</button>
-  </form>`);
+  </form>`;
+  replace(container, () => setHtml(container, markup));
   const form = container.querySelector("form");
   const submit = form.querySelector('[type="submit"]');
   const formError = form.querySelector("[data-form-error]");
@@ -154,7 +157,7 @@ export function codeStep(container, { asked, heading, onSession, onBack, signal 
         if (err.code === "confirm_access") accessQuestion(container, { ways: err.details, heading, verify: (answer) => verify(code, answer), back, signal });
         else if (err.code === "wrong_code") field.again(err.message);
         else if (err.code === "expired") back(err.message);
-        else showErrorBox(formError, err);
+        else refuse(formError, err);
       }
     },
     { signal },
@@ -163,13 +166,14 @@ export function codeStep(container, { asked, heading, onSession, onBack, signal 
 
 // The first code for an account whose address nobody proved yet: someone else may have made it.
 function accessQuestion(container, { ways, heading, verify, back, signal }) {
-  container.innerHTML = String(html`<div class="auth">
+  const markup = html`<div class="auth">
     ${heading(t("emailCode.whose"))}
     <div class="chips">${chip(t("time.since", { day: fmtDay(ways.created_at) }), "", { icon: "clock" })}${ways.password ? chip(t("emailCode.hasPassword"), "", { icon: "lock" }) : ""}${ways.providers.map((p) => chip(`${providerName(p.provider)}, ${p.label}`, "", { icon: p.provider }))}</div>
     ${errorBox()}
     <button type="button" class="btn btn--primary btn--xl btn--wide" data-answer="keep">${t("emailCode.mine")}</button>
     <button type="button" class="btn btn--bad btn--xl btn--wide" data-answer="end">${t("emailCode.notMine")}</button>
-  </div>`);
+  </div>`;
+  replace(container, () => setHtml(container, markup));
   const title = container.querySelector("h1, h2");
   title.tabIndex = -1;
   title.focus({ preventScroll: true });
@@ -189,7 +193,7 @@ function accessQuestion(container, { ways, heading, verify, back, signal }) {
           if (err.code === "expired") return back(err.message);
           setBusy(button, false);
           other.disabled = false;
-          showErrorBox(container.querySelector(".oops"), err);
+          refuse(container.querySelector(".oops"), err);
         }
       },
       { signal },

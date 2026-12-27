@@ -8,6 +8,7 @@ import { html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
+import { enter, play } from "../ui/motion.js";
 import { chip } from "../ui/widgets.js";
 import { FORMATS, formatButton, formatMenu, formatOf } from "./formats.js";
 import { langName, patiently } from "./shared.js";
@@ -236,6 +237,29 @@ export const leftOutNote = (list) =>
 // this person may not write (`shut`).
 export const staysOut = (tags, shut) =>
   t(tags.some((tag) => shut.some((l) => l.tag.toLowerCase() === tag.toLowerCase())) ? "fileIn.staysOut" : "fileIn.notInProject", { languages: listOf(tags.map((tag) => langName({ tag })), "unit") });
+
+// ---------- on the page ----------
+
+/** A file goes into its `place` from where it was dropped, or just comes in when it was chosen. */
+export function land(place, drop) {
+  if (!drop) return enter(place, "pop");
+  const at = place.getBoundingClientRect();
+  const [x, y] = [drop.clientX - at.left - at.width / 2, drop.clientY - at.top - at.height / 2];
+  return play(place, [{ transform: `translate(${x}px, ${y}px) scale(0.3)` }, { transform: "none" }], { time: "page" });
+}
+
+/** Draws `box` anew with its water where that stood, from where it goes on to its new height. */
+export function pour(box, markup) {
+  const from = box.querySelector(".wave")?.style.getPropertyValue("--level");
+  setHtml(box, markup);
+  const water = box.querySelector(".wave")?.style;
+  if (!from || !water) return;
+  const to = water.getPropertyValue("--level");
+  water.setProperty("--level", from);
+  // a layout in between, so that it moves
+  void box.offsetWidth;
+  water.setProperty("--level", to);
+}
 
 // ---------- before anything is written ----------
 

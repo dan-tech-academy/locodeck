@@ -265,6 +265,7 @@ export async function readTexts(tag, namespaces) {
 export function startLanguage(tag, texts) {
   if (now?.language === tag) Object.assign(now.texts, texts);
   else useTexts(tag, texts);
-  document.documentElement.lang = tag;
-  document.documentElement.dir = directionOf(tag);
+  const root = document.documentElement;
+  // the browser works out the styles of the whole page anew when one of these is set, also to what it is already
+  for (const [name, value] of [["lang", tag], ["dir", directionOf(tag)]]) if (root[name] !== value) root[name] = value;
 }

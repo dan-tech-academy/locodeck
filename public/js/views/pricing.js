@@ -5,8 +5,10 @@ import { api, getToken } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { getAuthConfig, getBilling, servedData } from "../session.js";
 import { faqSection, githubButton, siteFoot, siteTop } from "../site.js";
-import { html, on } from "../ui/dom.js";
+import { below, revealBelow } from "../site-motion.js";
+import { fragment, html, on, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
+import { arrive, leave, replace, retell, settle } from "../ui/motion.js";
 import { announce, bones, errorState } from "../ui/widgets.js";
 import { BILLING_HREF, WELCOME_CREDITS, formatMoney, intervalSwitch, packLabel, packRow, planCard, planFaces, planFigures, planName, planShut, priceLabel, priceList, yearlyOff } from "../plans.js";
 
@@ -120,22 +122,32 @@ export async function render(ctx) {
   const { plans, sellsYears, from, cta } = pricesFor({ catalog, account, signedIn: Boolean(getToken()) });
   let yearly = sellsYears;
   let people = 1;
+  revealBelow(root, signal);
 
+  // Only what is another figure than before moves.
   const paint = () => {
-    const mark = root.querySelector("[data-from]");
-    if (mark) mark.textContent = from({ yearly });
-    const off = root.querySelector("[data-off]");
-    if (off) off.textContent = yearlyOff(plans, { people });
+    // on a phone the title can take another line
+    settle(() => below(root.querySelector("h1")), () => retell(root.querySelector("[data-from]"), from({ yearly })));
+    retell(root.querySelector("[data-off]"), yearlyOff(plans, { people }));
     for (const plan of plans) {
       const card = root.querySelector(`[data-plan="${plan.id}"]`);
       const { amount, period, shut } = planFigures(plan, { people, yearly });
-      card.querySelector("[data-amount]").textContent = amount;
-      card.querySelector("[data-period]").textContent = period;
+      for (const [place, text] of [["[data-amount]", amount], ["[data-period]", period]]) {
+        const figure = card.querySelector(place);
+        if (retell(figure, text)) arrive(figure);
+      }
+      const what = card.querySelector("[data-do]");
+      const offer = () => setHtml(what, shut ? planShut() : cta(plan, { yearly }));
+      if (shut === card.classList.contains("is-shut")) offer();
+      else replace(what, offer);
       card.classList.toggle("is-shut", shut);
-      card.querySelector("[data-do]").innerHTML = String(shut ? planShut() : cta(plan, { yearly }));
       const faces = card.querySelector("[data-faces]");
       const wanted = plan.seat_price ? Math.min(people, 5) : 1;
-      if (faces && faces.children.length !== wanted) faces.innerHTML = String(planFaces(wanted));
+      if (!faces) continue;
+      settle(() => faces.children, () => {
+        while (faces.children.length < wanted) faces.append(fragment(planFaces(1)));
+        while (faces.children.length > wanted) leave(faces.lastElementChild, "shrink");
+      });
     }
   };
 
@@ -148,7 +160,7 @@ export async function render(ctx) {
     const next = Math.min(Math.max(people + Number(b.dataset.people), 1), MAX_PEOPLE);
     if (next === people) return;
     people = next;
-    root.querySelector("[data-count]").textContent = people;
+    retell(root.querySelector("[data-count]"), String(people));
     root.querySelector("[data-word]").textContent = t("pricing.people.word", { n: people });
     root.querySelector('[data-people="-1"]').setAttribute("aria-disabled", String(people <= 1));
     root.querySelector('[data-people="1"]').setAttribute("aria-disabled", String(people >= MAX_PEOPLE));

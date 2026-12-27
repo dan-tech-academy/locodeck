@@ -43,6 +43,23 @@
 .src__say > .flawed { color: var(--on-surface-variant); }
 .src__say > .flawed--error { color: var(--on-error-container); }
 
+/* the machine writes the text */
+.cell--open.is-filling .paper { position: relative; }
+.cell--open.is-filling .paper::after { content: ""; position: absolute; inset: auto 20px 14px auto; width: 84px; height: 14px; background: var(--l-strong); mask: var(--wave-line) 0 50% / 28px 14px repeat-x; animation: swim-s 0.9s linear infinite; }
+
+/* a new string that came back stands before the next one */
+.newrow + .newrow { margin-top: 20px; }
+
+/* a text that was typed and is not stored, and what went wrong under it */
+.cell.is-unsaved, .unsaved { background: var(--error-container); color: var(--on-error-container); }
+.unsaved { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 4px; padding: 8px 8px 8px 14px; border-radius: 12px; }
+.unsaved > .oops { flex: 1 1 150px; min-width: 0; padding: 0; font-size: 0.875rem; font-weight: 600; line-height: 1.35; }
+.unsaved > .oops > .icon { width: 16px; height: 16px; }
+.unsaved > .btn { margin-inline-start: auto; }
+.srow > .slot:last-child > .cell.is-unsaved { border-end-end-radius: 12px; }
+.srow > .slot:last-child > .unsaved { border-end-end-radius: 30px; }
+.src__say > .unsaved { width: 100%; }
+
 /* under one that is open: they keep their place while somebody types, only paler, and still to be read */
 .flaws { display: grid; gap: 4px; transition: opacity 0.2s var(--fade); }
 .flaws:empty { display: none; }
@@ -139,7 +156,6 @@ button.cell:hover .talks { background: var(--l-bg); color: var(--l-on); }
 
 /* the text goes on below the buttons, which stand beside the name */
 .said { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-width: 0; transition: opacity 0.2s var(--fade); }
-.said.is-going { opacity: 0.4; pointer-events: none; }
 .said > .say { grid-column: 1 / -1; }
 .said > .shape { grid-row: span 3; align-self: start; }
 .said__who { min-width: 0; font-size: 0.9375rem; line-height: 1.4; overflow-wrap: anywhere; }
@@ -202,7 +218,7 @@ button.tag:hover { border-radius: 13px; background: var(--primary-container); co
 .tagfield__held { display: contents; }
 .tagfield__in input { flex: 1 1 120px; width: auto; min-width: 12ch; }
 .tagfield .chip { min-width: 0; max-width: 100%; }
-.tagfield__held .chip { appearance: none; min-height: 40px; padding-inline-end: 12px; border: 0; background: var(--primary); color: var(--on-primary); cursor: pointer; animation: pop 0.35s var(--spring-fast); }
+.tagfield__held .chip { appearance: none; min-height: 40px; padding-inline-end: 12px; border: 0; background: var(--primary); color: var(--on-primary); cursor: pointer; }
 .tagfield__held .chip .icon { width: 16px; height: 16px; }
 .tagfield__offers { display: flex; flex-wrap: wrap; gap: 6px; max-height: 154px; overflow-y: auto; border-radius: 14px; }
 .tagfield__offers .chip[aria-selected="true"] { border-radius: 22px; background: var(--primary-container); color: var(--on-primary-container); }
@@ -320,9 +336,9 @@ button.tag:hover { border-radius: 13px; background: var(--primary-container); co
 .dock__run .chip { background: color-mix(in srgb, var(--block) 70%, transparent); color: inherit; }
 
 /* messages and the end of the list keep clear of it (js/views/choose.js says how high it is) */
-body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); }
-.texts:has(.dock:not([hidden])) { padding-bottom: calc(var(--dock, 80px) + 20px); }
-.texts:has(.dock:not([hidden])) .srow, .texts:has(.dock:not([hidden])) .srow :is(.src, .slot, [data-nav]) { scroll-margin-bottom: calc(var(--dock, 80px) + 32px); }
+[data-dock] .toasts { bottom: calc(var(--dock, 80px) + 32px); }
+[data-dock] .texts { padding-bottom: calc(var(--dock, 80px) + 20px); }
+[data-dock] .srow, [data-dock] .srow :is(.src, .slot, [data-nav]) { scroll-margin-bottom: calc(var(--dock, 80px) + 32px); }
 
 /* ---------- the trash ---------- */
 
@@ -523,8 +539,8 @@ form.note:is(:hover, :focus-within) .shape { background: var(--l-bg); }
   .tick--all { margin-inline: 0 -4px; }
 
   /* the bar stands where the rail does as long as it is there */
-  body:has(.dock:not([hidden])) .rail { display: none; }
-  body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 140px) + 22px); }
+  [data-dock] .rail { display: none; }
+  [data-dock] .toasts { bottom: calc(var(--dock, 140px) + 22px); }
   .dock, .dock:has(.dock__ask:not([hidden])) { right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); left: 8px; width: auto; min-width: 0; max-width: 720px; border-radius: 34px; }
   .dock__row { flex-wrap: wrap; gap: 4px 8px; padding: 8px; }
   .dock__n { margin-inline: 14px auto; }

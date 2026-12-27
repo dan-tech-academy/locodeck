@@ -3,6 +3,7 @@
 import { t } from "../i18n.js";
 import { html, el, nextId } from "./dom.js";
 import { icon } from "./icons.js";
+import { partWith } from "./motion.js";
 import { setBusy, errorBox, showErrorBox, showFormError } from "./widgets.js";
 
 export function openDialog({
@@ -80,8 +81,16 @@ export function openDialog({
     },
   };
 
+  // However it closes, it is out of the way at once and shows itself going.
+  const shut = dlg.close.bind(dlg);
+  dlg.close = () => {
+    if (!dlg.open) return;
+    partWith(dlg, "shrink", { origin: dlg.style.transformOrigin, over: true, scrim: !document.querySelector("dialog[open] ~ dialog[open]") });
+    shut();
+  };
   dlg.addEventListener("cancel", (e) => {
-    if (busy) e.preventDefault();
+    e.preventDefault();
+    if (!busy) ctl.close();
   });
   dlg.addEventListener("close", () => {
     controller.abort();
@@ -119,6 +128,11 @@ export function openDialog({
 
   document.body.appendChild(dlg);
   dlg.showModal();
+  // it grows out of what opened it
+  if (opener instanceof HTMLElement && opener !== document.body) {
+    const [from, at] = [opener.getBoundingClientRect(), { left: (innerWidth - dlg.offsetWidth) / 2, top: (innerHeight - dlg.offsetHeight) / 2 }];
+    dlg.style.transformOrigin = `${Math.round(from.left + from.width / 2 - at.left)}px ${Math.round(from.top + from.height / 2 - at.top)}px`;
+  }
   const focusTarget =
     (initialFocus && dlg.querySelector(initialFocus)) ||
     bodyEl.querySelector("input:not([type=hidden]):not([disabled]), textarea, .select") ||

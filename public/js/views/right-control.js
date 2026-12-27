@@ -5,11 +5,13 @@
 import { api, projectPath, enc } from "../api.js";
 import { t } from "../i18n.js";
 import { getProject } from "../session.js";
+import { isKept, patch, read } from "../store.js";
+import { send } from "../writes.js";
 import { el, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
-import { fieldError, setBusy, sure } from "../ui/widgets.js";
+import { fieldError, sure } from "../ui/widgets.js";
 import { RIGHTS, languagesFor, rightMarkup, rightSays, takesLanguages } from "../rights.js";
 import { langName } from "./shared.js";
 
@@ -21,21 +23,49 @@ const held = ({ permission, languages }, all) => ({
   languages: languages && languagesFor(permission, all).filter((l) => languages.some((tag) => tag.toLowerCase() === l.tag.toLowerCase())).map((l) => l.tag),
 });
 
+// The project as it is kept, which is as good as asked for: who can choose a right here has seen its languages.
+const projectOf = (slug) => (isKept(projectPath(slug)) ? read(projectPath(slug)) : getProject(slug));
+
 // An access as the API takes it for a project. A right that is held to languages needs one.
 export async function settled(slug, access) {
   if (!access.languages) return access;
-  const now = held(access, (await getProject(slug)).languages);
+  const now = held(access, (await projectOf(slug)).languages);
   if (!now.languages.length) throw fieldError("languages", t("rightPick.needsLanguage"));
   return now;
 }
 
 // Gives somebody on the team this right in a project, or takes them out of it without one.
-export async function storeRight(userId, slug, access) {
+async function storeRight(userId, slug, access) {
   if (access) return api(projectPath(slug, `/members/${enc(userId)}`), { method: "PUT", body: access });
   // Taking them out names the projects that stay, as they are now: one they left meanwhile must not come back.
   const { members } = await api("/v1/team");
   const projects = members.find((m) => m.user_id === userId)?.projects || [];
   return api(`/v1/team/members/${enc(userId)}`, { method: "PATCH", body: { projects: projects.map((p) => p.slug).filter((s) => s !== slug) } });
+}
+
+// A list of projects or of people in which `isIt` has this access now, or is not any more without one. `fresh` is
+// what else is known of it, for a list that it was not in.
+export function withRight(list, isIt, access, fresh) {
+  const at = list.findIndex(isIt);
+  if (!access) return at < 0 ? list : list.toSpliced(at, 1);
+  return at < 0 ? [...list, { ...fresh, ...access }] : list.with(at, { ...list[at], ...access });
+}
+
+/**
+ * The same for `person`, a member of the team, in `project`, and at once wherever it stands. What changes for one
+ * of them goes one after the other: taking somebody out names all that stays.
+ */
+export function giveRight(person, { slug, name }, access) {
+  const { user_id } = person;
+  const sent = send(["rights", user_id], () => storeRight(user_id, slug, access));
+  patch("/v1/team", ({ members }) => {
+    const m = members.find((x) => x.user_id === user_id);
+    if (m) m.projects = withRight(m.projects, (p) => p.slug === slug, access, { slug, name });
+  }, sent);
+  patch(projectPath(slug, "/members"), (res) => {
+    res.data = withRight(res.data, (m) => m.user_id === user_id, access, { user_id, name: person.name, email: person.email, role: "member", suspended: Boolean(person.suspended) });
+  }, sent);
+  return sent;
 }
 
 // `who` names the person for a screen reader. The languages are those of the project, asked for here, and
@@ -100,17 +130,20 @@ export function rightControl({ slug, who, access: { permission, languages: befor
     onChange(access());
   });
 
+  const take = (project) => {
+    if (signal?.aborted || JSON.stringify(languages) === JSON.stringify(project.languages)) return;
+    languages = project.languages;
+    paintLangs();
+    onChange(access());
+  };
+
   paintLevel();
-  getProject(slug).then(
-    (project) => {
-      if (signal?.aborted) return;
-      languages = project.languages;
-      paintLangs();
-      onChange(access());
-    },
-    // without them the right can still be chosen; storing it asks for them again, and says what is wrong
-    () => {},
-  );
+  // without them the right can still be chosen; storing it asks for them again, and says what is wrong
+  projectOf(slug)
+    .then(take)
+    .then(() => getProject(slug))
+    .then(take)
+    .catch(() => {});
 
   return {
     el: box,
@@ -119,34 +152,29 @@ export function rightControl({ slug, who, access: { permission, languages: befor
   };
 }
 
-// The control in a dialog, for one person and one project. `onSave` gets the access that was chosen;
-// with `onOut` there is a way to take the person out of the project, which asks once.
+// The control in a dialog, for one person and one project. `onSave` gets the access that was chosen, once the
+// dialog is closed; with `onOut` there is a way to take the person out of the project, which asks once.
 export function openRight({ who, project, access, saveLabel = t("do.save"), onSave, onOut = null }) {
   const d = openDialog({
     title: who,
     description: project.name,
     size: "sm",
     submitLabel: saveLabel,
-    submitBusyLabel: t(saveLabel === t("do.save") ? "doing.saving" : "doing.adding"),
     hideCancel: true,
     footNote: onOut ? html`<button type="button" class="btn btn--text btn--lg" data-out><span data-word>${t("rightPick.out")}</span></button>` : "",
-    onSubmit: async () => onSave(await settled(project.slug, control.access())),
+    onSubmit: async () => {
+      const access = await settled(project.slug, control.access());
+      d.close(true);
+      onSave(access);
+    },
   });
   const control = rightControl({ slug: project.slug, who, access, signal: d.signal });
   d.body.append(control.el);
   control.focus();
-  d.el.querySelector("[data-out]")?.addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    if (d.busy || !sure(btn, t("rightPick.outOf", { who, project: project.name }))) return;
-    d.setError(null);
-    setBusy(btn, true);
-    try {
-      await onOut();
-      d.close();
-    } catch (err) {
-      setBusy(btn, false);
-      if (d.el.isConnected) d.setError(err);
-    }
+  d.el.querySelector("[data-out]")?.addEventListener("click", (e) => {
+    if (d.busy || !sure(e.currentTarget, t("rightPick.outOf", { who, project: project.name }))) return;
+    d.close();
+    onOut();
   });
   return d;
 }

@@ -4,6 +4,7 @@
 import { api, projectPath } from "../api.js";
 import { t } from "../i18n.js";
 import { creditsLeft } from "../plans.js";
+import { heardOf, moment, nameOf } from "../strings.js";
 import { isMemberProject } from "../team.js";
 import { may, writable } from "../rights.js";
 import { debounce, downloadText, el, html, setHtml } from "../ui/dom.js";
@@ -48,7 +49,6 @@ const ON_PHONE = 4;
 const VERBS = { approve: "do.approve", unapprove: "bulk.sendBack", fill: "do.fill", fix: "do.fix", tag: "bulk.tag", untag: "bulk.takeOff", move: "do.move", copy: "do.copy", clear: "do.clear", delete: "do.delete", export: "do.export" };
 
 const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
-const nameOf = ({ namespace, key }) => ({ namespace, key });
 const sentence = (parts) => parts.filter(Boolean).join(". ");
 
 // The strings that an action passed over, in words.
@@ -152,11 +152,12 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
 
   // ---------- asking the API ----------
 
-  const bulk = (body, how = {}) => api(projectPath(slug, "/bulk"), { method: "POST", body, ...how });
+  // `part` is the strings that it is about, which are named as they are called by then, or the filter
+  const bulk = (body, { rows, ...part }, how = {}) => api(projectPath(slug, "/bulk"), { method: "POST", body: { ...body, ...part, ...(rows ? { keys: rows.map(nameOf) } : {}) }, ...how });
   // for an action on texts, as many strings at a time as their texts in these languages allow
   const parts = ({ action, languages = [] }) => {
     const size = Math.max(1, Math.min(MOST_NAMED, Math.floor((action === "fix" ? MOST_FIXED : MOST_TEXTS) / Math.max(1, languages.length))));
-    return choice.everything ? [{ filter: list.filter() }] : chunks(choice.items.map(nameOf), size).map((keys) => ({ keys }));
+    return choice.everything ? [{ filter: list.filter() }] : chunks(choice.items, size).map((rows) => ({ rows }));
   };
   // What an action would change, without doing it.
   const measure = async (body, away) => {
@@ -166,7 +167,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       let matched = 0;
       // what a fix would change is worked out a page at a time, all else at once
       for (let cursor = null; ; ) {
-        const res = await patiently(() => bulk({ ...body, ...part, dry_run: true, ...(cursor ? { cursor } : {}) }, { signal: away }), { going: () => !away.aborted });
+        const res = await patiently(() => bulk({ ...body, dry_run: true, ...(cursor ? { cursor } : {}) }, part, { signal: away }), { going: () => !away.aborted });
         if (!res) return null;
         matched += res.matched;
         sum.changed += res.changed;
@@ -186,8 +187,10 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     const path = list.paths();
     const all = [];
     for (let cursor = ""; cursor !== null; ) {
+      const askedAt = moment();
       const page = await patiently(() => api(path(MOST_LISTED, cursor, languages), { signal }), { going, onWait: wait });
       if (!page) return null;
+      heardOf(page.data, askedAt);
       all.push(...page.data);
       cursor = page.next_cursor;
     }
@@ -247,7 +250,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       try {
         do {
           const part = everything ? { ...queue[0], ...(cursor ? { cursor } : {}) } : queue.shift();
-          const res = await patiently(() => bulk({ ...body, ...part, ...(sum.operation ? { operation: sum.operation } : {}) }), { going, onWait: wait });
+          const res = await patiently(() => bulk({ ...body, ...(sum.operation ? { operation: sum.operation } : {}) }, part), { going, onWait: wait });
           if (!res) {
             sum.stopped = true;
             return;
@@ -255,7 +258,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           sum.changed += res.changed;
           sum.skipped.push(...res.skipped);
           sum.operation = res.operation || sum.operation;
-          matched += everything ? res.matched : part.keys.length;
+          matched += everything ? res.matched : part.rows.length;
           cursor = res.next_cursor;
           step(matched);
         } while (everything ? cursor : queue.length);
@@ -313,7 +316,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       };
       let credits = null;
       try {
-        const rows = ((await strings({ going, wait }, languages)) || []).filter((row) => row.base_text);
+        const rows = ((await strings({ going, wait }, languages)) || []).filter((row) => row.base_text).map((row) => ({ ...row, ...nameOf(row) }));
         const jobs = [];
         for (const language of languages) {
           const unread = rows.filter((row) => !(language in row.translations));
@@ -322,18 +325,19 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           const empty = rows.filter((row) => !row.translations[language]?.text && !has.has(`${row.namespace} ${row.key}`));
           const size = Math.min(MOST_FILLED, Math.max(10, Math.ceil(empty.length / 5)));
           for (const namespace of new Set(empty.map((row) => row.namespace))) {
-            const keys = empty.filter((row) => row.namespace === namespace).map((row) => row.key);
-            jobs.push(...chunks(keys, size).map((names) => ({ language, namespace, names })));
+            jobs.push(...chunks(empty.filter((row) => row.namespace === namespace), size).map((part) => ({ language, part })));
           }
         }
-        const total = jobs.reduce((n, job) => n + job.names.length, 0);
+        const total = jobs.reduce((n, job) => n + job.part.length, 0);
         let done = 0;
         step(0, "", total);
-        for (const { language, namespace, names } of jobs) {
+        for (const { language, part } of jobs) {
           if (!going()) break;
           const before = sum.changed;
-          await send(language, namespace, names);
-          done += names.length;
+          // as they are called by now
+          const names = part.map(nameOf);
+          for (const namespace of new Set(names.map((name) => name.namespace))) await send(language, namespace, names.filter((name) => name.namespace === namespace).map((name) => name.key));
+          done += part.length;
           step(done, credits === null ? "" : t("checks.creditsLeft", { n: credits }), total);
           if (sum.changed > before) onStep();
         }

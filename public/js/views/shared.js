@@ -1,12 +1,14 @@
 // What several project views share: names of languages, the languages to pick from, filling with machine
 // translation, and loading the project a page is about.
-import { api, projectPath, enc } from "../api.js";
+import { api, isRefused, projectPath, enc } from "../api.js";
 import { dateLocale, language, t } from "../i18n.js";
-import { getProject, ensureListed, invalidateProject } from "../session.js";
+import { ensureListed, invalidateProject, lastProject } from "../session.js";
+import { read } from "../store.js";
 import { fold, html, setHtml, slugify } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape } from "../ui/look.js";
 import { coverageParts, emptyState } from "../ui/widgets.js";
+import { toastError } from "../ui/toast.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
 import { termsIn } from "../terms.js";
 import { holding } from "../version.js";
@@ -459,8 +461,8 @@ export function fillAllState(langs, mode = "") {
 export function fillAllMarkup(next) {
   const text = html`<span data-text>${next.text}</span>`;
   if (next.mode === "fill") return html`<button type="button" class="btn btn--primary btn--lg" data-action="fill-all">${icon("sparkle")}${text}</button>`;
-  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
-  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop" data-mine><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true" data-mine><span class="spinner" aria-hidden="true"></span>${text}</button>`;
   return next.mode === "done" ? html`<p class="chip chip--big chip--good">${icon("check")}${text}</p>` : text;
 }
 
@@ -478,6 +480,15 @@ export function swapControl(slot, next, markup) {
   if (focused) slot.querySelector("a, button")?.focus({ preventScroll: true });
 }
 
+/**
+ * Says what was changed and could not be stored, also on another page by then. Whoever has left the project or
+ * logged out meanwhile has left more than this.
+ */
+export function notStored(err, title, signal) {
+  if (signal.aborted && [401, 403, 404].includes(err?.status) && !isRefused(err)) return;
+  toastError(err, title);
+}
+
 // ---------- the project of a page ----------
 
 export function notFoundProject() {
@@ -492,15 +503,21 @@ export function notFoundProject() {
 }
 
 // The project in the page's address and whatever else it needs (paths below the project), asked for
-// side by side. Null once the page is left, or after showing that there is no such project.
+// side by side. What is kept is good enough to draw a page with: app.js asks again behind it for what the view
+// says that it `needs`. `fresh` asks the server. Null once the page is left, or after showing that there is no
+// such project.
 export async function openProject(ctx, ...paths) {
+  return readProject(ctx, paths, false);
+}
+export async function openFresh(ctx, ...paths) {
+  return readProject(ctx, paths, true);
+}
+async function readProject(ctx, paths, fresh) {
   const { slug } = ctx.params;
   try {
-    const [project, rest] = await Promise.all([
-      getProject(slug, { force: true }),
-      ensureListed(slug).then(() => Promise.all(paths.map((p) => api(projectPath(slug, p), { signal: ctx.signal })))),
-    ]);
-    return ctx.signal.aborted ? null : [project, ...rest];
+    await ensureListed(slug);
+    const all = await Promise.all(["", ...paths].map((p) => read(projectPath(slug, p), { signal: ctx.signal, fresh })));
+    return ctx.signal.aborted ? null : all;
   } catch (e) {
     if (e?.status !== 404) throw e;
     if (!ctx.signal.aborted) {
@@ -521,17 +538,35 @@ export function stringsHref(slug, params = {}) {
   return `#/p/${enc(slug)}/translations${qs ? `?${qs}` : ""}`;
 }
 
+/**
+ * Whether two answers about a project allow the same to whoever looks and have the same languages. A page can
+ * take in everything else where it stands.
+ */
+export const isSameProject = (a, b) => JSON.stringify([a.name, a.access, a.languages, a.checks]) === JSON.stringify([b.name, b.access, b.languages, b.checks]);
+
 // ---------- examples ----------
+
+/** The project that a page of no project is about: the one that is `named`, or that was open last, or the first. */
+export function projectAtHand(projects, named = "") {
+  // someone whose seat is suspended cannot open the project, so its lines would not work either
+  const open = projects.filter((p) => !p.suspended);
+  return [named, lastProject()].map((slug) => open.find((p) => p.slug === slug)).find(Boolean) ?? open[0] ?? null;
+}
+
+const factPaths = (project) => [projectPath(project.slug, "/stats"), projectPath(project.slug, `/translations/matrix?limit=1&languages=${enc(project.languages.find((l) => l.is_base)?.tag || "en")}`)];
+/** What exampleFacts() reads for the project `slug`, with the project itself. For the `needs` of a view. */
+export async function exampleNeeds(slug) {
+  const path = projectPath(slug);
+  return [path, ...factPaths(await read(path))];
+}
 
 // What the lines on Connect and the calls of the API page are filled with: the project chosen, the
 // language that is furthest along and a string it has. Without a project they name an example.
 export async function exampleFacts(project, signal) {
   if (!project) return { slug: "my-app", lang: "vi", key: "home.title", text: "Welcome", namespace: "default", call: "/v1/projects" };
   const base = project.languages.find((l) => l.is_base)?.tag || "en";
-  const [stats, first] = await Promise.all([
-    api(projectPath(project.slug, "/stats"), { signal }).catch(() => null),
-    api(projectPath(project.slug, `/translations/matrix?limit=1&languages=${enc(base)}`), { signal }).then((r) => r.data[0], () => null),
-  ]);
+  const [stats, texts] = await Promise.all(factPaths(project).map((path) => read(path, { signal }).catch(() => null)));
+  const first = texts?.data[0];
   const others = (stats?.languages || project.languages).filter((l) => l.tag !== base).sort((a, b) => (b.translated || 0) - (a.translated || 0));
   const lang = others[0]?.tag || base;
   return {

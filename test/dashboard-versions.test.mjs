@@ -117,9 +117,17 @@ const go = ({ page }, hash) => page.evaluate((to) => (location.hash = to), hash)
 const team = ({ page }) => page.locator(".view h1", { hasText: "Team" });
 const strings = (s) => s.row("home.buy").first();
 
+// The app reads the code of its pages ahead when the browser has nothing to do. Here the deploy comes before that.
+async function unread(page) {
+  await page.clock.install();
+  await page.addInitScript(() => (window.requestIdleCallback = () => 0));
+}
+
 async function opened(options = {}) {
   const world = await newWorld(TEXTS);
   const s = await open(world.owner, world.slug, "/translations?langs=vi", { before: (page) => page.clock.install(), ...options });
+  // the first visit tells the account its language, and a write that is on its way keeps a tab from loading itself anew
+  await s.page.waitForLoadState("networkidle");
   await mark(s);
   return { world, s };
 }
@@ -144,6 +152,49 @@ test("a tab from before a deploy is loaded anew when somebody goes to another pa
   await s.page.goBack();
   await s.page.locator('.view a[href^="#/p/"]').first().waitFor();
   assert.equal(await isMarked(s), true);
+  await s.close();
+});
+
+test("a page that was open before opens at once by the address of another part of it, too", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { s } = await opened();
+  await go(s, "#/developers");
+  await s.page.locator('.view:not([inert]) [data-go="cli"]').click();
+  await go(s, "#/projects");
+  await s.page.locator('.view:not([inert]) a[href^="#/p/"]').first().waitFor();
+  await s.page.waitForLoadState("networkidle");
+  // nobody has said for a while which version is live, and the server does not answer
+  await s.page.clock.fastForward("00:31");
+  const asked = [];
+  await s.page.route("**/v1/**", (route) => void asked.push(route.request().url()));
+  await go(s, "#/developers/cli");
+  await s.page.locator('.view:not([inert]) [data-go="cli"][aria-pressed="true"]').waitFor({ timeout: 700 });
+  assert.deepEqual(asked.filter((url) => url.endsWith("/v1/health")), []);
+  await s.close();
+});
+
+test("a page that was open before does not wait to hear which version is live, and the change of page after it does", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { world, s } = await opened();
+  await go(s, "#/projects");
+  await s.page.locator('.view a[href^="#/p/"]').first().waitFor();
+  await go(s, `#/p/${world.slug}/glossary`);
+  await s.page.locator(".view [data-new]").first().waitFor();
+  await deploy(s);
+  // the server takes its time from now on
+  let isSlow = true;
+  await s.page.route("**/v1/**", async (route) => {
+    while (isSlow) await new Promise((go) => setTimeout(go, 50));
+    await route.fallback();
+  });
+  await s.page.clock.fastForward(YOUNG);
+  await go(s, "#/projects");
+  await s.page.locator('.view:not([inert]) a[href^="#/p/"]').first().waitFor({ timeout: 1000 });
+  assert.equal(await isMarked(s), true);
+  isSlow = false;
+  await s.page.waitForTimeout(500);
+  await s.page.clock.fastForward("00:05");
+  await go(s, `#/p/${world.slug}/glossary`);
+  assert.equal(await until(() => isMarked(s).catch(() => true), (is) => !is), false);
+  await s.page.locator(".view [data-new]").first().waitFor();
   await s.close();
 });
 
@@ -195,7 +246,7 @@ test("a text that could not be stored is there again after the tab was loaded an
 });
 
 test("a page that does not fit an open tab says so, and Try again brings it", { skip: SKIP, timeout: 60_000 }, async () => {
-  const { s } = await opened({ mayFail: true });
+  const { s } = await opened({ mayFail: true, before: unread });
   await deploy(s);
   // the tab is so young that it does not load itself anew
   await go(s, "#/team");
@@ -209,7 +260,7 @@ test("a page that does not fit an open tab says so, and Try again brings it", { 
 });
 
 test("Try again waits for what is being stored, and for the message that it failed", { skip: SKIP, timeout: 60_000 }, async () => {
-  const { s } = await opened({ mayFail: true });
+  const { s } = await opened({ mayFail: true, before: unread });
   await deploy(s);
   const cell = await s.write("home.seat", "vi");
   let fail;

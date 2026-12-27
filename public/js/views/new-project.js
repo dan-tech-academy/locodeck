@@ -171,6 +171,8 @@ export async function render(ctx) {
     }
     invalidateProjects();
     if (ctx.signal.aborted) return;
+    // the cards become the languages of its page
+    for (const card of $("[data-deck]").children) card.dataset.same = `${made.slug} ${card.dataset.tag}`;
     if (missed.length) {
       toast(t("newProject.missed", { languages: listOf(missed.map((m) => nativeName(m.tag)), "unit") }), { type: "error", detail: missed[0].err.message, error: missed[0].err });
     }

@@ -1,14 +1,15 @@
 // Delete the account: what goes, then the password, then once more "Sure?". An account without a
 // password asks for a code by email instead, or for Google or GitHub. Nothing comes back.
-import { api, enc, setToken } from "../api.js";
+import { api, enc, projectPath, setToken } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { doorButton, doors, leaveBy, providerName, takeConfirmation } from "../providers.js";
-import { clearSession, forgetPlaces, getAuthConfig, getBilling, getMe, getProject, listProjects } from "../session.js";
+import { clearSession, forgetPlaces, getAuthConfig, getMe } from "../session.js";
+import { read } from "../store.js";
 import { navigate } from "../router.js";
 import { isMemberProject, ownedProjects } from "../team.js";
 import { planName } from "../plans.js";
 import { answerStage, askPage, askMe } from "../ui/ask.js";
-import { html, initials } from "../ui/dom.js";
+import { html, initials, renewHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personLook } from "../ui/look.js";
 import { chip, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
@@ -141,37 +142,52 @@ function byNothing({ slot, submit, canReset }) {
 
 // ---------- the page ----------
 
+const LIST = "/v1/projects";
+const METHODS = "/v1/auth/methods";
+const TEAM = "/v1/team";
+const BILLING = "/v1/billing";
+
+/** What the page is drawn from, which app.js reads before it shows the page and again behind it. */
+export const needs = async () => {
+  const [{ billing }, { data }] = await Promise.all([getAuthConfig(), read(LIST)]);
+  return [LIST, METHODS, TEAM, ...(billing ? [BILLING] : []), ...ownedProjects(data).map((p) => projectPath(p.slug))];
+};
+
 export async function render(ctx) {
   ctx.setTitle(t("shell.deleteAccount"));
+  const { signal } = ctx;
   const proof = takeConfirmation();
-  const [me, projects, config, ways, all, team] = await Promise.all([
-    getMe(),
-    listProjects({ force: true }),
-    getAuthConfig(),
-    api("/v1/auth/methods", { signal: ctx.signal }),
-    doors(),
-    api("/v1/team", { signal: ctx.signal }).catch(() => null),
-  ]);
+  const [me, config, ways, all] = await Promise.all([getMe(), getAuthConfig(), read(METHODS, { signal }), doors()]);
   const open = all.map((p) => p.id).filter((id) => ways.providers.some((p) => p.provider === id));
-  const owned = ownedProjects(projects);
-  const [billing, ...details] = await Promise.all([config.billing ? getBilling().catch(() => null) : null, ...owned.map((p) => getProject(p.slug).catch(() => null))]);
-  if (ctx.signal.aborted) return;
-  // a number only when every project was read
-  const strings = details.every(Boolean) ? details.reduce((n, p) => n + p.key_count, 0) : 0;
-  const people = team?.members?.length || 0;
-  const plan = paidPlan(billing);
-  const guest = projects.some(isMemberProject);
+  // what goes with the account
+  const readAll = async () => {
+    const [{ data: projects }, team, billing] = await Promise.all([
+      read(LIST, { signal }),
+      read(TEAM, { signal }).catch(() => null),
+      config.billing ? read(BILLING, { signal }).catch(() => null) : null,
+    ]);
+    const owned = ownedProjects(projects);
+    const details = await Promise.all(owned.map((p) => read(projectPath(p.slug), { signal }).catch(() => null)));
+    // a number only when every project was read
+    const strings = details.every(Boolean) ? details.reduce((n, p) => n + p.key_count, 0) : 0;
+    return { owned, strings, people: team?.members?.length || 0, plan: paidPlan(billing), guest: projects.some(isMemberProject) };
+  };
+  const { owned, strings, people, plan, guest } = await readAll();
+  if (signal.aborted) return;
+  const goes = ({ owned, strings, people, plan }) => html`
+          ${owned.length ? chip(t("deleteAccount.projects", { n: owned.length }), "lang", { icon: "folder" }) : ""}
+          ${strings ? chip(t("deleteAccount.strings", { n: strings }), "lang", { icon: "strings" }) : ""}
+          ${people ? chip(t("deleteAccount.people", { n: people }), "lang", { icon: "users" }) : ""}
+          ${plan ? chip(t("deleteAccount.plan", { plan }), "warn", { icon: "credit-card" }) : ""}`;
+  ctx.renew = async () => {
+    renewHtml(ctx.root.querySelector("[data-goes]"), goes(await readAll()));
+  };
 
   ctx.root.innerHTML = String(
     askPage({
       palette: "coral",
       title: t("deleteAccount.ask"),
-      body: html`<div class="chips">
-          ${owned.length ? chip(t("deleteAccount.projects", { n: owned.length }), "lang", { icon: "folder" }) : ""}
-          ${strings ? chip(t("deleteAccount.strings", { n: strings }), "lang", { icon: "strings" }) : ""}
-          ${people ? chip(t("deleteAccount.people", { n: people }), "lang", { icon: "users" }) : ""}
-          ${plan ? chip(t("deleteAccount.plan", { plan }), "warn", { icon: "credit-card" }) : ""}
-        </div>
+      body: html`<div class="chips" data-goes>${goes({ owned, strings, people, plan })}</div>
         <p>${t("deleteAccount.all")}${guest ? ` ${t("deleteAccount.stays")}` : ""}</p>
         <form class="auth" id="delete-form" novalidate><div class="auth__proof" data-proof></div>${errorBox({ attrs: "data-form-error" })}</form>`,
       actions: html`<button type="submit" form="delete-form" class="btn btn--danger btn--xl"><span>${t("do.delete")}</span></button><a class="btn btn--text btn--xl" href="#/projects">${t("deleteAccount.keep")}</a>${

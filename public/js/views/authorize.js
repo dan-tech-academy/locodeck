@@ -4,10 +4,10 @@
 import { api, getToken, enc } from "../api.js";
 import { t } from "../i18n.js";
 import { getMe, logout } from "../session.js";
-import { answerStage, askMe, askPage } from "../ui/ask.js";
+import { answerStage, ask, askMe, askPage } from "../ui/ask.js";
 import { html, hostOf, nextId } from "../ui/dom.js";
 import { icon, logoMark } from "../ui/icons.js";
-import { bones, chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
+import { bones, chip, errorBox, refuse, setBusy, showErrorBox } from "../ui/widgets.js";
 import { authForm, modeSwitch } from "./auth.js";
 import { SCOPES } from "./owned.js";
 
@@ -42,7 +42,7 @@ export async function render(ctx) {
   }
 
   const paint = (parts) => {
-    ctx.root.innerHTML = String(askPage({ palette: "violet", home: false, stage: meet("bot"), stageClass: "is-meet", ...parts }));
+    ask(ctx.root, { palette: "violet", home: false, stage: meet("bot"), stageClass: "is-meet", ...parts });
     // the question takes the focus, not the button, so a stray Enter cannot allow anything
     ctx.root.querySelector("#ask-title").focus({ preventScroll: true });
   };
@@ -102,7 +102,7 @@ export async function render(ctx) {
         setBusy(btn, false);
         allow.disabled = false;
         deny.disabled = false;
-        showErrorBox(errorEl, err);
+        refuse(errorEl, err);
       }
     };
     allow.addEventListener("click", () => decide("approve"), { signal: ctx.signal });
@@ -111,7 +111,8 @@ export async function render(ctx) {
 
   async function loadRequest() {
     if (!getToken()) return showSignIn("login");
-    paint({ title: html`<span class="sr-only">${t("doing.loading")}</span>`, body: bones(3) });
+    // a button that is busy says so already
+    if (!ctx.root.querySelector("[data-busy]")) paint({ title: html`<span class="sr-only">${t("doing.loading")}</span>`, body: bones(3) });
     try {
       const [req, me] = await Promise.all([api(`/v1/oauth/requests/${enc(id)}`, { signal: ctx.signal }), getMe().catch(() => null)]);
       if (!ctx.signal.aborted) showRequest(req, me);
