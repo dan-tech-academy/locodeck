@@ -1,10 +1,11 @@
 // Email the instance sends, through Cloudflare Email Sending
 // (https://developers.cloudflare.com/email-service/). It is off until the instance has both the
 // EMAIL binding (send_email in wrangler.jsonc) and EMAIL_FROM, an address on a domain that is set up
-// for sending in the same Cloudflare account. It sends password reset links, login codes, and comments to the
-// people they name or answer, nothing else.
+// for sending in the same Cloudflare account. It sends password reset links, login codes, comments to the
+// people they name or answer, a few emails that help somebody start (worker/guide-emails.ts), and a summary to
+// whoever runs the instance (worker/summary.ts), nothing else.
 
-import { language, rich, t } from "../public/js/i18n.js";
+import { formatter, language, numberLocale, rich, t } from "../public/js/i18n.js";
 import { directionOf } from "../public/js/languages.js";
 import { raw } from "../public/js/ui/markup.js";
 import type { Bindings, EmailSender } from "./types.ts";
@@ -14,10 +15,11 @@ const SENDER_NAME = "locodeck";
 
 // `replyTo` is where answers go, when that is another address than the one the email comes from
 export type Mailer = { sender: EmailSender; from: { email: string; name: string }; replyTo?: string };
-export type Email = { subject: string; text: string; html: string; headers?: Record<string, string> };
+// without `html` it is plain text, like one that somebody wrote by hand
+export type Email = { subject: string; text: string; html?: string; headers?: Record<string, string> };
 
-export function mailer(env: Bindings): Mailer | null {
-  const email = String(env.EMAIL_FROM ?? "").trim();
+export function mailer(env: Bindings, address = env.EMAIL_FROM): Mailer | null {
+  const email = String(address ?? "").trim();
   if (!env.EMAIL || !EMAIL_RE.test(email)) return null;
   return { sender: env.EMAIL, from: { email, name: SENDER_NAME } };
 }
@@ -29,6 +31,14 @@ export async function sendEmail(mail: Mailer, to: string, email: Email): Promise
 }
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+const button = (url: string, label: string) =>
+  `<p style="margin:0 0 28px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:16px 28px;background:#0056e9;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px">${escapeHtml(label)}</a></p>`;
+
+// One press in the mail program turns the emails off, without a sign-in (RFC 8058). Cloudflare takes an https
+// address only, which a local instance has not.
+const offHeaders = (off: string): Pick<Email, "headers"> =>
+  off.startsWith("https://") ? { headers: { "List-Unsubscribe": `<${off}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } } : {};
 
 // What every email looks like: a heading, what it brings, and a note in smaller words. Those about an account
 // name no one: its name is whatever the person who signed up typed, and they may have signed up with someone
@@ -56,7 +66,7 @@ export function resetEmail(url: string): Email {
     html: page({
       subject,
       heading: t("reset.heading"),
-      body: `<p style="margin:0 0 28px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:16px 28px;background:#0056e9;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px">${escapeHtml(t("reset.button"))}</a></p>`,
+      body: button(url, t("reset.button")),
       note: escapeHtml(note),
     }),
   };
@@ -140,8 +150,98 @@ export function commentsEmail(comments: CommentInEmail[], off: string): Email {
       ].join("\n"),
       note: `${escapeHtml(why)} <a href="${escapeHtml(off)}" style="color:#55596a">${escapeHtml(t("comments.off"))}</a>`,
     }),
-    // One press in the mail program, without a sign-in (RFC 8058). Cloudflare takes an https address only,
-    // which a local instance has not.
-    ...(off.startsWith("https://") ? { headers: { "List-Unsubscribe": `<${off}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } } : {}),
+    ...offHeaders(off),
+  };
+}
+
+// ---------- to help somebody start ----------
+
+function guideEmail({ subject, heading, says, open, url, off }: { subject: string; heading: string; says: string; open: string; url: string; off: string }): Email {
+  const why = t("guide.why");
+  const stop = t("guide.off");
+  return {
+    subject,
+    text: `${heading}\n\n${says}\n\n${open}:\n${url}\n\n${why} ${stop}:\n${off}\n`,
+    html: page({
+      subject,
+      heading,
+      body: `<p style="margin:0 0 28px">${escapeHtml(says)}</p>\n${button(url, open)}`,
+      note: `${escapeHtml(why)} <a href="${escapeHtml(off)}" style="color:#55596a">${escapeHtml(stop)}</a>`,
+    }),
+    ...offHeaders(off),
+  };
+}
+
+/** To somebody without a string, in their newest project or, without one, where they make it. */
+export function startEmail({ project, url, off }: { project: string | null; url: string; off: string }): Email {
+  const name = project === null ? null : shortName(project);
+  return guideEmail({
+    subject: name === null ? t("guide.start.newSubject") : t("guide.start.subject", { project: name }),
+    heading: t("guide.start.heading"),
+    says: t("guide.start.text"),
+    open: name === null ? t("guide.start.newButton") : t("guide.start.button", { project: name }),
+    url,
+    off,
+  });
+}
+
+/** To somebody with strings and no translation. `cost` is what one language takes and what they have, where credits count. */
+export function languageEmail({ strings, cost, url, off }: { strings: number; cost: { words: number; credits: number } | null; url: string; off: string }): Email {
+  return guideEmail({
+    subject: t("guide.language.subject", { n: strings }),
+    heading: t("guide.language.heading"),
+    says: cost ? t("guide.language.text", cost) : t("guide.language.free"),
+    open: t("guide.language.button"),
+    url,
+    off,
+  });
+}
+
+/** A question from a person, in words alone, as they would write it. */
+export function stuckEmail({ name, off }: { name: string; off: string }): Email {
+  return {
+    subject: t("guide.stuck.subject"),
+    text: `${t("guide.stuck.hello", { name })}\n\n${t("guide.stuck.ask")}\n\n${t("guide.stuck.last")}\n\n${t("guide.off")}:\n${off}\n`,
+    ...offHeaders(off),
+  };
+}
+
+// ---------- to whoever runs the instance ----------
+
+export type SummaryRow = { label: string; n: number; change: number };
+export type SummaryInEmail = {
+  day: string;
+  newPeople: number;
+  rows: SummaryRow[];
+  people: { email: string; strings: number }[];
+  emails: { sent: number; failed: number; off: number } | null;
+};
+
+export function summaryEmail({ day, newPeople, rows, people, emails }: SummaryInEmail): Email {
+  const subject = t("summary.subject", { day, n: newPeople, write: people.length });
+  const heading = t("summary.heading", { n: newPeople });
+  const figures = rows.map(({ label, n, change }): [string, string] => [
+    t(label),
+    change > 0 ? t("summary.more", { n, more: change }) : change < 0 ? t("summary.fewer", { n, fewer: -change }) : formatter(Intl.NumberFormat, numberLocale()).format(n),
+  ]);
+  const write = people.map(({ email, strings }): [string, string] => [email, t("summary.strings", { n: strings })]);
+  const told = emails ? t("summary.emails", emails) : "";
+  const lines = (pairs: [string, string][]) => pairs.map(([name, value]) => `${name}: ${value}`).join("\n");
+  const table = (pairs: [string, string][]) =>
+    `<table role="presentation" style="width:100%;margin:0 0 28px;border-collapse:collapse">${pairs
+      .map(
+        ([name, value]) =>
+          `<tr><td style="padding:6px 16px 6px 0;overflow-wrap:anywhere">${escapeHtml(name)}</td><td style="padding:6px 0;text-align:end;white-space:nowrap;font-weight:700">${escapeHtml(value)}</td></tr>`,
+      )
+      .join("")}</table>`;
+  return {
+    subject,
+    text: `${[heading, lines(figures), ...(write.length ? [`${t("summary.write")}:\n${lines(write)}`] : []), ...(told ? [told] : [])].join("\n\n")}\n`,
+    html: page({
+      subject,
+      heading,
+      body: `${table(figures)}${write.length ? `\n<h2 style="margin:0 0 12px;font-size:18px">${escapeHtml(t("summary.write"))}</h2>\n${table(write)}` : ""}`,
+      note: escapeHtml(told),
+    }),
   };
 }

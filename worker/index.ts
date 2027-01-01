@@ -23,6 +23,8 @@ import { deliveryRoutes } from "./routes/deliveries.ts";
 import { editRoutes, siteRoutes } from "./routes/sites.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { sendDueEmails } from "./notification-emails.ts";
+import { sendGuideEmails } from "./guide-emails.ts";
+import { sendSummary } from "./summary.ts";
 import { pruneNotifications } from "./notifications.ts";
 import { pruneOperations } from "./operations.ts";
 import { webhookRoutes } from "./webhooks.ts";
@@ -254,9 +256,11 @@ export default {
     const each: [name: string, run: () => Promise<unknown>][] = [
       ["deleted delivery cleanup", () => deleteNotedDeliveries(env)],
       ["publishing", () => publishDue(env, null, { ctx, since })],
+      ["summary", () => sendSummary(env, controller.scheduledTime)],
     ];
     const tasks: [name: string, run: () => Promise<unknown>][] = controller.cron === EACH_MINUTE ? each : [
       ["emails about comments", () => sendDueEmails(env)],
+      ["emails that help people start", () => sendGuideEmails(env)],
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
       ["password reset cleanup", () => cleanupPasswordResets(env.DB)],

@@ -254,9 +254,9 @@ export const forgetProjectNotifications = (projects: Sql): Sql[] => [
   sql`DELETE FROM waiting_texts WHERE project_id IN ${projects}`,
 ];
 
-/** For the batch that deletes an account: everything it was told, and what it set. */
+/** For the batch that deletes an account: everything it was told, by email too, and what it set. */
 export const forgetNotificationsOf = (db: D1Database, userId: string): D1PreparedStatement[] =>
-  ["notifications", "notification_marks", "notification_mutes", "notification_settings"].map((table) =>
+  ["notifications", "notification_marks", "notification_mutes", "notification_settings", "guide_emails", "summary_people"].map((table) =>
     sql`DELETE FROM ${raw(table)} WHERE user_id = ${userId}`.on(db),
   );
 

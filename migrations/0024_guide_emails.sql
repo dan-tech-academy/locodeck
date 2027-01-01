@@ -7,13 +7,17 @@ ALTER TABLE notification_settings ADD COLUMN guide_off_at TEXT;
 -- When somebody asked for news and offers. NULL for everybody who did not, and then there are none.
 ALTER TABLE notification_settings ADD COLUMN news_at TEXT;
 
--- The emails that help somebody start, each of which goes to them once at most.
+-- New accounts are looked for every hour.
+CREATE INDEX idx_users_created ON users(created_at);
+
+-- The emails that help somebody start, each of which goes to them once at most. An email has its row before it
+-- goes out, so that it never goes out twice.
 CREATE TABLE guide_emails (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   -- start, language or stuck
   kind TEXT NOT NULL,
   sent_at TEXT NOT NULL,
-  -- the code of the error when it could not be sent, and is not tried again
+  -- the code of the error while it could not be sent
   error TEXT,
   PRIMARY KEY (user_id, kind)
 ) WITHOUT ROWID;
@@ -22,8 +26,9 @@ CREATE INDEX idx_guide_emails_sent ON guide_emails(sent_at);
 -- One summary for each UTC day: its numbers, which the one after it is compared with.
 CREATE TABLE summaries (
   day TEXT PRIMARY KEY,
-  totals TEXT NOT NULL,
-  sent_at TEXT
+  -- a JSON object, empty while the summary is on its way
+  totals TEXT NOT NULL DEFAULT '{}',
+  sent_at TEXT NOT NULL
 ) WITHOUT ROWID;
 
 -- Who stood in a summary as somebody worth a personal email. Nobody does twice.

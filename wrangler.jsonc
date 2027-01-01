@@ -30,7 +30,7 @@
       "bucket_name": "locodeck-screenshots"
     }
   ],
-  // Password reset links, login codes and comments (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
+  // Password reset links, login codes, comments and what helps new people start (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
   // as "Turn on email" in site/docs/self-hosting.md describes.
   "send_email": [{ "name": "EMAIL" }],
   // Rate limits (worker/limits.ts). Free to use; counted per Cloudflare location, approximately.
@@ -86,7 +86,10 @@
     // most emails the instance may send per UTC day to people who are named or answered in a comment;
     // 0 turns them off, and past it people are told at the bell alone. Cloudflare counts all email of the
     // account against one daily quota: set this lower where the quota is small, so that login codes still go out
-    "NOTIFICATION_EMAIL_DAILY_LIMIT": "500"
+    "NOTIFICATION_EMAIL_DAILY_LIMIT": "500",
+    // most emails that help new people start the instance may send per UTC day, from the same quota; the others
+    // go out the day after, and 0 turns them off
+    "GUIDE_EMAIL_DAILY_LIMIT": "500"
     // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
     // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see
     // "Turn on bot protection" in site/docs/self-hosting.md
@@ -95,6 +98,11 @@
     // address and the hosts it had before (SITE_URL and SITE_OLD_HOSTS), the address of its status page
     // (SITE_STATUS_URL) and the one its email comes from (EMAIL_FROM) are stored with `wrangler secret
     // put` too: they are not secret, but they name you, and this file is shared
+    //
+    // Emails that help new people start (GUIDE_EMAIL_FROM, GUIDE_EMAILS_SINCE and GUIDE_EMAIL_NAME,
+    // worker/guide-emails.ts) and the summary of each morning (SUMMARY_TO, SUMMARY_LANGUAGE and SUMMARY_WITHOUT,
+    // worker/summary.ts) turn on once they are stored in the same way; see "Help new people start" in
+    // site/docs/self-hosting.md
     //
     // Frontier models (worker/frontier.ts) have the last word on translations once "AI_GATEWAY" names a gateway
     // with credits, here or stored in the same way; see "Give a frontier model the last word" in

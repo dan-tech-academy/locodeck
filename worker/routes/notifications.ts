@@ -225,13 +225,20 @@ async function page(c: Context<Env>, title: string, text: string, { button = "",
   });
 }
 
+// The emails that help somebody start have a link of their own, which turns off those and no others.
+const isGuide = (c: Context<Env>) => new URL(c.req.url).searchParams.get("emails") === "guide";
+
 // Opening the link changes nothing: programs that check the links in an email open it too.
-notificationRoutes.get("/unsubscribe", (c) => page(c, "off.title", "off.text", { button: "off.button" }));
+notificationRoutes.get("/unsubscribe", (c) =>
+  isGuide(c) ? page(c, "off.guideTitle", "off.guideText", { button: "off.button" }) : page(c, "off.title", "off.text", { button: "off.button" }),
+);
 
 // The button of that page, and what a mail program sends when somebody presses "Unsubscribe" in it (RFC
 // 8058), which comes without a sign-in.
 notificationRoutes.post("/unsubscribe", async (c) => {
   const secret = (new URL(c.req.url).searchParams.get("t") ?? "").slice(0, 100);
-  const { meta } = await sql`UPDATE notification_settings SET email_mention = 0, email_reply = 0 WHERE unsubscribe = ${secret}`.on(c.env.DB).run();
-  return meta.changes ? page(c, "off.doneTitle", "off.done") : page(c, "off.badTitle", "off.bad", { status: 404 });
+  const guide = isGuide(c);
+  const change = guide ? sql`guide_off_at = COALESCE(guide_off_at, ${nowIso()})` : sql`email_mention = 0, email_reply = 0`;
+  const { meta } = await sql`UPDATE notification_settings SET ${change} WHERE unsubscribe = ${secret}`.on(c.env.DB).run();
+  return meta.changes ? page(c, "off.doneTitle", guide ? "off.guideDone" : "off.done") : page(c, "off.badTitle", "off.bad", { status: 404 });
 });

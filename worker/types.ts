@@ -12,7 +12,7 @@ export type EmailSender = {
     replyTo?: string;
     subject: string;
     text: string;
-    html: string;
+    html?: string;
     headers?: Record<string, string>;
   }): Promise<{ messageId: string }>;
 };

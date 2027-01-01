@@ -292,8 +292,8 @@ The POST export takes every format, and `keys` picks the strings by name. `data`
 | DELETE | `/v1/projects/:slug/comments/:id` | Delete a comment. `thread` is what is left, or null. |
 | GET | `/v1/notifications` | What is new for you in all your projects: `{data, unread, next_cursor}`. `unread=1` leaves out what you have read. |
 | POST | `/v1/notifications/read` | Mark as read: `{ids}` or `{all: true, until?}`. With `until`, what came after that time stays unread. |
-| GET, PATCH | `/v1/notifications/settings` | Which emails you get, and which projects you hear of: `{email: {mention, reply}, projects: {"my-app": "none"}}`. `email_status` says whether they reach you. |
-| GET, POST | `/v1/notifications/unsubscribe?t=` | The page behind the link in an email, and turning these emails off. They need no token. |
+| GET, PATCH | `/v1/notifications/settings` | Which emails you get, and which projects you hear of: `{email: {mention, reply, guide, news}, projects: {"my-app": "none"}}`. `email_status` says whether they reach you. |
+| GET, POST | `/v1/notifications/unsubscribe?t=` | The page behind the link in an email, and turning these emails off: those about comments, or with `&emails=guide` those that help you start. They need no token. |
 
 This asks Ana about a text:
 

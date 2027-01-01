@@ -8136,12 +8136,13 @@ const paths: JsonObject = {
   },
   "/v1/notifications/unsubscribe": {
     parameters: [
-      { name: "t", in: "query", required: true, description: "The secret in the link of an email about a comment. It opens nothing else.", schema: { type: "string" }, example: UNSUBSCRIBE_TOKEN },
+      { name: "t", in: "query", required: true, description: "The secret in the link of an email. It opens nothing else.", schema: { type: "string" }, example: UNSUBSCRIBE_TOKEN },
+      { name: "emails", in: "query", description: "Which emails it is about: with guide those that help somebody start, without it those about comments.", schema: { type: "string", enum: ["guide"] } },
     ],
     get: operation({
       operationId: "showUnsubscribe",
       tag: "Notifications",
-      summary: "Page of the link in an email about a comment",
+      summary: "Page of the link that turns emails off",
       description: "Returns a page for the browser with a button that turns these emails off. Opening it changes nothing. No side effects.",
       access: PUBLIC,
       responses: { "200": htmlPage("The page with the button.") },
@@ -8149,8 +8150,8 @@ const paths: JsonObject = {
     post: operation({
       operationId: "unsubscribe",
       tag: "Notifications",
-      summary: "Turn off the emails about comments",
-      description: "Turns off all emails about comments for the person whom the email went to, without a sign-in. The button of the page sends it, and so do mail programs with their own (RFC 8058); the body is not read. Idempotent.",
+      summary: "Turn emails off without a sign-in",
+      description: "Turns off all emails about comments, or all that help somebody start, for the person whom the email went to, without a sign-in. The button of the page sends it, and so do mail programs with their own (RFC 8058); the body is not read. Idempotent.",
       access: PUBLIC,
       responses: { "200": htmlPage("They are off."), "404": htmlPage("No account has this secret.") },
     }),
