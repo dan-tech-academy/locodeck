@@ -103,6 +103,15 @@ test("the support page has the address and the status page of the instance, or s
   for (const foot of [...ends(owner(null, null)), ...ends(owner(null, undefined))]) assert.ok(!foot.includes("Status"));
 });
 
+test("the privacy policy tells of the emails for people who are new where the instance sends any", async () => {
+  const silent = { SITE_OPERATOR: "Ana Example", SITE_URL: NOW };
+  const writes = { ...silent, EMAIL: { send() {} }, GUIDE_EMAIL_FROM: "hello@mail.locodeck.example.com", GUIDE_EMAILS_SINCE: "2026-12-01T00:00:00Z" };
+  const [without, page] = [await get("/privacy", silent), await get("/privacy", writes)];
+  for (const text of ["A few emails at the start.", "To run the service, help people start"]) {
+    assert.deepEqual([without.text.includes(text), page.text.includes(text)], [false, true], text);
+  }
+});
+
 test("an instance that does not say who runs it has none of the pages", async () => {
   for (const path of ["/pricing", "/terms", "/privacy"]) {
     const res = await get(path, {});

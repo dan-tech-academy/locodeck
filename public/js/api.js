@@ -103,10 +103,12 @@ export function authFetch(path, init = {}) {
   return send(path, { ...init, headers: authHeaders(init.headers) });
 }
 
-export async function api(path, { method = "GET", body, signal, headers } = {}) {
+// `keepalive` is for a write that has to arrive also when the page is left right after it.
+export async function api(path, { method = "GET", body, signal, headers, keepalive } = {}) {
   const res = await ask(path, {
     method,
     signal,
+    keepalive,
     headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });

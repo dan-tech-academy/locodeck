@@ -343,13 +343,16 @@ export function forgetPlaces() {
   localStorage.removeItem(COMMENTS_KEY);
 }
 
-// Signs in here with a new token. The one this browser had ends, since nobody holds it any more.
-export function startSession(token) {
+// Signs in here with a new token. The one this browser had ends, since nobody holds it any more. `news` is whether
+// somebody ticked the box for it on the way in. Without that the account keeps what it has.
+export function startSession(token, { news = false } = {}) {
   const before = getToken();
   clearSession();
   setToken(token);
   // what was chosen before signing in, also on a page that leads to no other one of the app
   if (isUntold()) tellLanguage(readerLanguage());
+  // nobody waits for it, and signing in goes on without it: the notification settings have the same switch
+  if (news) api("/v1/notifications/settings", { method: "PATCH", body: { email: { news: true } }, keepalive: true }).catch((err) => console.warn(err));
   if (before) fetch("/v1/auth/logout", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${before}` } }).catch(() => {});
 }
 

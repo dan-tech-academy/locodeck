@@ -20,6 +20,11 @@ export function keepCode(asked) {
   sessionStorage.setItem(KEY, JSON.stringify(asked));
 }
 export const forgetCode = () => sessionStorage.removeItem(KEY);
+/** Keeps something more with the code that is waited for, if there is one. */
+export function keepWithCode(mode, more) {
+  const asked = keptCode(mode);
+  if (asked) keepCode({ ...asked, ...more });
+}
 export function keptCode(mode) {
   try {
     const asked = JSON.parse(sessionStorage.getItem(KEY));

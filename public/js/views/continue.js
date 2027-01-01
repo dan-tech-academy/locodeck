@@ -25,7 +25,7 @@ export async function render(ctx) {
   // an answer this browser did not ask for, or one that was used
   if (!away) return say(t("continue.again.title"), t("continue.again.text"));
 
-  const { provider, purpose } = away;
+  const { provider, purpose, news } = away;
   const name = providerName(provider);
   const next = safeNext(away.next);
   const back = purpose === "connect" ? SIGN_IN : purpose === "delete" ? "#/delete-account" : next || "#/login";
@@ -37,7 +37,7 @@ export async function render(ctx) {
     const slot = say(t("continue.failed"), message, html`${errorBox()}<button type="button" class="btn btn--primary btn--xl btn--wide" data-door="${provider}">${t("do.tryAgain")}</button><a class="btn btn--text btn--sm" href="${back}">${t("do.back")}</a>`);
     slot.querySelector("[data-door]").addEventListener(
       "click",
-      (e) => leaveBy(e.currentTarget, { purpose, next }, ctx.signal).catch((err) => refuse(slot.querySelector(".oops"), err)),
+      (e) => leaveBy(e.currentTarget, { purpose, next, news }, ctx.signal).catch((err) => refuse(slot.querySelector(".oops"), err)),
       { signal: ctx.signal },
     );
   };
@@ -58,7 +58,7 @@ export async function render(ctx) {
       return navigate(next || SIGN_IN, { replace: true });
     }
     const { token, created } = await api(`/v1/auth/providers/${provider}`, { method: "POST", body: proof });
-    startSession(token);
+    startSession(token, { news });
     if (!ctx.signal.aborted) navigate(next || (created ? "#/projects/new" : "#/projects"), { replace: true });
   } catch (err) {
     if (ctx.signal.aborted) return;
@@ -66,7 +66,7 @@ export async function render(ctx) {
       // an address alone joins nothing: whoever can open the account already does so once
       const { email, open } = err.details;
       const words = html`<h1 class="t-display">${t("continue.here.title")}</h1><p class="t-sub">${rich("continue.here.text", { email, name, b: (words) => html`<strong>${words}</strong>` })}</p>`;
-      logInFirst(ctx, { provider, words, email, open, next, foot });
+      logInFirst(ctx, { provider, words, email, open, next, news, foot });
     } else if (err.code === "sign_in_again") navigate(`#/connect/${provider}`, { replace: true });
     else if (err.code === "email_unverified") say(t("continue.noEmail", { name }), err.message);
     else failed(err.message);
