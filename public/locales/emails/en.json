@@ -59,7 +59,7 @@
   "summary.returned": "Came back another day",
   "summary.signedUp": "Signed up",
   "summary.strings": "{n, plural, one {# string} other {# strings}}",
-  "summary.subject": "locodeck {day}: {n, plural, one {# new person} other {# new people}}, {write, plural, other {# to write to}}",
+  "summary.subject": "locodeck {day}: {n, plural, one {# new person} other {# new people}}, {write, plural, one {# to write to} other {# to write to}}",
   "summary.withPlan": "Pay",
   "summary.withProject": "Have a project",
   "summary.withStrings": "Have strings",
