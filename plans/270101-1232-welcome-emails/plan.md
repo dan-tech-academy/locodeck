@@ -1,6 +1,6 @@
 # Emails that help new people start, and a summary each morning
 
-Status: in progress
+Status: merged with [#104](https://github.com/dan-tech-academy/locodeck/pull/104) on 2027-01-01, released as 0.17.0. Issue: [#102](https://github.com/dan-tech-academy/locodeck/issues/102).
 
 ## Outcome
 
