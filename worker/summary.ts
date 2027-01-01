@@ -1,7 +1,7 @@
 // What whoever runs the instance gets each morning: how many people get how far, and who may be worth a personal
 // email. It has numbers and addresses, never a string. It is off until the instance has SUMMARY_TO.
 import { dateLocale, formatter } from "../public/js/i18n.js";
-import { mailer, sendEmail, summaryEmail } from "./email.ts";
+import { mailer, sendEmail, sendingError, summaryEmail } from "./email.ts";
 import { guideMailer, provenAddress } from "./guide-emails.ts";
 import { inLanguage } from "./i18n.ts";
 import { LIVE_SQL, billingEnabled } from "./plans.ts";
@@ -55,6 +55,8 @@ export async function sendSummary(env: Bindings, now = Date.now()): Promise<bool
   const taken = await sql`INSERT INTO summaries (day, sent_at) VALUES (${day}, ${isoAt(now)})
     ON CONFLICT (day) DO UPDATE SET sent_at = excluded.sent_at WHERE totals = '{}' AND sent_at < ${isoAt(now - MAKING_MS)}`.on(db).run();
   if (!taken.meta.changes) return false;
+  const mine = sql`day = ${day} AND sent_at = ${isoAt(now)}`;
+  let handedOver = false;
   try {
     const last = await sql`SELECT totals, sent_at FROM summaries WHERE day < ${day} AND totals <> '{}' ORDER BY day DESC LIMIT 1`.on(db).first<{ totals: string; sent_at: string }>();
     const then: Partial<Totals> = last ? JSON.parse(last.totals) : {};
@@ -88,19 +90,25 @@ export async function sendSummary(env: Bindings, now = Date.now()): Promise<bool
         emails: guide ? (emailed.results[0] as { sent: number; failed: number; off: number }) : null,
       }),
     );
-    // before it goes out, so that nothing can fail after that and send it again
-    await db.batch([
-      sql`UPDATE summaries SET totals = ${JSON.stringify(totals)} WHERE day = ${day}`.on(db),
-      sql`INSERT INTO summary_people (user_id, named_at) SELECT id, ${isoAt(now)} FROM users WHERE id IN ${inList(people.map(({ id }) => id))} ON CONFLICT DO NOTHING`.on(db),
+    // before it goes out, so that a database that fails after that does not send it again
+    const [saved] = await db.batch([
+      sql`UPDATE summaries SET totals = ${JSON.stringify(totals)} WHERE ${mine}`.on(db),
+      sql`INSERT INTO summary_people (user_id, named_at) SELECT id, ${isoAt(now)} FROM users
+        WHERE id IN ${inList(people.map(({ id }) => id))} AND EXISTS (SELECT 1 FROM summaries WHERE ${mine}) ON CONFLICT DO NOTHING`.on(db),
     ]);
+    // it took so long that another run makes it
+    if (!saved.meta.changes) return false;
+    handedOver = true;
     await sendEmail(mail, to, email);
     return true;
   } catch (e) {
-    // the next try starts anew
-    await db.batch([
-      sql`DELETE FROM summaries WHERE day = ${day}`.on(db),
-      sql`DELETE FROM summary_people WHERE named_at = ${isoAt(now)}`.on(db),
-    ]);
+    // the next try starts anew, unless this one may have gone out
+    if (!handedOver || sendingError(e).notTaken) {
+      await db.batch([
+        sql`DELETE FROM summary_people WHERE named_at = ${isoAt(now)} AND EXISTS (SELECT 1 FROM summaries WHERE ${mine})`.on(db),
+        sql`DELETE FROM summaries WHERE ${mine}`.on(db),
+      ]);
+    }
     throw e;
   }
 }

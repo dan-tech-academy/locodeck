@@ -30,6 +30,23 @@ export async function sendEmail(mail: Mailer, to: string, email: Email): Promise
   await mail.sender.send({ to, from: mail.from, ...(mail.replyTo ? { replyTo: mail.replyTo } : {}), ...email });
 }
 
+// Errors that are not about who gets the email and say that Cloudflare did not take it, so that it can be sent
+// again. After any other, such as a connection that broke, it may be on its way.
+const NOT_TAKEN = new Set([
+  "E_RATE_LIMIT_EXCEEDED",
+  "E_DAILY_LIMIT_EXCEEDED",
+  "E_EMAIL_SENDING_NOT_READY",
+  "E_SENDER_NOT_VERIFIED",
+  "E_SENDER_DOMAIN_NOT_AVAILABLE",
+  "E_SENDER_DOMAIN_NOT_CONFIGURED",
+  "E_ACCOUNT_SUSPENDED",
+]);
+/** What to note of an error of sendEmail, never an address, and whether the email surely did not go out. */
+export function sendingError(e: unknown): { code: string; notTaken: boolean } {
+  const code = e !== null && typeof e === "object" && "code" in e ? String(e.code) : e instanceof Error ? e.name : "unknown";
+  return { code, notTaken: NOT_TAKEN.has(code) };
+}
+
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
 const button = (url: string, label: string) =>

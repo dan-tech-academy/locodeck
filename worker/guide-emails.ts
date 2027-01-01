@@ -7,7 +7,7 @@
 // The hourly job sends them. An email has its row in guide_emails before it goes out, and goes out again only after
 // an error that says for certain that it did not. So one that broke off midway may never arrive, and none arrives
 // twice.
-import { languageEmail, mailer, sendEmail, startEmail, stuckEmail, type Mailer } from "./email.ts";
+import { languageEmail, mailer, sendEmail, sendingError, startEmail, stuckEmail, type Mailer } from "./email.ts";
 import { inLanguage } from "./i18n.ts";
 import { addToday, guideEmailLimit, recordWrites } from "./limits.ts";
 import { billingEnabled, creditsLeft, getAccountPlan } from "./plans.ts";
@@ -56,17 +56,7 @@ const PEOPLE_AT_ONCE = 10;
 const ROUNDS = 10;
 const METRIC = "guide_emails";
 
-// Errors of Cloudflare that are not about the person and say that it did not take the email: the next run tries
-// again, for a day. After any other, such as a connection that broke, the email may be on its way.
-const NOT_TAKEN = new Set([
-  "E_RATE_LIMIT_EXCEEDED",
-  "E_DAILY_LIMIT_EXCEEDED",
-  "E_EMAIL_SENDING_NOT_READY",
-  "E_SENDER_NOT_VERIFIED",
-  "E_SENDER_DOMAIN_NOT_AVAILABLE",
-  "E_SENDER_DOMAIN_NOT_CONFIGURED",
-  "E_ACCOUNT_SUSPENDED",
-]);
+// how often one is tried, an hour apart
 const TRIES = 24;
 
 type Kind = "start" | "language" | "stuck";
@@ -191,10 +181,9 @@ async function sendRound(env: Bindings, mail: GuideMailer, now: number): Promise
         await sendEmail(mail, person.email, email);
         return 1;
       } catch (e) {
-        // never an address
-        const code = e !== null && typeof e === "object" && "code" in e ? String(e.code) : e instanceof Error ? e.name : "unknown";
+        const { code, notTaken } = sendingError(e);
         console.error(JSON.stringify({ level: "error", message: "an email that helps somebody start could not be sent", kind, code }));
-        const again = !handedOver || NOT_TAKEN.has(code);
+        const again = !handedOver || notTaken;
         await sql`UPDATE guide_emails SET error = ${code}, again = ${Number(again)} AND tries < ${TRIES} WHERE user_id = ${id} AND kind = ${kind}`.on(db).run();
         return 0;
       }

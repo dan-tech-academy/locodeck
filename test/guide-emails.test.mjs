@@ -13,7 +13,8 @@ const { sendGuideEmails } = NO_SQLITE ? {} : await import("../worker/guide-email
 const { sendSummary } = NO_SQLITE ? {} : await import("../worker/summary.ts");
 const { notificationRoutes } = NO_SQLITE ? {} : await import("../worker/routes/notifications.ts");
 const { forgetNotificationsOf } = NO_SQLITE ? {} : await import("../worker/notifications.ts");
-const { deleteProjects, deleteTrashed, emptyTrash, forgetLanguage } = NO_SQLITE ? {} : await import("../worker/deletion.ts");
+const { deleteProjects, deleteTrashed, emptyTrash } = NO_SQLITE ? {} : await import("../worker/deletion.ts");
+const { catalogRoutes } = NO_SQLITE ? {} : await import("../worker/routes/catalog.ts");
 
 const SINCE = Date.parse("2027-01-04T00:00:00Z");
 const MORNING = Date.parse("2027-01-05T01:00:00Z");
@@ -240,6 +241,12 @@ test("one that fails goes out with the next run, or never when it is about the p
   assert.deepEqual(long.all("SELECT again, tries FROM guide_emails"), [{ again: 0, tries: 24 }]);
   long.state.failing = null;
   assert.equal(await long.at(7 * DAY), 0);
+  // ten and more who wait are not tried over and over in one run
+  const many = instance();
+  for (let i = 0; i < 12; i++) many.join(`p${i}`);
+  many.state.failing = "E_RATE_LIMIT_EXCEEDED";
+  await many.at(DAY);
+  assert.deepEqual(many.all("SELECT MAX(tries) AS most, COUNT(*) AS n FROM guide_emails"), [{ most: 1, n: 12 }]);
   // what fails before Cloudflare has it did not go out
   const early = instance(BILLING);
   early.strings(early.project(early.join("dan")), 1, SINCE, 7);
@@ -256,7 +263,11 @@ test("one that fails goes out with the next run, or never when it is about the p
 test("a translation ends them, also when it is gone", { skip: NO_SQLITE }, async () => {
   const gone = {
     "the project": ({ db }) => db.batch(deleteProjects(db, { projectId: "ana-app" })),
-    "the language": ({ db, run }) => db.batch(forgetLanguage(db, { id: "ana-app-vi", project_id: "ana-app" })).then(() => run("DELETE FROM translations WHERE language_id = 'ana-app-vi'")),
+    "the language": async ({ env }) => {
+      const ana = { type: "user", userId: "ana", tokenId: "t" };
+      const res = await mounted("/v1/projects", catalogRoutes, ana).request("/v1/projects/ana-app/languages/vi", { method: "DELETE" }, env);
+      assert.equal(res.status, 200, await res.text());
+    },
     "the text, seen by a run of the job": async ({ at, run }) => {
       assert.equal(await at(HOUR), 0);
       run("DELETE FROM translations WHERE language_id = 'ana-app-vi'");
@@ -441,6 +452,25 @@ test("a summary that fails is tried again in the same hour, and leaves nothing b
   assert.match(sent[1].text, /^2 new people\n\nSigned up: 4, 2 more\n/);
   run("UPDATE summaries SET totals = '{}' WHERE day = '2027-01-07'");
   assert.equal(await sendSummary(env, MORNING + 2 * DAY + HOUR / 6), true);
+  // one that may have gone out does not go out again
+  state.failing = { code: undefined };
+  await assert.rejects(sendSummary(env, MORNING + 3 * DAY));
+  state.failing = null;
+  assert.equal(await sendSummary(env, MORNING + 3 * DAY + HOUR / 6), false);
+  // one that took so long that another run made it stays at home
+  const batch = env.DB.batch;
+  let first = true;
+  env.DB.batch = async (statements) => {
+    const results = await batch.call(env.DB, statements);
+    if (first) {
+      first = false;
+      assert.equal(await sendSummary(env, MORNING + 4 * DAY + HOUR / 6), true);
+    }
+    return results;
+  };
+  sent.length = 0;
+  assert.equal(await sendSummary(env, MORNING + 4 * DAY), false);
+  assert.equal(sent.length, 1);
 });
 
 test("an account that goes takes all of it along", { skip: NO_SQLITE }, async () => {

@@ -313,7 +313,6 @@ export function forgetLanguage(db: D1Database, language: { id: string; project_i
   const keys = sql`(SELECT id FROM trashed_keys WHERE project_id = ${language.project_id})`;
   const texts = sql`key_id IN ${keys} AND language_id = ${language.id}`;
   return [
-    noteTranslated(language.project_id),
     ...deleteNotes(sql`language_id = ${language.id} AND key_id IN (SELECT id FROM keys WHERE project_id = ${language.project_id})`),
     ...deleteNotes(texts),
     sql`DELETE FROM trashed_history WHERE key_id IN ${keys} AND translation_id IN (SELECT id FROM trashed_translations WHERE ${texts})`,
