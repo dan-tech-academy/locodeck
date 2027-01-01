@@ -25,8 +25,8 @@ export async function doors() {
 export const providerName = (id) => ({ google: "Google", github: "GitHub" })[id] || t("door.other");
 
 // `purpose` is what coming back does: login, connect or delete (views/continue.js); `next` is where it
-// leads then. `email` is the account to suggest to Google.
-export async function leaveFor(id, { purpose = "login", next = "", email = "" } = {}) {
+// leads then. `email` is the account to suggest to Google, and `news` who gets news then (newsFor in session.js).
+export async function leaveFor(id, { purpose = "login", next = "", email = "", news = false } = {}) {
   const provider = (await doors()).find((p) => p.id === id);
   if (!provider) throw new Error(t("door.notHere", { name: providerName(id) }));
   const [state, verifier] = [secret(), secret()];
@@ -36,7 +36,7 @@ export async function leaveFor(id, { purpose = "login", next = "", email = "" } 
   url.searchParams.set("code_challenge", base64url(new Uint8Array(digest)));
   url.searchParams.set("code_challenge_method", "S256");
   if (email && id === "google") url.searchParams.set("login_hint", email);
-  sessionStorage.setItem(KEY, JSON.stringify({ provider: id, state, verifier, purpose, next }));
+  sessionStorage.setItem(KEY, JSON.stringify({ provider: id, state, verifier, purpose, next, news }));
   location.assign(url);
 }
 

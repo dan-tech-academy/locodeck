@@ -21,13 +21,14 @@ export async function render(ctx) {
 }
 
 // Draws the page: `words`, and the form for the account of `email`. `open` are the providers that open it:
-// another one would make a new account. `next` is where it ends.
-export function logInFirst(ctx, { provider, words, email, open, next = "", foot = "", below = "" }) {
+// another one would make a new account. `next` is where it ends, and `news` whether the person ticked that on the way here.
+export function logInFirst(ctx, { provider, words, email, open, next = "", news = false, foot = "", below = "" }) {
   const slot = markPage(ctx, html`<div class="auth">${words}</div><div data-join></div>${below}`, { palette: "violet", glyph: "link", shape: "clover", foot });
   typed.email = email;
   authForm(slot.querySelector("[data-join]"), {
     only: open,
     next: SIGN_IN,
+    news: news && email,
     signal: ctx.signal,
     onSuccess() {
       // the sign-in page is where to try again, also for who comes back with the browser's own button

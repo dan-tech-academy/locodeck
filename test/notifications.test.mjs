@@ -189,7 +189,7 @@ test("a project somebody left, or that they want to hear nothing of, is not at t
   const about = async () => (await bell(kim)).data.map((n) => n.kind).sort();
   assert.deepEqual(await about(), ["mention", "strings"]);
 
-  assert.deepEqual((await settings(kim)).body, { email: { mention: true, reply: true }, email_status: "unconfirmed", projects: { [q.slug]: "all" } });
+  assert.deepEqual((await settings(kim)).body, { email: { mention: true, reply: true, guide: true, news: false }, email_status: "unconfirmed", projects: { [q.slug]: "all" } });
   assert.deepEqual((await settings(kim, { projects: { [q.slug]: "none" } })).body.projects, { [q.slug]: "none" });
   assert.deepEqual([await about(), (await bell(kim)).unread], [[], 0]);
   await q.ok("POST", "/comments", { key: "a", text: "@Kim, while it is off" });
@@ -232,9 +232,10 @@ test("the settings are the person's own, and a key has neither bell nor settings
     assert.equal((await call(key, method, `/v1/notifications${path}`, body)).status, 401, `a key: ${method} ${path}`);
     assert.equal((await call(null, method, `/v1/notifications${path}`, body)).status, 401, `nobody: ${method} ${path}`);
   }
-  assert.deepEqual((await settings(ana, { email: { reply: false } })).body.email, { mention: true, reply: false });
-  assert.deepEqual((await settings(ana, { email: { mention: false } })).body.email, { mention: false, reply: false });
-  assert.deepEqual((await settings(ana, { email: { mention: true, reply: true } })).body.email, { mention: true, reply: true });
+  assert.deepEqual((await settings(ana, { email: { reply: false } })).body.email, { mention: true, reply: false, guide: true, news: false });
+  assert.deepEqual((await settings(ana, { email: { mention: false } })).body.email, { mention: false, reply: false, guide: true, news: false });
+  assert.deepEqual((await settings(ana, { email: { guide: false, news: true } })).body.email, { mention: false, reply: false, guide: false, news: true });
+  assert.deepEqual((await settings(ana, { email: { mention: true, reply: true, guide: true, news: false } })).body.email, { mention: true, reply: true, guide: true, news: false });
   const other = await newProject(await signUp("bell-other"), "bell-hidden");
   for (const [body, status] of [
     [{}, 400],
@@ -251,7 +252,7 @@ test("the settings are the person's own, and a key has neither bell nor settings
   ]) {
     assert.equal((await settings(ana, body)).status, status, JSON.stringify(body));
   }
-  assert.deepEqual((await settings(ana)).body, { email: { mention: true, reply: true }, email_status: "unconfirmed", projects: { [p.slug]: "all" } });
+  assert.deepEqual((await settings(ana)).body, { email: { mention: true, reply: true, guide: true, news: false }, email_status: "unconfirmed", projects: { [p.slug]: "all" } });
 });
 
 test("an email within a minute, one for all that came meanwhile, and a link that turns them off", async () => {
@@ -288,11 +289,11 @@ test("an email within a minute, one for all that came meanwhile, and a link that
   const page = await fetch(off);
   assert.deepEqual([page.status, page.headers.get("content-type"), page.headers.get("cache-control")], [200, "text/html; charset=utf-8", "no-store"]);
   assert.match(await page.text(), /<form method="post"><button>/);
-  assert.deepEqual((await settings(zoe)).body.email, { mention: true, reply: true });
+  assert.deepEqual((await settings(zoe)).body.email, { mention: true, reply: true, guide: true, news: false });
   // as a mail program does it (RFC 8058)
   const press = (url) => fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click" });
   assert.equal((await press(off)).status, 200);
-  assert.deepEqual((await settings(zoe)).body.email, { mention: false, reply: false });
+  assert.deepEqual((await settings(zoe)).body.email, { mention: false, reply: false, guide: true, news: false });
   assert.equal((await press(off)).status, 200, "twice is fine");
   for (const wrong of ["", "?t=", "?t=wrong", `?t=${"x".repeat(5000)}`]) {
     assert.equal((await press(new URL(`/v1/notifications/unsubscribe${wrong}`, BASE))).status, 404, wrong.slice(0, 20));

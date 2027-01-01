@@ -17,6 +17,7 @@
 import { forgetComments } from "./comments.ts";
 import { nameTaken, type HistoryActor } from "./core.ts";
 import { deleteNotedDeliveries, forgetDeliveries } from "./delivery/clean.ts";
+import { noteTranslated } from "./guide-emails.ts";
 import { addTags } from "./key-tags.ts";
 import { forgetProjectNotifications } from "./notifications.ts";
 import { allowedWords, countTexts, moveWords, releaseWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
@@ -279,14 +280,17 @@ async function purge(db: D1Database, where: Sql): Promise<number> {
 }
 
 /** Deletes these strings of a project's trash for good, at most 500. Returns how many were in it. */
-export const deleteTrashed = (db: D1Database, projectId: string, ids: string[]): Promise<number> =>
-  purge(db, sql`project_id = ${projectId} AND id IN ${inList(ids)}`);
+export async function deleteTrashed(db: D1Database, projectId: string, ids: string[]): Promise<number> {
+  await noteTranslated(projectId).on(db).run();
+  return purge(db, sql`project_id = ${projectId} AND id IN ${inList(ids)}`);
+}
 
 /**
  * Empties a project's trash. A big one takes longer than a request has: what is left then is marked as
  * deleted long ago, which nothing shows or brings back any more, and the hourly job takes it away.
  */
 export async function emptyTrash(db: D1Database, projectId: string): Promise<number> {
+  await noteTranslated(projectId).on(db).run();
   const all = sql`project_id = ${projectId} AND deleted_at <= ${nowIso()}`;
   const deleted = await purge(db, sql`${all} AND deleted_at > ${trashSince()}`);
   if (deleted < PURGES * PURGE_KEYS) return deleted;
@@ -329,6 +333,7 @@ export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedS
   const keys = sql`(SELECT id FROM keys WHERE project_id IN ${projects})`;
   const trashed = sql`(SELECT id FROM trashed_keys WHERE project_id IN ${projects})`;
   return [
+    ...("projectId" in scope ? [noteTranslated(scope.projectId)] : []),
     noteImages("screenshots", sql`project_id IN ${projects}`),
     noteImages("trashed_screenshots", sql`key_id IN ${trashed}`),
     sql`DELETE FROM translation_history WHERE translation_id IN

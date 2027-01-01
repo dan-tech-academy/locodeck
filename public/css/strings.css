@@ -10,8 +10,17 @@
 .tick__box { position: relative; display: grid; place-items: center; width: 28px; height: 28px; overflow: hidden; background: var(--fill-highest); color: var(--on-primary); clip-path: var(--shape-square); transition: clip-path 0.45s var(--spring-fast), background-color 0.2s var(--fade), scale 0.35s var(--spring-fast); }
 .tick .icon { position: relative; width: 18px; height: 18px; stroke-width: 3.2; scale: 0; transition: scale 0.35s var(--spring-fast); }
 .tick:hover .tick__box { scale: 1.12; }
-.tick[aria-checked="true"] .tick__box { background: var(--primary); clip-path: var(--shape-cookie9); scale: 1.1; }
-.tick[aria-checked="true"] .icon { scale: 1; }
+.tick:is([aria-checked="true"], :has(input:checked)) .tick__box { background: var(--primary); clip-path: var(--shape-cookie9); scale: 1.1; }
+.tick:is([aria-checked="true"], :has(input:checked)) .icon { scale: 1; }
+/* in a form, with its words beside it: a label around a hidden checkbox */
+.tick-line { display: flex; align-items: center; gap: 8px; border-radius: 16px; font-weight: 600; line-height: 1.35; cursor: pointer; }
+.tick-line:hover .tick__box { scale: 1.12; }
+.tick-line:has(input:focus-visible) { outline: 3px solid var(--primary); outline-offset: 3px; }
+/* with the system's forced colors an empty box would not show, and its shape would cut a line off */
+@media (forced-colors: active) {
+  .tick .tick__box { clip-path: none; outline: 1px solid; outline-offset: -1px; }
+  .tick:is([aria-checked="true"], :has(input:checked)) .tick__box { forced-color-adjust: none; clip-path: none; background: Highlight; color: HighlightText; }
+}
 /* the one on top holds water: as much as is chosen of what is shown */
 .tick--all { width: 56px; height: 56px; border-radius: 28px; background: var(--block); }
 .tick--all .tick__box { width: 32px; height: 32px; }

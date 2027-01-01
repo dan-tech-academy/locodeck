@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { doorButton, doors, leaveBy } from "../providers.js";
 import { currentHash, navigate, safeNext } from "../router.js";
-import { getAuthConfig, startSession } from "../session.js";
+import { getAuthConfig, newsFor, startSession } from "../session.js";
 import { brand } from "../site.js";
 import { isDark } from "../theme.js";
 import { langLine } from "../ui/ask.js";
@@ -13,14 +13,15 @@ import { html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { enter, replace, shake } from "../ui/motion.js";
 import { errorBox, refuse, setBusy, showErrorBox } from "../ui/widgets.js";
-import { askForCode, codeStep, forgetCode, keptCode } from "./email-code.js";
+import { askForCode, codeStep, forgetCode, keepCode, keptCode } from "./email-code.js";
 
 export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 export const MIN_PASSWORD = 8;
 
 // The address last typed into one of the account forms, so the next one starts with it: "Forgot
-// password?" and a change from sign up to log in keep it. So does the choice of a code over a password.
-export const typed = { email: "", byCode: false };
+// password?" and a change from sign up to log in keep it. So do the choice of a code over a password, and the
+// box for news.
+export const typed = { email: "", byCode: false, news: false };
 
 // ---------- Turnstile on the sign-up form ----------
 // Instances that set TURNSTILE_SITE_KEY and TURNSTILE_SECRET ask for a Cloudflare Turnstile check
@@ -139,19 +140,27 @@ export const fieldError = (name) => errorBox({ attrs: `data-error="${name}"` });
 export const emailProblem = (value) => (EMAIL_RE.test(value.trim()) ? "" : t("auth.badEmail"));
 export const newPasswordProblem = (value) => (value.length >= MIN_PASSWORD ? "" : t("auth.tooShort"));
 
+// Whether the account gets news. Nobody may be written to without having asked for it, so it is empty at first.
+const newsBox = (on) =>
+  html`<label class="tick-line" data-news hidden><span class="tick"><input class="sr-only" type="checkbox" ${on ? "checked" : ""} /><span class="tick__box">${icon("check")}</span></span><span>${t("auth.news")}</span></label>`;
+
 // ---------- the form ----------
 
 // Draws the form into `container` and puts the cursor into it. `title` stands above it, unless the page
 // around it has one. `next` is where Google and GitHub lead afterwards, and `only` the ones of
-// them to offer, if not all. `onSuccess` gets the new session, which is stored by then.
-export function authForm(container, { mode = "login", title = "", next = currentHash(), only = null, onSuccess, onName = null, signal }) {
+// them to offer, if not all. `news` is the address that gets news, when a sign-up with a tick led to this log-in.
+// `onSuccess` gets the new session, which is stored by then.
+export function authForm(container, { mode = "login", title = "", next = currentHash(), only = null, news = false, onSuccess, onName = null, signal }) {
   const isNew = mode === "signup";
   const heading = (text) => (title ? html`<h1 class="t-display">${text}</h1>` : html`<h2 class="t-head">${text}</h2>`);
+  // The log-in has no box. A tick of the sign-up form is not meant for it, nor for whoever signs up next.
+  if (!isNew) typed.news = false;
+  const ticked = () => (isNew ? typed.news : news);
   const done = (session) => {
-    startSession(session.token);
+    startSession(session.token, { news: newsFor(ticked(), session.user.email) });
     forgetCode();
     // the next person on this computer starts with an empty form
-    Object.assign(typed, { email: "", byCode: false });
+    Object.assign(typed, { email: "", byCode: false, news: false });
     onSuccess?.(session);
   };
   let drawn = null;
@@ -175,7 +184,7 @@ export function authForm(container, { mode = "login", title = "", next = current
       ${emailField(typed.email)}${fieldError("email")}
       ${byCode ? "" : html`${passwordField({ fresh: isNew })}${fieldError("password")}`}
       <div class="auth__other"><button type="button" class="btn btn--text btn--sm" data-by hidden>${t(byCode ? "auth.byPassword" : "auth.byCode")}</button>${isNew || byCode ? "" : html`<a class="btn btn--text btn--sm" href="#/forgot" data-forgot hidden>${t("auth.forgot")}</a>`}</div>
-      ${isNew ? html`<div class="auth__check" data-turnstile hidden></div>` : ""}
+      ${isNew ? html`${newsBox(typed.news)}<div class="auth__check" data-turnstile hidden></div>` : ""}
       ${errorBox({ attrs: "data-form-error" })}
       <button type="submit" class="btn btn--primary btn--xl btn--wide">${byCode ? t("auth.sendCode") : t(isNew ? "auth.create" : "do.logIn")}</button>
     </form>`;
@@ -186,6 +195,7 @@ export function authForm(container, { mode = "login", title = "", next = current
     const submit = form.querySelector('[type="submit"]');
     const name = form.querySelector('[name="name"]');
     const email = form.querySelector('[name="email"]');
+    const box = form.querySelector("[data-news]");
     const password = byCode ? null : wirePassword(form, now);
     const check = isNew ? browserCheck(form.querySelector("[data-turnstile]"), now) : null;
     const passwordProblem = () => (isNew ? newPasswordProblem(password.value) : password.value ? "" : t("auth.needPassword"));
@@ -196,6 +206,7 @@ export function authForm(container, { mode = "login", title = "", next = current
       const forgot = form.querySelector("[data-forgot]");
       if (forgot) forgot.hidden = !config.password_reset;
       form.querySelector("[data-by]").hidden = !config.email_code;
+      if (box) box.hidden = !config.guide_emails;
     });
     const ways = form.querySelector("[data-doors]");
     doors().then((all) => {
@@ -208,7 +219,7 @@ export function authForm(container, { mode = "login", title = "", next = current
       "click",
       (e) => {
         const door = e.target.closest("[data-door]");
-        if (door) leaveBy(door, { next }, now).catch((err) => refuse(formError, err));
+        if (door) leaveBy(door, { next, news: ticked() }, now).catch((err) => refuse(formError, err));
       },
       { signal: now },
     );
@@ -217,6 +228,22 @@ export function authForm(container, { mode = "login", title = "", next = current
       () => {
         typed.byCode = !byCode;
         drawForm({ name: name?.value });
+      },
+      { signal: now },
+    );
+    // A code from before may still be the one that is typed in. A tick is for the address beside it only, and one
+    // taken back counts for no address.
+    const keepNews = (address = typed.email) => {
+      const asked = keptCode(mode);
+      if (!asked) return;
+      const wanted = newsFor(ticked(), asked.email);
+      if (!wanted || newsFor(address, asked.email)) keepCode({ ...asked, news: wanted });
+    };
+    box?.addEventListener(
+      "change",
+      (e) => {
+        typed.news = e.target.checked;
+        keepNews();
       },
       { signal: now },
     );
@@ -255,6 +282,7 @@ export function authForm(container, { mode = "login", title = "", next = current
           sent = true;
           if (byCode) {
             const asked = await askForCode(isNew ? { ...body, signup: true } : body, mode);
+            keepNews(body.email);
             if (!now.aborted) waitForCode(asked);
             return;
           }
@@ -289,8 +317,13 @@ export function authForm(container, { mode = "login", title = "", next = current
 
   // not the code of someone else, when this form is for one person
   const asked = keptCode(mode);
-  if (asked && (!typed.email || typed.email === asked.email)) waitForCode(asked);
-  else drawForm();
+  if (asked && (!typed.email || typed.email === asked.email)) {
+    // a page that was loaded anew has both only there
+    typed.email = asked.email;
+    if (isNew) typed.news ||= asked.news === true;
+    else if (asked.news) news = asked.email;
+    waitForCode(asked);
+  } else drawForm();
 }
 
 // New here, or back again: links to the two pages, or buttons with data-mode where the form stands

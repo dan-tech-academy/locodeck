@@ -272,7 +272,7 @@
   "refused.memory.isBase": "Bộ nhớ dịch chỉ có bản dịch, còn đây là ngôn ngữ gốc",
   "refused.memory.keyOrText": "Chỉ gửi key hoặc text",
   "refused.notification.all": "all phải là true",
-  "refused.notification.email": "email phải là '{ mention, reply }', mỗi mục là true hoặc false",
+  "refused.notification.email": "email phải là '{ mention, reply, guide, news }', mỗi mục là true hoặc false",
   "refused.notification.ids": "ids phải là danh sách tối đa {max} id của thông báo",
   "refused.notification.noSetting": "Không có cài đặt ''{name}'' (có thể gửi: email, projects)",
   "refused.notification.nothing": "Không có gì để cập nhật (có thể gửi: email, projects)",

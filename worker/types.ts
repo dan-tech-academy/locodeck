@@ -9,9 +9,10 @@ export type EmailSender = {
   send(message: {
     to: string;
     from: { email: string; name: string };
+    replyTo?: string;
     subject: string;
     text: string;
-    html: string;
+    html?: string;
     headers?: Record<string, string>;
   }): Promise<{ messageId: string }>;
 };
@@ -48,6 +49,18 @@ export type Bindings = {
   // come from are both set
   EMAIL?: EmailSender;
   EMAIL_FROM?: string;
+  // Emails that help new people start (worker/guide-emails.ts): on when the address they come from, which should be
+  // on a domain of its own, and the time are both set. Only accounts made since then get them. The name signs the
+  // last of them, which does not go out without it. The limit is how many go out per UTC day
+  GUIDE_EMAIL_FROM?: string;
+  GUIDE_EMAILS_SINCE?: string;
+  GUIDE_EMAIL_NAME?: string;
+  GUIDE_EMAIL_DAILY_LIMIT?: string | number;
+  // The summary of each day (worker/summary.ts): who gets it, which turns it on, in which language, and the ids of
+  // accounts that are not counted, separated by commas
+  SUMMARY_TO?: string;
+  SUMMARY_LANGUAGE?: string;
+  SUMMARY_WITHOUT?: string;
   // most reset links and most login codes the instance sends in 24 hours; 0 turns that one off
   RESET_EMAIL_DAILY_LIMIT?: string | number;
   CODE_EMAIL_DAILY_LIMIT?: string | number;

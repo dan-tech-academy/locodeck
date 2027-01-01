@@ -180,6 +180,12 @@
 .switch--xl[aria-checked="true"]::after { transform: translateX(48px) scale(1.4); }
 .switch--lang[aria-checked="true"] { background: var(--l-strong); }
 .switch--lang[aria-checked="true"]::after { background: var(--l-on-strong); }
+/* with the system's forced colors the knob would not show, nor whether the switch is on */
+@media (forced-colors: active) {
+  .switch::after { forced-color-adjust: none; background: CanvasText; }
+  .switch[aria-checked="true"] { forced-color-adjust: none; background: Highlight; }
+  .switch[aria-checked="true"]::after { background: HighlightText; }
+}
 
 .stepper { display: inline-flex; align-items: center; gap: 6px; }
 .stepper :is(output, input) { appearance: none; width: 2.6em; min-width: 56px; padding: 0; border: 0; border-radius: 14px; background: transparent; font-size: 1.75rem; font-weight: 780; letter-spacing: -0.03em; text-align: center; font-variant-numeric: tabular-nums; }

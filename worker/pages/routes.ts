@@ -5,7 +5,7 @@
 // and /privacy there too, and answers 404 for the rest.
 import { Hono, type Context } from "hono";
 import { planCatalog } from "../billing.ts";
-import { authConfig } from "../routes/auth.ts";
+import { authConfig, type AuthConfig } from "../routes/auth.ts";
 import { siteOf, webAddress, webOrigin } from "../site.ts";
 import { inLanguage, pageTexts } from "../i18n.ts";
 import { sha256hex } from "../util.ts";
@@ -135,9 +135,9 @@ for (const kind of KIND_IDS) {
 
 // ---------- what programs read ----------
 
-const file = (type: keyof typeof TYPES, kinds: Kind[], write: (library: Library, owner: Owner) => string): Handler => async (c, next) => {
+const file = (type: keyof typeof TYPES, kinds: Kind[], write: (library: Library, owner: Owner, config: AuthConfig) => string): Handler => async (c, next) => {
   const owner = ownerOf(c);
-  return owner ? send(c, owner, type, await written(c, owner, placeOf(c.req.path).language, kinds, (library) => write(library, owner))) : next();
+  return owner ? send(c, owner, type, await written(c, owner, placeOf(c.req.path).language, kinds, (library) => write(library, owner, authConfig(c.env, c.req.url)))) : next();
 };
 // one of each for the whole site, and one list in every language
 pageRoutes.get("/robots.txt", file("txt", [], (_, owner) => robotsTxt(owner)));

@@ -244,7 +244,14 @@ async function logIn(db: D1Database, hash: string, account: Account, end: boolea
   const proof = [hash, now, account.id];
   const token = randomToken("pat");
   const results = await db.batch([
-    ...(end ? [db.prepare(`UPDATE users SET password_hash = '' WHERE id = ${CODE_OWNER}`).bind(...proof), ...endAccess(db, CODE_OWNER, ...proof)] : []),
+    ...(end
+      ? [
+          db.prepare(`UPDATE users SET password_hash = '' WHERE id = ${CODE_OWNER}`).bind(...proof),
+          // whoever made the account may have asked for news, which its owner did not
+          db.prepare(`UPDATE notification_settings SET news_at = NULL WHERE user_id = ${CODE_OWNER}`).bind(...proof),
+          ...endAccess(db, CODE_OWNER, ...proof),
+        ]
+      : []),
     db.prepare(`UPDATE users SET email_confirmed_at = ?2 WHERE id = ${CODE_OWNER}`).bind(...proof),
     db
       .prepare(`INSERT INTO tokens (id, user_id, name, token_hash, signed_in_at) SELECT ?4, id, 'login', ?5, ?2 FROM users WHERE id = ${CODE_OWNER}`)

@@ -10,9 +10,9 @@ import { icon } from "../ui/icons.js";
 import { enter, retell } from "../ui/motion.js";
 import { wave } from "../ui/look.js";
 
-// the day each was last changed, as the sitemap writes it
-export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-26" };
-const dayOf = (path) => formatter(Intl.DateTimeFormat, dateLocale(), { dateStyle: "long", timeZone: "UTC" }).format(new Date(LEGAL_UPDATED[path]));
+/** The day each was last changed, as the sitemap writes it. The last change is for instances that write to new people. */
+export const legalUpdated = (path, { guide_emails: guides = true } = {}) => (path === "/terms" ? "2026-12-22" : guides ? "2027-01-01" : "2026-12-26");
+const dayOf = (path, ways) => formatter(Intl.DateTimeFormat, dateLocale(), { dateStyle: "long", timeZone: "UTC" }).format(new Date(legalUpdated(path, ways)));
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, t("legal.gap.contact")));
@@ -45,8 +45,8 @@ export function terms(site) {
     </div>`;
 }
 
-const viewers = () => [
-  ["loco", "locodeck", "peri", t("privacy.note.loco")],
+const viewers = ({ guide_emails: guides }) => [
+  ["loco", "locodeck", "peri", t(guides ? "privacy.note.locoGuides" : "privacy.note.loco")],
   ["team", t("privacy.team"), "lime", t("privacy.note.team")],
   ["cf", "Cloudflare", "amber", t("privacy.note.cloudflare")],
   ["polar", "Polar", "violet", t("privacy.note.polar")],
@@ -60,7 +60,7 @@ const MAKERS = [
 ];
 const makersOf = ({ ai_makers = [] }) => MAKERS.filter(([id]) => ai_makers.includes(id));
 const viewersOf = (ways) => {
-  const all = viewers();
+  const all = viewers(ways);
   const at = all.findIndex(([id]) => id === "cf") + 1;
   const makers = makersOf(ways).map(([id, name, palette]) => [id, name, palette, t("privacy.note.maker"), "ai"]);
   return [...all.slice(0, at), ...makers, ...all.slice(at)];
@@ -92,10 +92,13 @@ const eye = (seen) => icon(seen ? "eye" : "eye-off");
 const says = (seen) => (seen ? t("privacy.seen") : t("privacy.unseen"));
 
 // `ways` are what an instance may have that needs a word here: codes by email, Google and GitHub to sign in
-// with, and whose models AI translation asks
+// with, emails to people who are new, and whose models AI translation asks
 export function privacy(site, ways = { email_code: false, providers: [] }) {
   const makers = anyOf(makersOf(ways).map(([, name]) => name));
   const doors = ways.providers.length > 0;
+  const guides = ways.guide_emails === true;
+  // the last row has three of them, or two when an even number is left
+  const last = doors === guides ? 6 : 4;
   const data = dataOf(ways);
   const kept = (palette, shape, unit, what) => html`<div class="l-${palette}"><dt>${shape}${unit}</dt><dd>${what}</dd></div>`;
   const first = sightOf("loco", data, ways);
@@ -106,7 +109,7 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
       <ul class="data" aria-label="${t("privacy.data")}">${data.map(([name, glyph], i) => html`<li class="datum${first.sees[i] ? " is-seen" : ""}">${icon(glyph)}${name}<span data-eye>${eye(first.sees[i])}</span><span class="sr-only" data-says>${says(first.sees[i])}</span></li>`)}</ul>
       <p class="t-title" aria-live="polite" data-note>${first.note}</p>
     </section>
-    <div class="legal">
+    <div class="legal${guides ? " legal--odd" : ""}">
       ${clause({
         span: 7,
         title: t("privacy.gone.title"),
@@ -119,9 +122,10 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
       ${clause({ span: 5, big: false, palette: "peri", shape: mark("square", "lock"), title: t("privacy.secrets.title"), body: html`<p>${t("privacy.secrets.text")}</p>` })}
       ${clause({ span: doors ? 5 : 7, big: false, palette: "amber", shape: mark("cookie6", "globe"), title: t("privacy.cookies.title"), body: html`<p>${t("privacy.cookies.text")}</p>` })}
       ${clause({ span: doors ? 7 : 6, big: false, palette: "mint", shape: mark("sunny", "sparkle"), title: t("privacy.ai.title"), body: html`<p>${t("privacy.ai.text")} ${makers ? t("privacy.ai.makers", { makers }) : t("privacy.ai.cloudflare")}</p>` })}
-      ${clause({ span: doors ? 4 : 6, big: false, palette: "coral", shape: mark("gem", "search"), title: t("privacy.views.title"), body: html`<p>${t("privacy.views.text")}</p>` })}
-      ${clause({ span: doors ? 4 : 6, big: false, palette: "violet", shape: mark("clover", "mail"), title: t("privacy.comments.title"), body: html`<p>${t("privacy.comments.text")} ${ways.email_code ? t("privacy.comments.toldByEmail") : t("privacy.comments.told")}</p>` })}
-      ${clause({ span: doors ? 4 : 6, title: t("legal.runner.title"), body: html`<p>${runBy(site)}<br>${dayOf("/privacy")}</p>` })}
+      ${clause({ span: doors ? last : 6, big: false, palette: "coral", shape: mark("gem", "search"), title: t("privacy.views.title"), body: html`<p>${t("privacy.views.text")}</p>` })}
+      ${clause({ span: last, big: false, palette: "violet", shape: mark("clover", "mail"), title: t("privacy.comments.title"), body: html`<p>${t("privacy.comments.text")} ${ways.email_code ? t("privacy.comments.toldByEmail") : t("privacy.comments.told")}</p>` })}
+      ${guides ? clause({ span: last, big: false, palette: "pink", shape: mark("flower", "send"), title: t("privacy.guides.title"), body: html`<p>${t("privacy.guides.text")}</p>` }) : ""}
+      ${clause({ span: last, title: t("legal.runner.title"), body: html`<p>${runBy(site)}<br>${dayOf("/privacy", { guide_emails: guides })}</p>` })}
     </div>`;
 }
 

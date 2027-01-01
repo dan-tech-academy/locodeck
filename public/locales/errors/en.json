@@ -272,7 +272,7 @@
   "refused.memory.isBase": "The memory has translations, and this is the base language",
   "refused.memory.keyOrText": "Send either key or text",
   "refused.notification.all": "all must be true",
-  "refused.notification.email": "email must be '{ mention, reply }', each true or false",
+  "refused.notification.email": "email must be '{ mention, reply, guide, news }', each true or false",
   "refused.notification.ids": "ids must be a list of at most {max} ids of notifications",
   "refused.notification.noSetting": "There is no setting ''{name}'' (supported: email, projects)",
   "refused.notification.nothing": "Nothing to update (supported: email, projects)",

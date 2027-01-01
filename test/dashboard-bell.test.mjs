@@ -27,6 +27,12 @@ test("the settings say why no email comes, and what helps on this server", () =>
   assert.equal(emailHint("unconfirmed", { email: "a@b.example", email_code: true }), "To get them, log in once with a code sent to a@b.example.");
   assert.equal(emailHint("unconfirmed", { email: "a@b.example", email_code: false }), "To get them, set a new password by email.");
   assert.match(emailHint("unavailable"), /^No emails are sent from here/);
+  // where other emails have switches beside it, some may come already
+  const others = { email: "a@b.example", guide_emails: true };
+  assert.equal(emailHint("on", { ...others, email_code: true }), "");
+  assert.equal(emailHint("unconfirmed", { ...others, email_code: true }), "To get all of them, log in once with a code sent to a@b.example.");
+  assert.equal(emailHint("unconfirmed", { ...others, email_code: false }), "To get all of them, set a new password by email. Then look at these switches again.");
+  assert.match(emailHint("unavailable", others), /^No emails about comments are sent from here/);
 });
 
 // ---------- in a browser ----------
@@ -293,14 +299,20 @@ test("somebody chooses which emails come and which projects tell of anything", {
   const { world, linh } = await told();
   const settings = () => call(linh.token, "GET", "/v1/notifications/settings").then((r) => r.body);
   let status = "on";
+  let guides = true;
   let broken = false;
   const s = await open(linh, world.slug, "/translations?langs=vi", {
-    before: (page) =>
-      page.route("**/v1/notifications/settings", async (route) => {
+    before: async (page) => {
+      await page.route("**/v1/notifications/settings", async (route) => {
         if (broken) return route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } });
         const response = await route.fetch();
         return route.fulfill({ response, json: { ...(await response.json()), email_status: status } });
-      }),
+      });
+      await page.route("**/v1/auth/config", async (route) => {
+        const response = await route.fetch();
+        return route.fulfill({ response, json: { ...(await response.json()), guide_emails: guides } });
+      });
+    },
   });
   await number(s, 3);
   await bell(s).click();
@@ -311,8 +323,16 @@ test("somebody chooses which emails come and which projects tell of anything", {
   assert.equal(await s.page.locator(".told__hint").count(), 0);
   assert.equal(await s.page.locator(".surface").count(), 0);
   await answered.click();
-  assert.deepEqual((await until(settings, (r) => !r.email.reply)).email, { mention: true, reply: false });
-  assert.deepEqual([await named.getAttribute("aria-checked"), await answered.getAttribute("aria-checked")], ["true", "false"]);
+  assert.deepEqual((await until(settings, (r) => !r.email.reply)).email, { mention: true, reply: false, guide: true, news: false });
+  const emails = s.page.locator("[data-emails]").getByRole("switch");
+  const shown = () => emails.evaluateAll((all) => all.map((one) => `${one.getAttribute("aria-label")}: ${one.getAttribute("aria-checked")}`));
+  assert.deepEqual(await shown(), ["When I’m named: true", "When I’m answered: false", "Getting-started emails: true", "News and offers: false"]);
+
+  // the emails that help somebody start come until they are turned off, and news once somebody wants them
+  await s.page.getByRole("switch", { name: "Getting-started emails" }).click();
+  await s.page.getByRole("switch", { name: "News and offers" }).click();
+  assert.deepEqual((await until(settings, (r) => !r.email.guide && r.email.news)).email, { mention: true, reply: false, guide: false, news: true });
+  assert.deepEqual((await shown()).slice(2), ["Getting-started emails: false", "News and offers: true"]);
 
   // a project that is off is silent at the bell too, right away
   const project = s.page.locator("[data-projects]").getByRole("switch");
@@ -334,12 +354,25 @@ test("somebody chooses which emails come and which projects tell of anything", {
 
   status = "unconfirmed";
   await s.page.reload();
-  await s.page.locator(".told__hint").waitFor();
+  await s.page.locator(".told__hint").getByText("To get all of them").waitFor();
   assert.equal(await named.count(), 1);
+  assert.equal(await emails.count(), 4);
+  // without emails about comments the others keep their switches
   status = "unavailable";
+  await s.page.reload();
+  await s.page.locator(".told__hint").getByText("No emails about comments are sent from here").waitFor();
+  assert.deepEqual(await shown(), ["Getting-started emails: false", "News and offers: true"]);
+
+  // an instance that writes to nobody who is new has the two about comments, or none
+  guides = false;
   await s.page.reload();
   await s.page.locator(".told__hint").getByText("No emails are sent from here").waitFor();
   assert.equal(await named.count(), 0);
+  assert.equal(await emails.count(), 0);
+  status = "unconfirmed";
+  await s.page.reload();
+  await s.page.locator(".told__hint").getByText("To get them").waitFor();
+  assert.deepEqual(await shown(), ["When I’m named: true", "When I’m answered: false"]);
   await s.close();
 });
 

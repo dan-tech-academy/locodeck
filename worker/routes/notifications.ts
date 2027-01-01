@@ -125,22 +125,23 @@ notificationRoutes.post("/read", async (c) => {
 // ---------- settings ----------
 
 type Settings = {
-  email: { mention: boolean; reply: boolean };
-  // whether these emails reach the person: not while nobody proved that the address is theirs, nor from an
+  // about comments, to help somebody start, and news of locodeck with offers, which are off until somebody wants them
+  email: { mention: boolean; reply: boolean; guide: boolean; news: boolean };
+  // whether those about comments reach the person: not while nobody proved that the address is theirs, nor from an
   // instance that sends none
   email_status: "on" | "unconfirmed" | "unavailable";
   projects: Record<string, "all" | "none">;
 };
 
 async function readSettings(env: Bindings, userId: string): Promise<Settings> {
-  const row = await sql`SELECT u.email_confirmed_at, s.email_mention, s.email_reply
+  const row = await sql`SELECT u.email_confirmed_at, s.email_mention, s.email_reply, s.guide_off_at, s.news_at
     FROM users u LEFT JOIN notification_settings s ON s.user_id = u.id WHERE u.id = ${userId}`
     .on(env.DB)
-    .first<{ email_confirmed_at: string | null; email_mention: number | null; email_reply: number | null }>();
+    .first<{ email_confirmed_at: string | null; email_mention: number | null; email_reply: number | null; guide_off_at: string | null; news_at: string | null }>();
   if (!row) throw err(401, "unauthorized", "Missing or invalid credentials");
   const projects = (await openProjects(env, [userId])).sort((a, b) => (a.slug < b.slug ? -1 : 1));
   return {
-    email: { mention: row.email_mention !== 0, reply: row.email_reply !== 0 },
+    email: { mention: row.email_mention !== 0, reply: row.email_reply !== 0, guide: row.guide_off_at === null, news: row.news_at !== null },
     email_status: !commentMailer(env) ? "unavailable" : row.email_confirmed_at === null ? "unconfirmed" : "on",
     projects: Object.fromEntries(projects.map((p) => [p.slug, p.muted ? "none" : "all"])),
   };
@@ -148,6 +149,7 @@ async function readSettings(env: Bindings, userId: string): Promise<Settings> {
 
 notificationRoutes.get("/settings", async (c) => json(await readSettings(c.env, requireReader(c.get("actor")).userId)));
 
+const EMAIL_KINDS = ["mention", "reply", "guide", "news"];
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
 // Settings are the person's own, so a connected app does not change them.
@@ -157,8 +159,8 @@ notificationRoutes.patch("/settings", async (c) => {
   const { email = {}, projects = {}, ...others } = await jsonObject(c);
   const unknown = Object.keys(others)[0]?.slice(0, 100);
   if (unknown !== undefined) throw err(400, "validation", `There is no setting '${unknown}' (supported: email, projects)`, { field: unknown });
-  if (!isObject(email) || !Object.entries(email).every(([kind, on]) => (kind === "mention" || kind === "reply") && typeof on === "boolean")) {
-    throw err(400, "validation", "email must be { mention, reply }, each true or false", { field: "email" });
+  if (!isObject(email) || !Object.entries(email).every(([kind, on]) => EMAIL_KINDS.includes(kind) && typeof on === "boolean")) {
+    throw err(400, "validation", "email must be { mention, reply, guide, news }, each true or false", { field: "email" });
   }
   if (!isObject(projects) || !Object.values(projects).every((value) => value === "all" || value === "none")) {
     throw err(400, "validation", 'projects must be { <slug>: "all" or "none" }', { field: "projects" });
@@ -166,10 +168,14 @@ notificationRoutes.patch("/settings", async (c) => {
   const statements: Sql[] = [];
   if (Object.keys(email).length) {
     // null leaves what is there
-    const [mention, reply] = [email.mention, email.reply].map((on) => (on === undefined ? null : Number(on)));
-    statements.push(sql`INSERT INTO notification_settings (user_id, email_mention, email_reply)
-      VALUES (${userId}, COALESCE(${mention}, 1), COALESCE(${reply}, 1))
-      ON CONFLICT (user_id) DO UPDATE SET email_mention = COALESCE(${mention}, email_mention), email_reply = COALESCE(${reply}, email_reply)`);
+    const [mention, reply, guide, news] = EMAIL_KINDS.map((kind) => (email[kind] === undefined ? null : Number(email[kind])));
+    // The last two keep since when they are so. To say again what is so already leaves the time.
+    const now = nowIso();
+    statements.push(sql`INSERT INTO notification_settings (user_id, email_mention, email_reply, guide_off_at, news_at)
+      VALUES (${userId}, COALESCE(${mention}, 1), COALESCE(${reply}, 1), CASE ${guide} WHEN 0 THEN ${now} END, CASE ${news} WHEN 1 THEN ${now} END)
+      ON CONFLICT (user_id) DO UPDATE SET email_mention = COALESCE(${mention}, email_mention), email_reply = COALESCE(${reply}, email_reply),
+        guide_off_at = CASE ${guide} WHEN 1 THEN NULL WHEN 0 THEN COALESCE(guide_off_at, ${now}) ELSE guide_off_at END,
+        news_at = CASE ${news} WHEN 0 THEN NULL WHEN 1 THEN COALESCE(news_at, ${now}) ELSE news_at END`);
   }
   if (Object.keys(projects).length) {
     const open = new Map((await openProjects(c.env, [userId])).map((p) => [p.slug, p.id]));
@@ -219,13 +225,20 @@ async function page(c: Context<Env>, title: string, text: string, { button = "",
   });
 }
 
+// The emails that help somebody start have a link of their own, which turns off those and no others.
+const isGuide = (c: Context<Env>) => new URL(c.req.url).searchParams.get("emails") === "guide";
+
 // Opening the link changes nothing: programs that check the links in an email open it too.
-notificationRoutes.get("/unsubscribe", (c) => page(c, "off.title", "off.text", { button: "off.button" }));
+notificationRoutes.get("/unsubscribe", (c) =>
+  isGuide(c) ? page(c, "off.guideTitle", "off.guideText", { button: "off.button" }) : page(c, "off.title", "off.text", { button: "off.button" }),
+);
 
 // The button of that page, and what a mail program sends when somebody presses "Unsubscribe" in it (RFC
 // 8058), which comes without a sign-in.
 notificationRoutes.post("/unsubscribe", async (c) => {
   const secret = (new URL(c.req.url).searchParams.get("t") ?? "").slice(0, 100);
-  const { meta } = await sql`UPDATE notification_settings SET email_mention = 0, email_reply = 0 WHERE unsubscribe = ${secret}`.on(c.env.DB).run();
-  return meta.changes ? page(c, "off.doneTitle", "off.done") : page(c, "off.badTitle", "off.bad", { status: 404 });
+  const guide = isGuide(c);
+  const change = guide ? sql`guide_off_at = COALESCE(guide_off_at, ${nowIso()})` : sql`email_mention = 0, email_reply = 0`;
+  const { meta } = await sql`UPDATE notification_settings SET ${change} WHERE unsubscribe = ${secret}`.on(c.env.DB).run();
+  return meta.changes ? page(c, "off.doneTitle", guide ? "off.guideDone" : "off.done") : page(c, "off.badTitle", "off.bad", { status: 404 });
 });

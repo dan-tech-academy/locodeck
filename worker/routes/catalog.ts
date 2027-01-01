@@ -20,6 +20,7 @@ import { autoTranslate, fillFromMemory, fillGapsOf, findGaps } from "../auto-tra
 import { commentCounts, commentsByLanguage, commentsColumn, commentsFilter, forgetCommentsIn } from "../comments.ts";
 import { forgetLanguage, noteFormerNames } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
+import { noteTranslated } from "../guide-emails.ts";
 import { validateIcu } from "../icu.ts";
 import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tagsField } from "../key-tags.ts";
 import { Checker, checksField, chosenSeverities, codeField, type Listed } from "../findings.ts";
@@ -155,6 +156,8 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
   const lang = await getLanguage(c.env.DB, project.id, c.req.param("tag"));
   if (lang.is_base) throw err(409, "conflict", "Cannot delete the base language");
   await c.env.DB.batch([
+    // while the translations and their history are there
+    noteTranslated(project.id).on(c.env.DB),
     // the words of the language's translations come off the owner's total in the same transaction
     ...releaseWords(c.env.DB, wordsAccount(c.env, project, originOf(c)), { languageId: lang.id }),
     c.env.DB

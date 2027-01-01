@@ -23,6 +23,8 @@ import { deliveryRoutes } from "./routes/deliveries.ts";
 import { editRoutes, siteRoutes } from "./routes/sites.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { sendDueEmails } from "./notification-emails.ts";
+import { sendGuideEmails } from "./guide-emails.ts";
+import { sendSummary } from "./summary.ts";
 import { pruneNotifications } from "./notifications.ts";
 import { pruneOperations } from "./operations.ts";
 import { webhookRoutes } from "./webhooks.ts";
@@ -254,6 +256,7 @@ export default {
     const each: [name: string, run: () => Promise<unknown>][] = [
       ["deleted delivery cleanup", () => deleteNotedDeliveries(env)],
       ["publishing", () => publishDue(env, null, { ctx, since })],
+      ["summary", () => sendSummary(env, controller.scheduledTime)],
     ];
     const tasks: [name: string, run: () => Promise<unknown>][] = controller.cron === EACH_MINUTE ? each : [
       ["emails about comments", () => sendDueEmails(env)],
@@ -275,6 +278,7 @@ export default {
       ["billing event pruning", () => pruneBillingEvents(env.DB)],
       ["unreported plan finding", () => findUnreportedPlans(env)],
       ["unreported credit pack finding", () => findUnreportedPacks(env)],
+      ["emails that help people start", () => sendGuideEmails(env)],
       // last, since counting is what may take a run to its limits, and then only the recount waits
       ["word counting", () => (billing ? countUncountedWords(env.DB, wordsPerRun(env)) : forgetWordsCursor(env.DB))],
       ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],

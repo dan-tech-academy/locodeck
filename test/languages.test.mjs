@@ -134,11 +134,13 @@ test("a language chosen at the log-in page counts, also the one that it is in, a
   await page.locator('[name="name"]').fill("Ann");
   await page.locator('[name="email"]').fill(email);
   await page.locator('[name="password"]').fill("password123");
+  await page.locator("[data-news]").click();
   await pick(page, /Tiếng Việt/);
   await page.locator('html[lang="vi"] .auth').waitFor();
   const typed = () => page.locator(".auth [name]").evaluateAll((fields) => fields.map((field) => field.value));
   assert.deepEqual(await until(typed, (values) => values.every(Boolean)), ["Ann", email, "password123"]);
   assert.equal(await page.locator("[data-left]").innerText(), "Đủ dài");
+  assert.equal(await page.getByRole("checkbox", { name: "Gửi cho tôi tin mới và ưu đãi của locodeck" }).isChecked(), true);
   await pick(page, /English/);
   await page.locator('html[lang="en"] .auth').waitFor();
 

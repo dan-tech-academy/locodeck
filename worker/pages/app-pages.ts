@@ -4,7 +4,7 @@ import "../i18n.ts";
 import { language, numberLocale, t } from "../../public/js/i18n.js";
 import { hrefIn } from "../../public/js/site.js";
 import { homeFaq, landingPage } from "../../public/js/views/landing.js";
-import { LEGAL_UPDATED, legalPage } from "../../public/js/views/legal.js";
+import { legalPage, legalUpdated } from "../../public/js/views/legal.js";
 import { pricingFaq, pricingPage } from "../../public/js/views/pricing.js";
 import { WELCOME_CREDITS, decimalAmount, priceLabel, priceList } from "../../public/js/plans.js";
 import type { AuthConfig } from "../routes/auth.ts";
@@ -26,18 +26,19 @@ const ENTRIES: Record<string, Entry> = {
   },
   "/terms": {
     path: "/terms",
-    updated: LEGAL_UPDATED["/terms"],
+    updated: legalUpdated("/terms"),
   },
   "/privacy": {
     path: "/privacy",
-    updated: LEGAL_UPDATED["/privacy"],
+    updated: legalUpdated("/privacy"),
   },
 };
 export const APP_PAGES = Object.keys(ENTRIES);
 // With what search results and link previews show of the page.
-export function appPage(path: string): Entry & Pick<Head, "title" | "description"> {
+export function appPage(path: string, config?: AuthConfig): Entry & Pick<Head, "title" | "description"> {
   const name = `head.${path === "/" ? "home" : path.slice(1)}`;
-  return { ...ENTRIES[path], title: t(`${name}.title`), description: t(`${name}.description`) };
+  const updated = path === "/privacy" ? legalUpdated(path, config) : ENTRIES[path].updated;
+  return { ...ENTRIES[path], updated, title: t(`${name}.title`), description: t(`${name}.description`) };
 }
 
 const VIEWS: Record<string, string> = { "/": "landing", "/pricing": "pricing", "/terms": "legal", "/privacy": "legal" };
@@ -59,7 +60,7 @@ function offersOf(catalog: PlanCatalog | null): Offer[] {
 // `catalog` is what GET /v1/billing/plans answers, for the pricing page. One that lacks a price is not
 // handed to the browser, which then asks for it itself.
 export function appPageDocument(path: string, owner: Owner, config: AuthConfig, catalog: PlanCatalog | null = null): string {
-  const entry = appPage(path);
+  const entry = appPage(path, config);
   const { title, description } = entry;
   const data: object[] = [organization(owner), website(owner)];
   if (path === "/") {

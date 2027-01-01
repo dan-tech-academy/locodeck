@@ -80,7 +80,7 @@ let telling = Promise.resolve();
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
 // is on, whether a lost password can be reset by email, whether a code by email and which of Google and
-// GitHub open an account, whose models read what AI translates, and who runs the instance (site), without
+// GitHub open an account, whether new people get emails that help them start, whose models read what AI translates, and who runs the instance (site), without
 // which there are no public pages. Asked once per page load; a failed request reads as none of them and is asked
 // again next time, so a passing network error never hides anything for the whole visit.
 const authConfig = (c) => ({
@@ -88,6 +88,7 @@ const authConfig = (c) => ({
   billing: c?.billing === true,
   password_reset: c?.password_reset === true,
   email_code: c?.email_code === true,
+  guide_emails: c?.guide_emails === true,
   providers: Array.isArray(c?.providers) ? c.providers : [],
   ai_makers: Array.isArray(c?.ai_makers) ? c.ai_makers : [],
   site: c?.site || null,
@@ -342,13 +343,24 @@ export function forgetPlaces() {
   localStorage.removeItem(COMMENTS_KEY);
 }
 
-// Signs in here with a new token. The one this browser had ends, since nobody holds it any more.
-export function startSession(token) {
+/**
+ * Whether a tick for news is for the account of `address`. `news` is true from the sign-up form, whose person it is,
+ * and the one address it counts for once that form is gone.
+ */
+export const newsFor = (news, address) => news === true || (Boolean(news) && news.toLowerCase() === address.toLowerCase());
+
+// Signs in here with a new token. The one this browser had ends, since nobody holds it any more. `news` is whether
+// somebody ticked the box for it on the way in. Without that the account keeps what it has.
+export function startSession(token, { news = false } = {}) {
   const before = getToken();
   clearSession();
   setToken(token);
   // what was chosen before signing in, also on a page that leads to no other one of the app
   if (isUntold()) tellLanguage(readerLanguage());
+  // Nobody waits for it, and signing in goes on without it: the notification settings have the same switch. It is
+  // tried twice, but never for somebody who signed in here meanwhile.
+  const ask = () => api("/v1/notifications/settings", { method: "PATCH", body: { email: { news: true } }, keepalive: true });
+  if (news) ask().catch((err) => (getToken() === token ? ask() : Promise.reject(err))).catch((err) => console.warn(err));
   if (before) fetch("/v1/auth/logout", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${before}` } }).catch(() => {});
 }
 

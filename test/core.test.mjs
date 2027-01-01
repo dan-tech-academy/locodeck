@@ -237,6 +237,8 @@ test("a name gives an ID, then the same with 2 to 9, then with random digits, no
 const ORIGIN = "https://locodeck.test";
 const OWNER = { owner_id: "user-1" };
 const NOW = new Date("2026-12-19T12:00:00.000Z");
+// the calendar month of NOW, for a row that would have the one of the clock without it
+const MONTH_OF_NOW = { period_start: "2026-12-01T00:00:00.000Z", period_end: "2027-01-01T00:00:00.000Z" };
 // Free's words. A test that needs a small limit stores the rest of them as used already: an account
 // with FREE_WORDS - 10 words used has 10 words left.
 const FREE_WORDS = 20_000;
@@ -827,7 +829,7 @@ test("a Plus plan without a live subscription renews each calendar month, also a
 
 test("a subscription sets the plan, its credits and its period; one that ends goes back to Free", { skip: NO_SQLITE }, async () => {
   const db = database();
-  planRow(db);
+  planRow(db, MONTH_OF_NOW);
   const sub = (fields = {}) => ({
     plan: "plus",
     subscriptionId: "sub_1",
@@ -1037,7 +1039,7 @@ const spend = (db, left) => db.sqlite.prepare("UPDATE account_plans SET plan_cre
 
 test("a plan paid by the year gets its credits month by month until the paid year ends", { skip: NO_SQLITE }, async () => {
   const db = database();
-  planRow(db);
+  planRow(db, MONTH_OF_NOW);
   const apply = (fields, now) => applySubscription(db, BILLING, "user-1", subscriptionState({ ...PAID_YEAR, ...fields }), new Date(now));
   const read = (now) => getAccountPlan(db, BILLING, "user-1", new Date(now));
   const year = ["2026-12-19T10:00:00.000Z", "2027-12-19T10:00:00.000Z", "year", "year"];
@@ -1094,7 +1096,7 @@ test("a plan paid by the year gets its credits month by month until the paid yea
 
 test("a change to the month scheduled for a paid year waits for its renewal; one to the year starts a new month at once", { skip: NO_SQLITE }, async () => {
   const db = database();
-  planRow(db);
+  planRow(db, MONTH_OF_NOW);
   const apply = (fields, now) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), new Date(now));
   // paid by the month, then changed to the year: a new period, with the plan's full credits
   let account = await apply({ interval: "month" }, NOW);
@@ -1140,7 +1142,7 @@ test("a state from before the paid period leaves that period; another subscripti
 
 test("two requests that find a credit month of a paid year over renew it once", { skip: NO_SQLITE }, async () => {
   const db = database();
-  planRow(db);
+  planRow(db, MONTH_OF_NOW);
   await applySubscription(db, BILLING, "user-1", subscriptionState(PAID_YEAR), NOW);
   spend(db, 0);
   const later = new Date("2027-01-20T00:00:00.000Z");
@@ -1164,7 +1166,7 @@ test("two requests that find a credit month of a paid year over renew it once", 
 
 test("a plan that changed while its credit month was renewed keeps its own allowance", { skip: NO_SQLITE }, async () => {
   const db = database();
-  planRow(db);
+  planRow(db, MONTH_OF_NOW);
   await applySubscription(db, BILLING, "user-1", subscriptionState(PAID_YEAR), NOW);
   const later = new Date("2027-01-20T00:00:00.000Z");
   const racing = interrupted(db, /^UPDATE account_plans SET period_start/, () => db.sqlite.exec("UPDATE account_plans SET plan = 'pro', plan_credits = 10000"));

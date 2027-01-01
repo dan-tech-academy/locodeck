@@ -161,6 +161,14 @@ export function notificationEmailLimit(env: Bindings): number {
   return dailyLimit(env.NOTIFICATION_EMAIL_DAILY_LIMIT, DEFAULT_NOTIFICATION_EMAILS);
 }
 
+// Emails that help new people start, per UTC day (worker/guide-emails.ts), from the same quota. Whoever gets
+// none today gets theirs tomorrow.
+export const DEFAULT_GUIDE_EMAILS = 500;
+
+export function guideEmailLimit(env: Bindings): number {
+  return dailyLimit(env.GUIDE_EMAIL_DAILY_LIMIT, DEFAULT_GUIDE_EMAILS);
+}
+
 const utcDay = (now: Date) => now.toISOString().slice(0, 10);
 const nextUtcMidnight = (now: Date) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));

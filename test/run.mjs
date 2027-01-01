@@ -16,6 +16,10 @@ const PROVIDERS_URL = `http://127.0.0.1:${PROVIDERS_PORT}`;
 // It has moved: pages asked for at its old host go to its new address, which nothing here serves.
 const VARS = {
   EMAIL_FROM: "no-reply@locodeck.example.com",
+  // it helps new people start, by email too: nobody here is new for a day, so none goes out by itself
+  GUIDE_EMAIL_FROM: "hello@mail.locodeck.example.com",
+  GUIDE_EMAILS_SINCE: "2026-12-01T00:00:00Z",
+  SUMMARY_TO: "operator@locodeck.example.com",
   SITE_URL: "https://locodeck.example.com",
   SITE_OLD_HOSTS: "old.locodeck.example.com",
   GOOGLE_CLIENT_ID: CLIENTS.google.id,
@@ -170,7 +174,7 @@ function inPart(name) {
 // auto-translate, checks-api, context-api, dashboard, error-texts, file-formats, formats, frontier, icu, kept-pages, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, react-package, status, texts, translate, turnstile.
 const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "error-texts", "file-formats", "format-routes", "formats", "frontier", "icu", "kept-pages", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-languages", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "texts", "translate", "trash", "turnstile"];
-const oneByOne = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-strings", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"];
+const oneByOne = ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-delivery", "dashboard-files", "dashboard-instant-pages", "dashboard-instant-strings", "dashboard-instant-work", "dashboard-memory", "dashboard-motion", "dashboard-nothing-lost", "dashboard-people", "dashboard-strings", "dashboard-versions", "device", "edit-on-page", "edit-window", "guide-emails", "languages", "notifications", "oauth", "screens-in-languages", "sign-in", "sign-in-page", "sites", "team"];
 // on the server with billing on, which is described where it starts
 const withBilling = ["plans", "billing", "seats", "account-billing", "plan-page", "public-pages", "public-motion"];
 const alone = [...oneByOne, "limits", "writes", ...withBilling];

@@ -146,7 +146,7 @@ Their texts name the prices of the hosted locodeck. If you sell plans at others,
 
 ## Turn on email
 
-An instance sends three kinds of email: login codes, password reset links, and emails to people who are named or answered in a [comment](/docs/comments#emails). They need an address to send from. Without one, the log-in page offers neither codes nor resets, both calls answer 503 `email_unavailable`, and comments show at the bell alone.
+An instance sends login codes, password reset links, and emails to people who are named or answered in a [comment](/docs/comments#emails). If you like, it also [helps new people start](#help-new-people-start). Email needs an address to send from. Without one, the log-in page offers neither codes nor resets, both calls answer 503 `email_unavailable`, and comments show at the bell alone.
 
 1. Turn on [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/) for a domain in your account or a subdomain of it: `npx wrangler email sending enable mail.example.com`. This adds the DNS records it needs: MX, SPF, DKIM and DMARC.
 2. Run `npx wrangler secret put EMAIL_FROM` and type an address on that domain, such as `no-reply@mail.example.com`. The `EMAIL` binding is in `wrangler.jsonc` already.
@@ -154,7 +154,39 @@ An instance sends three kinds of email: login codes, password reset links, and e
 
 On the Workers Free plan, Cloudflare delivers only to addresses you have verified in your account. Sending to anyone needs the Workers Paid plan.
 
-All email of a Cloudflare account shares one daily quota, so an instance sends at most 100 reset links and 200 login codes in 24 hours, and 500 emails about comments a UTC day. Change that with `RESET_EMAIL_DAILY_LIMIT`, `CODE_EMAIL_DAILY_LIMIT` and `NOTIFICATION_EMAIL_DAILY_LIMIT` under `vars` in `wrangler.jsonc`, or set one to `0` to turn that kind off. The quota can be small for a new account. If it is below the sum of the three, lower the last one, or comments can use up what login codes need. The Worker logs when a limit is reached, and Cloudflare's error code when an email cannot be sent, never the address.
+All email of a Cloudflare account shares one daily quota, so an instance sends at most 100 reset links and 200 login codes in 24 hours, and 500 emails about comments and 500 that help new people start a UTC day. Change that with `RESET_EMAIL_DAILY_LIMIT`, `CODE_EMAIL_DAILY_LIMIT`, `NOTIFICATION_EMAIL_DAILY_LIMIT` and `GUIDE_EMAIL_DAILY_LIMIT` under `vars` in `wrangler.jsonc`, or set one to `0` to turn that kind off. The quota can be small for a new account. If it is below the sum of them, lower the last two, or they can use up what login codes need. The Worker logs when a limit is reached, and Cloudflare's error code when an email cannot be sent, never the address.
+
+## Help new people start
+
+An instance can send a few emails to people who signed up and did not get far. Each goes to a person once at most, and a first translation ends them:
+
+| When | To whom | What it says |
+|---|---|---|
+| A day after sign-up | No string is in yet | How to type a first line, with a link to the project, or to making one |
+| A day after the first string | There are strings, and no translation | To pick a language, with what it costs where you sell plans |
+| A week after sign-up | Still no string is in | A question from you, in words alone: what made you stop? |
+
+They go only to addresses that are [proven](/docs/comments#emails) or come from Google or GitHub, never to members of somebody's team, and not later than two weeks after sign-up. Each has a link that turns them off without a sign-in. The notification settings do that too.
+
+1. Turn on email sending for a subdomain of its own, such as `start.example.com`, as [above](#turn-on-email). Cloudflare stops sending to whoever marks an email as spam, and it does so for each sending domain. So login codes still reach them.
+2. Store the settings with `npx wrangler secret put`:
+
+| Setting | What it is |
+|---|---|
+| `GUIDE_EMAIL_FROM` | The address these emails come from, such as `hello@start.example.com` |
+| `GUIDE_EMAILS_SINCE` | A time, written like `2027-01-04T00:00:00Z`. Only accounts made then or later get them |
+| `GUIDE_EMAIL_NAME` | Your first name. The last email says "I'm … I make locodeck", and is not sent without it |
+| `SITE_URL` | The address of your instance, where the links lead |
+
+With the first two and `SITE_URL` they are on. Answers go to `SITE_CONTACT` when that is an email address. Sign-up then also asks, with a box nobody ticked, who wants news and offers. locodeck keeps the answer and sends neither: `news_at` in the table `notification_settings` says since when somebody wants them. Write to proven addresses only, since a sign-up with a password takes any address.
+
+The privacy page says that you send these emails, see who signed up and how many strings they have, and may write to them yourself.
+
+### A summary each morning
+
+With `SUMMARY_TO`, an address of yours, you get an email at 01:00 UTC: how many people signed up, have a project, strings and a translation, came back 12 hours after sign-up or later, and pay, and how many more than the day before. It names those who may be worth a personal email, by address and number of strings: people with 300 strings or more, or with the address of a company. They have to have a proven address, get the emails above and not have turned them off. Nobody is named twice, unless the first email may not have arrived. No string is ever in it.
+
+`SUMMARY_LANGUAGE`, such as `vi`, is its language, and `SUMMARY_WITHOUT` has the IDs of accounts that do not count, such as your own, with commas between.
 
 ## Make a reset link by hand
 
@@ -252,6 +284,7 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 | `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |
 | `CODE_EMAIL_DAILY_LIMIT` | 200 | Login codes sent in 24 hours |
 | `NOTIFICATION_EMAIL_DAILY_LIMIT` | 500 | Emails about comments sent in a UTC day. What does not go out shows at the bell. |
+| `GUIDE_EMAIL_DAILY_LIMIT` | 500 | Emails that help new people start, sent in a UTC day. What does not go out goes the day after. |
 
 - You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial with texts of about four words, that was $0.003 for 1,000 words, and $0.01 where AI looked at them again with pictures, near strings and the memory. What costs more counts for more characters, so a day at the limit of the instance stays at about $5.
 - Workers AI gives away 10,000 neurons a day, enough for about 10,000 words in such short texts with all of that, or 30,000 without. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
@@ -290,9 +323,9 @@ It removes what is no longer needed:
 - versions of deliveries that nobody can go back to any more, with their files
 - daily totals, billing events and IDs of deleted accounts older than 30 days
 
-It sends the emails about comments that could not go out right away. With billing on, it also counts words and reads from Polar what no event reported.
+It sends the emails that [help new people start](#help-new-people-start), and those about comments that could not go out right away. With billing on, it also counts words and reads from Polar what no event reported.
 
-The task of each minute publishes the changes of deliveries that a request left behind, and removes the files of deleted ones.
+The task of each minute publishes the changes of deliveries that a request left behind, and removes the files of deleted ones. At 01:00 UTC it sends [the summary](#a-summary-each-morning).
 
 ## Put the database back
 

@@ -352,3 +352,272 @@ test("where no email goes out, Google confirms the deletion", { skip: SKIP }, as
   assert.deepEqual(sent.map((body) => [body.provider, Object.keys(body).sort().join()]), Array(2).fill(["google", "code,code_verifier,provider"]));
   assert.notEqual(sent[0].code, sent[1].code);
 });
+
+// ---------- the box for news on the sign-up form ----------
+
+const SETTINGS = "/v1/notifications/settings";
+const NEWS = { email: { news: true } };
+const newsBox = (page) => page.getByRole("checkbox", { name: "Send me news and offers from locodeck" });
+const tick = (page) => page.locator("[data-news]").click();
+// what the page asks to change in the notification settings from now on
+function settingsSent(page) {
+  const sent = [];
+  page.on("request", (r) => r.method() === "PATCH" && new URL(r.url()).pathname === SETTINGS && sent.push(r.postDataJSON()));
+  return sent;
+}
+const getsNews = async (token) => (await call("GET", SETTINGS, { token })).body.email.news;
+// no page waits until it is stored
+async function waitForNews(token) {
+  for (let i = 0; i < 50 && !(await getsNews(token)); i++) await new Promise((go) => setTimeout(go, 100));
+  return getsNews(token);
+}
+
+test("the sign-up form has an empty box for news, for a finger and the keyboard, and the log-in has none", { skip: SKIP }, async (t) => {
+  const page = await open(t, "#/signup", { context: { viewport: { width: 360, height: 780 } } });
+  await newsBox(page).waitFor();
+  assert.equal(await newsBox(page).isChecked(), false);
+  assert.equal(await newsBox(page).evaluate((box) => `${box.localName} ${box.type}`), "input checkbox");
+  const { height } = await page.locator("[data-news]").boundingBox();
+  assert.ok(height >= 44, `${height} px`);
+  await page.locator("[data-by]").focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  assert.equal(await newsBox(page).isChecked(), true);
+
+  await page.getByRole("link", { name: "Log in" }).click();
+  await page.locator("[data-forgot]").waitFor();
+  assert.equal(await page.locator("[data-news]").count(), 0);
+
+  // an instance that writes to nobody who is new does not ask either
+  await page.route("**/v1/auth/config", async (route) => {
+    const response = await route.fetch();
+    return route.fulfill({ response, json: { ...(await response.json()), guide_emails: false } });
+  });
+  await page.goto(`${BASE}/#/signup`);
+  await page.reload();
+  await page.locator("[data-by]").waitFor();
+  assert.equal(await page.locator("[data-news]").isVisible(), false);
+});
+
+// Each way in from the sign-up form, where the box may be ticked by then.
+const WAYS_IN = {
+  async password(page, email) {
+    await page.locator('input[name="email"]').fill(email);
+    await page.locator('input[name="password"]').fill(PASSWORD);
+    await page.locator('button[type="submit"]').click();
+  },
+  async code(page, email) {
+    await page.locator("[data-by]").click();
+    await page.locator('input[name="email"]').fill(email);
+    await page.locator('button[type="submit"]').click();
+    const [sent] = await waitForEmails(email, 1);
+    await page.getByRole("heading", { name: "Check your email." }).waitFor();
+    // a phone dropped the page while the email was read
+    await page.reload();
+    await typeCode(page, codeIn(sent));
+  },
+  async google(page, email) {
+    standIn.next = { google: googlePerson("Nia", email) };
+    await page.locator('[data-door="google"]').click();
+  },
+  async github(page, email) {
+    standIn.next = { github: githubPerson(`nia-${randomBytes(3).toString("hex")}`, email) };
+    await page.locator('[data-door="github"]').click();
+  },
+};
+for (const [way, goIn] of Object.entries(WAYS_IN)) {
+  test(`who signs up with ${way} gets news if they ticked the box, and only then`, { skip: SKIP }, async (t) => {
+    for (const ticked of [true, false]) {
+      const email = addressOf(`news-${way}-${ticked}`);
+      const page = await open(t, "#/signup");
+      const sent = settingsSent(page);
+      await newsBox(page).waitFor();
+      if (ticked) await tick(page);
+      await goIn(page, email);
+      await at(page, "#/projects/new");
+      await page.waitForLoadState("networkidle");
+      const token = await tokenOf(page);
+      if (ticked) await waitForNews(token);
+      assert.deepEqual(sent, ticked ? [NEWS] : []);
+      assert.equal(await getsNews(token), ticked);
+      assert.equal((await me(page)).email, email);
+      assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    }
+  });
+}
+
+test("the box keeps its tick between password and code and after a sign-up that failed", { skip: SKIP }, async (t) => {
+  const { user } = await signUp("news-taken");
+  const page = await open(t, "#/signup");
+  const sent = settingsSent(page);
+  await newsBox(page).waitFor();
+  await tick(page);
+  for (const other of ["Use a password", "Use a code instead"]) {
+    await page.locator("[data-by]").click();
+    await page.getByRole("button", { name: other }).waitFor();
+    assert.equal(await newsBox(page).isChecked(), true);
+  }
+  await WAYS_IN.password(page, user.email);
+  await page.getByText("This email has an account. Log in instead.").waitFor();
+  assert.equal(await newsBox(page).isChecked(), true);
+
+  // the log-in has no such box, so the account that is there already stays as it is
+  await page.getByRole("link", { name: "Log in" }).click();
+  await page.locator('input[name="password"][autocomplete="current-password"]').fill(PASSWORD);
+  await page.locator('button[type="submit"]').click();
+  await at(page, "#/projects");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(sent, []);
+  assert.equal(await getsNews(await tokenOf(page)), false);
+});
+
+test("a tick that is taken back counts no more, also for a code that was asked for with it", { skip: SKIP }, async (t) => {
+  const email = addressOf("news-back");
+  const page = await open(t, "#/signup");
+  const sent = settingsSent(page);
+  await newsBox(page).waitFor();
+  await tick(page);
+  await page.locator("[data-by]").click();
+  await page.locator('input[name="email"]').fill(email);
+  await page.locator('button[type="submit"]').click();
+  await page.getByRole("button", { name: "Didn’t get it?" }).click();
+  await newsBox(page).waitFor();
+  assert.equal(await newsBox(page).isChecked(), true);
+  await tick(page);
+  assert.equal(await newsBox(page).isChecked(), false);
+  await page.reload();
+  await typeCode(page, codeIn((await waitForEmails(email, 1))[0]));
+  await at(page, "#/projects/new");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(sent, []);
+});
+
+test("a tick for one address does not count for the code of another", { skip: SKIP }, async (t) => {
+  const [ana, ben] = [addressOf("news-ana"), addressOf("news-ben")];
+  const page = await open(t, "#/signup");
+  const sent = settingsSent(page);
+  await newsBox(page).waitFor();
+  await page.locator("[data-by]").click();
+  await page.locator('input[name="email"]').fill(ana);
+  await page.locator('button[type="submit"]').click();
+  await page.getByRole("button", { name: "Didn’t get it?" }).click();
+  await page.locator('input[name="email"]').fill(ben);
+  await tick(page);
+  await page.reload();
+  // it waits for the code of the first address, and going back shows that one, with an empty box
+  await page.getByRole("button", { name: "Didn’t get it?" }).click();
+  await newsBox(page).waitFor();
+  assert.deepEqual([await page.locator('input[name="email"]').inputValue(), await newsBox(page).isChecked()], [ana, false]);
+  // the same address in other letters is the same one
+  await page.locator('input[name="email"]').fill(ana.toUpperCase());
+  await tick(page);
+  await page.reload();
+  await page.getByRole("button", { name: "Didn’t get it?" }).click();
+  await newsBox(page).waitFor();
+  assert.equal(await newsBox(page).isChecked(), true);
+  await tick(page);
+  await page.reload();
+  await typeCode(page, codeIn((await waitForEmails(ana, 1))[0]));
+  await at(page, "#/projects/new");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(sent, []);
+});
+
+test("an account that is there already gets news when its person asks, and else keeps what it has", { skip: SKIP }, async (t) => {
+  // Google joins the account of the address after a log-in, and the page is left right after that
+  const { user } = await signUp("news-join");
+  standIn.next = { google: googlePerson("Join", user.email) };
+  const page = await open(t, "#/signup");
+  const sent = settingsSent(page);
+  await newsBox(page).waitFor();
+  await tick(page);
+  await page.locator('[data-door="google"]').click();
+  await page.getByRole("heading", { name: "You’re here already." }).waitFor();
+  assert.equal(await page.locator("[data-news]").count(), 0);
+  await page.locator('input[name="password"]').fill(PASSWORD);
+  await page.locator('button[type="submit"]').click();
+  await page.getByText("Google connected").waitFor();
+  const token = await tokenOf(page);
+  assert.equal(await waitForNews(token), true);
+  assert.deepEqual(sent, [NEWS]);
+
+  // in again from the sign-up form, with the box left empty
+  const again = await open(t, "#/signup");
+  const sentAgain = settingsSent(again);
+  await newsBox(again).waitFor();
+  await again.locator('[data-door="google"]').click();
+  await at(again, "#/projects");
+  await again.waitForLoadState("networkidle");
+  assert.deepEqual(sentAgain, []);
+  assert.equal(await getsNews(token), true);
+});
+
+test("a tick goes with its address to the log-in, and no further", { skip: SKIP }, async (t) => {
+  // from the sign-up form to "You're here already" for the account of `email`
+  const joining = async (email) => {
+    standIn.next = { google: googlePerson("Go", email) };
+    const page = await open(t, "#/signup");
+    const sent = settingsSent(page);
+    await newsBox(page).waitFor();
+    await tick(page);
+    await page.locator('[data-door="google"]').click();
+    await page.getByRole("heading", { name: "You’re here already." }).waitFor();
+    return { page, sent };
+  };
+  const [{ user }, { user: other }] = [await signUp("news-mine"), await signUp("news-other")];
+  d1(`UPDATE users SET email_confirmed_at = created_at WHERE id = '${user.id}'`);
+
+  // whoever logs in to another account there ticked nothing for that one
+  const a = await joining(user.email);
+  await a.page.locator('input[name="email"]').fill(other.email);
+  await a.page.locator('input[name="password"]').fill(PASSWORD);
+  await a.page.locator('button[type="submit"]').click();
+  await at(a.page, "#/sign-in");
+  await a.page.waitForLoadState("networkidle");
+  assert.equal((await me(a.page)).email, other.email);
+  assert.deepEqual(a.sent, []);
+
+  // with a code, for which a phone may load the page anew
+  const b = await joining(user.email);
+  await b.page.locator("[data-by]").click();
+  await b.page.locator('button[type="submit"]').click();
+  const [sent] = await waitForEmails(user.email, 1);
+  await b.page.getByRole("heading", { name: "Check your email." }).waitFor();
+  await b.page.goto(`${BASE}/#/login`);
+  await b.page.reload();
+  await typeCode(b.page, codeIn(sent));
+  await at(b.page, "#/projects");
+  assert.equal(await waitForNews(await tokenOf(b.page)), true);
+  assert.deepEqual(b.sent, [NEWS]);
+
+  // the next person at the same form finds the box empty
+  const page = await open(t, "#/signup");
+  await newsBox(page).waitFor();
+  await tick(page);
+  await page.getByRole("link", { name: "Log in" }).click();
+  await page.locator("[data-forgot]").waitFor();
+  await page.getByRole("link", { name: "New here" }).click();
+  await newsBox(page).waitFor();
+  assert.equal(await newsBox(page).isChecked(), false);
+});
+
+test("a sign-up waits for no answer about news, and does not fail with it", { skip: SKIP }, async (t) => {
+  const answers = {
+    never: [() => {}, 1],
+    // tried once more, and then left
+    broken: [(route) => route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } }), 2],
+  };
+  for (const [name, [answer, times]] of Object.entries(answers)) {
+    const page = await open(t, "#/signup");
+    await page.route(`**${SETTINGS}`, (route) => (route.request().method() === "PATCH" ? answer(route) : route.continue()));
+    const sent = settingsSent(page);
+    await newsBox(page).waitFor();
+    await tick(page);
+    await WAYS_IN.password(page, addressOf(`news-${name}`));
+    await at(page, "#/projects/new");
+    await page.getByRole("heading", { level: 1 }).waitFor();
+    if (times > 1) await page.waitForLoadState("networkidle");
+    assert.deepEqual(sent, Array(times).fill(NEWS), name);
+    assert.equal(await page.locator(".toast").count(), 0, name);
+  }
+});

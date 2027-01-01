@@ -103,6 +103,18 @@ test("the support page has the address and the status page of the instance, or s
   for (const foot of [...ends(owner(null, null)), ...ends(owner(null, undefined))]) assert.ok(!foot.includes("Status"));
 });
 
+test("the privacy policy tells of the emails for people who are new where the instance sends any", async () => {
+  const silent = { SITE_OPERATOR: "Ana Example", SITE_URL: NOW };
+  const writes = { ...silent, EMAIL: { send() {} }, GUIDE_EMAIL_FROM: "hello@mail.locodeck.example.com", GUIDE_EMAILS_SINCE: "2026-12-01T00:00:00Z" };
+  const [without, page] = [await get("/privacy", silent), await get("/privacy", writes)];
+  for (const text of ["A few emails at the start.", "To run the service, send the emails named below", "1 January 2027", '"dateModified":"2027-01-01"']) {
+    assert.deepEqual([without.text.includes(text), page.text.includes(text)], [false, true], text);
+  }
+  // nothing changed for the others that day
+  for (const text of ["26 December 2026", '"dateModified":"2026-12-26"']) assert.ok(without.text.includes(text), text);
+  for (const [env, day] of [[silent, "2026-12-26"], [writes, "2027-01-01"]]) assert.ok((await get("/sitemap.xml", env)).text.includes(`/privacy</loc><lastmod>${day}<`), day);
+});
+
 test("an instance that does not say who runs it has none of the pages", async () => {
   for (const path of ["/pricing", "/terms", "/privacy"]) {
     const res = await get(path, {});

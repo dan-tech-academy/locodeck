@@ -3,6 +3,7 @@
 import { language, t } from "../../public/js/i18n.js";
 import { BASE, LANGUAGES } from "../../public/js/languages.js";
 import { hrefIn } from "../../public/js/site.js";
+import type { AuthConfig } from "../routes/auth.ts";
 import { APP_PAGES, appPage, homeMarkdown } from "./app-pages.ts";
 import { KIND_IDS, nameOf, type Library, type Page } from "./library.ts";
 import { withLinks } from "./markdown.ts";
@@ -12,8 +13,8 @@ import { addressOf, type Owner } from "./document.ts";
 export const robotsTxt = ({ origin }: Owner): string => `User-agent: *\nAllow: /\n\nSitemap: ${origin}/sitemap.xml\n`;
 
 // Every page in every language, each with the others beside it. English is the one for whoever reads none.
-export function sitemapXml(library: Library, owner: Owner): string {
-  const entries = [...APP_PAGES.map((path) => [path, appPage(path).updated]), ...library.pages.map((page) => [page.path, page.updated])];
+export function sitemapXml(library: Library, owner: Owner, config: AuthConfig): string {
+  const entries = [...APP_PAGES.map((path) => [path, appPage(path, config).updated]), ...library.pages.map((page) => [page.path, page.updated])];
   const tags = Object.keys(LANGUAGES);
   const alternates = (path: string) => [...tags.map((tag) => [tag, tag]), ["x-default", BASE]].map(([name, tag]) => `<xhtml:link rel="alternate" hreflang="${name}" href="${addressOf(path, owner, tag)}"/>`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?>
