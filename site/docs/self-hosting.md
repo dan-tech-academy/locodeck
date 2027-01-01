@@ -178,13 +178,13 @@ They go only to addresses that are [proven](/docs/comments#emails) or come from 
 | `GUIDE_EMAIL_NAME` | Your first name. The last email says "I'm … I make locodeck", and is not sent without it |
 | `SITE_URL` | The address of your instance, where the links lead |
 
-With the first two and `SITE_URL` they are on. Answers go to `SITE_CONTACT`. Sign-up then also asks, with a box nobody ticked, who wants news and offers. locodeck keeps the answer and sends neither: `news_at` in the table `notification_settings` says since when somebody wants them.
+With the first two and `SITE_URL` they are on. Answers go to `SITE_CONTACT` when that is an email address. Sign-up then also asks, with a box nobody ticked, who wants news and offers. locodeck keeps the answer and sends neither: `news_at` in the table `notification_settings` says since when somebody wants them.
 
 The privacy page says that you send these emails, see who is new and may write to them yourself.
 
 ### A summary each morning
 
-With `SUMMARY_TO`, an address of yours, you get an email at 01:00 UTC: how many people signed up, have a project, strings and a translation, came back another day and pay, and how many more than the day before. It names those who may be worth a personal email, by address and number of strings, each of them once: people with 300 strings or more, or with the address of a company. They have to have a proven address, get the emails above and not have turned them off. It never has a string in it.
+With `SUMMARY_TO`, an address of yours, you get an email at 01:00 UTC: how many people signed up, have a project, strings and a translation, came back 12 hours after sign-up or later, and pay, and how many more than the day before. It names those who may be worth a personal email, by address and number of strings, each of them once: people with 300 strings or more, or with the address of a company. They have to have a proven address, get the emails above and not have turned them off. It never has a string in it.
 
 `SUMMARY_LANGUAGE`, such as `vi`, is its language, and `SUMMARY_WITHOUT` has the IDs of accounts that do not count, such as your own, with commas between.
 

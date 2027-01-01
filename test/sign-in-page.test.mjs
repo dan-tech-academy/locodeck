@@ -492,6 +492,29 @@ test("a tick that is taken back counts no more, also for a code that was asked f
   assert.deepEqual(sent, []);
 });
 
+test("a tick for one address does not count for the code of another", { skip: SKIP }, async (t) => {
+  const [ana, ben] = [addressOf("news-ana"), addressOf("news-ben")];
+  const page = await open(t, "#/signup");
+  const sent = settingsSent(page);
+  await newsBox(page).waitFor();
+  await page.locator("[data-by]").click();
+  await page.locator('input[name="email"]').fill(ana);
+  await page.locator('button[type="submit"]').click();
+  await page.getByRole("button", { name: "Didn’t get it?" }).click();
+  await page.locator('input[name="email"]').fill(ben);
+  await tick(page);
+  await page.reload();
+  // it waits for the code of the first address, and going back shows that one, with an empty box
+  await page.getByRole("button", { name: "Didn’t get it?" }).click();
+  await newsBox(page).waitFor();
+  assert.deepEqual([await page.locator('input[name="email"]').inputValue(), await newsBox(page).isChecked()], [ana, false]);
+  await page.reload();
+  await typeCode(page, codeIn((await waitForEmails(ana, 1))[0]));
+  await at(page, "#/projects/new");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(sent, []);
+});
+
 test("an account that is there already gets news when its person asks, and else keeps what it has", { skip: SKIP }, async (t) => {
   // Google joins the account of the address after a log-in, and the page is left right after that
   const { user } = await signUp("news-join");

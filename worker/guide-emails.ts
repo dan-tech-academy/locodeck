@@ -11,10 +11,10 @@ import { languageEmail, mailer, sendEmail, sendingError, startEmail, stuckEmail,
 import { inLanguage } from "./i18n.ts";
 import { addToday, guideEmailLimit, recordWrites } from "./limits.ts";
 import { billingEnabled, creditsLeft, getAccountPlan } from "./plans.ts";
-import { siteOf, webAddress } from "./site.ts";
+import { webAddress } from "./site.ts";
 import { inList, raw, sql, type Sql } from "./sql.ts";
 import type { Bindings } from "./types.ts";
-import { isoAt, randomSecret } from "./util.ts";
+import { EMAIL_RE, isoAt, randomSecret } from "./util.ts";
 
 const TIME = /^\d{4}-\d{2}-\d{2}(t\d{2}:\d{2}(:\d{2}(\.\d+)?)?(z|[+-]\d{2}:\d{2}))?$/i;
 
@@ -35,7 +35,9 @@ export function guideMailer(env: Bindings): GuideMailer | null {
   const since = TIME.test(time) ? Date.parse(time) : NaN;
   const address = webAddress(env.SITE_URL);
   if (!mail || Number.isNaN(since) || address?.protocol !== "https:" || guideEmailLimit(env) === 0) return null;
-  return { ...mail, replyTo: siteOf(env)?.contact ?? undefined, since: isoAt(since), origin: address.origin };
+  // where to reach whoever runs the instance may also be a page, which no answer can go to
+  const contact = String(env.SITE_CONTACT ?? "").trim();
+  return { ...mail, replyTo: EMAIL_RE.test(contact) ? contact : undefined, since: isoAt(since), origin: address.origin };
 }
 
 /**
@@ -62,8 +64,9 @@ const TRIES = 24;
 type Kind = "start" | "language" | "stuck";
 type Due = { id: string; kind: Kind };
 
-// Whether the project `p` has a translation, in the trash or not.
-const translated = raw(`(EXISTS (SELECT 1 FROM languages l JOIN translations t ON t.language_id = l.id AND t.text <> ''
+// Whether the project `p` has a translation, in the trash or not. One that was emptied has its text in the history.
+const translated = raw(`(EXISTS (SELECT 1 FROM languages l JOIN translations t ON t.language_id = l.id
+      AND (t.text <> '' OR EXISTS (SELECT 1 FROM translation_history h WHERE h.translation_id = t.id AND (h.new_text <> '' OR h.old_text <> '')))
     WHERE l.project_id = p.id AND l.is_base = 0)
   OR EXISTS (SELECT 1 FROM trashed_keys k JOIN trashed_translations t ON t.key_id = k.id AND t.text <> ''
     JOIN languages l ON l.id = t.language_id AND l.is_base = 0 WHERE k.project_id = p.id))`);

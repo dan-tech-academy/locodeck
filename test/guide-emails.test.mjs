@@ -14,6 +14,7 @@ const { sendSummary } = NO_SQLITE ? {} : await import("../worker/summary.ts");
 const { notificationRoutes } = NO_SQLITE ? {} : await import("../worker/routes/notifications.ts");
 const { forgetNotificationsOf } = NO_SQLITE ? {} : await import("../worker/notifications.ts");
 const { deleteProjects, deleteTrashed, emptyTrash } = NO_SQLITE ? {} : await import("../worker/deletion.ts");
+const { bulkRoutes } = NO_SQLITE ? {} : await import("../worker/routes/bulk.ts");
 const { catalogRoutes } = NO_SQLITE ? {} : await import("../worker/routes/catalog.ts");
 
 const SINCE = Date.parse("2027-01-04T00:00:00Z");
@@ -196,6 +197,19 @@ test("what the emails say, and where they lead", { skip: NO_SQLITE }, async () =
   assert.match(to("cam").text, /^Chào bạn, mình là Kim, người làm locodeck\.\n\nBạn kẹt ở đâu, [^\n]+\n\nĐây là email cuối về việc này\.\n\nTắt email hướng dẫn:\nhttps:\S+\n$/);
 });
 
+test("answers go to the contact, unless that is no address", { skip: NO_SQLITE }, async () => {
+  for (const [vars, to] of [
+    [{ SITE_OPERATOR: undefined }, "hello@locodeck.example.com"],
+    [{ SITE_CONTACT: "https://locodeck.example.com/contact" }, undefined],
+    [{ SITE_CONTACT: undefined }, undefined],
+  ]) {
+    const { sent, join, at } = instance(vars);
+    join("ana");
+    assert.equal(await at(DAY), 1);
+    assert.equal(sent[0].replyTo, to);
+  }
+});
+
 test("what a language costs, where credits are sold", { skip: NO_SQLITE }, async () => {
   const { sent, join, project, strings, at } = instance(BILLING);
   strings(project(join("ana"), SINCE, { slug: "small" }), 1, SINCE, 7);
@@ -266,6 +280,12 @@ test("a translation ends them, also when it is gone", { skip: NO_SQLITE }, async
     "the language": async ({ env }) => {
       const ana = { type: "user", userId: "ana", tokenId: "t" };
       const res = await mounted("/v1/projects", catalogRoutes, ana).request("/v1/projects/ana-app/languages/vi", { method: "DELETE" }, env);
+      assert.equal(res.status, 200, await res.text());
+    },
+    "the text, emptied with many others": async ({ env }) => {
+      const ana = { type: "user", userId: "ana", tokenId: "t" };
+      const body = JSON.stringify({ action: "clear", filter: {}, languages: ["vi"] });
+      const res = await mounted("/v1/projects", bulkRoutes, ana).request("/v1/projects/ana-app/bulk", { method: "POST", body, headers: { "content-type": "application/json" } }, env, { waitUntil() {}, passThroughOnException() {} });
       assert.equal(res.status, 200, await res.text());
     },
     "the text, seen by a run of the job": async ({ at, run }) => {

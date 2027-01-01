@@ -33,6 +33,7 @@ function isCompany(email: string): boolean {
 type Totals = { signedUp: number; withProject: number; withStrings: number; withTranslation: number; returned: number; withPlan: number };
 type Person = { id: string; email: string; strings: number };
 
+// Nothing says in which time zone somebody is, so whoever used locodeck 12 hours after sign-up or later came back.
 const countPeople = (without: Sql, since: string): Sql => sql`SELECT COUNT(*) AS signedUp,
     COALESCE(SUM(EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id)), 0) AS withProject,
     COALESCE(SUM(EXISTS (SELECT 1 FROM projects p JOIN keys k ON k.project_id = p.id WHERE p.owner_id = u.id)), 0) AS withStrings,

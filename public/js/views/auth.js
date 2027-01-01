@@ -13,7 +13,7 @@ import { html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { enter, replace, shake } from "../ui/motion.js";
 import { errorBox, refuse, setBusy, showErrorBox } from "../ui/widgets.js";
-import { askForCode, codeStep, forgetCode, keepWithCode, keptCode } from "./email-code.js";
+import { askForCode, codeStep, forgetCode, keepCode, keptCode } from "./email-code.js";
 
 export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 export const MIN_PASSWORD = 8;
@@ -230,12 +230,16 @@ export function authForm(container, { mode = "login", title = "", next = current
       },
       { signal: now },
     );
-    const keepNews = () => keepWithCode(mode, { news: typed.news });
+    // A code from before may still be the one that is typed in. A tick is for the address beside it only, and one
+    // taken back counts for no address.
+    const keepNews = (address = typed.email) => {
+      const asked = keptCode(mode);
+      if (asked && (!typed.news || asked.email === address)) keepCode({ ...asked, news: typed.news });
+    };
     box?.addEventListener(
       "change",
       (e) => {
         typed.news = e.target.checked;
-        // a code from before may still be the one that is typed in
         keepNews();
       },
       { signal: now },
@@ -275,7 +279,7 @@ export function authForm(container, { mode = "login", title = "", next = current
           sent = true;
           if (byCode) {
             const asked = await askForCode(isNew ? { ...body, signup: true } : body, mode);
-            keepNews();
+            keepNews(body.email);
             if (!now.aborted) waitForCode(asked);
             return;
           }
@@ -311,7 +315,8 @@ export function authForm(container, { mode = "login", title = "", next = current
   // not the code of someone else, when this form is for one person
   const asked = keptCode(mode);
   if (asked && (!typed.email || typed.email === asked.email)) {
-    // a page that was loaded anew has it only there
+    // a page that was loaded anew has both only there
+    typed.email = asked.email;
     typed.news ||= asked.news === true;
     waitForCode(asked);
   } else drawForm();
