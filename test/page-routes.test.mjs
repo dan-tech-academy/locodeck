@@ -107,9 +107,11 @@ test("the privacy policy tells of the emails for people who are new where the in
   const silent = { SITE_OPERATOR: "Ana Example", SITE_URL: NOW };
   const writes = { ...silent, EMAIL: { send() {} }, GUIDE_EMAIL_FROM: "hello@mail.locodeck.example.com", GUIDE_EMAILS_SINCE: "2026-12-01T00:00:00Z" };
   const [without, page] = [await get("/privacy", silent), await get("/privacy", writes)];
-  for (const text of ["A few emails at the start.", "To run the service, send the emails named below"]) {
+  for (const text of ["A few emails at the start.", "To run the service, send the emails named below", "1 January 2027", '"dateModified":"2027-01-01"']) {
     assert.deepEqual([without.text.includes(text), page.text.includes(text)], [false, true], text);
   }
+  // nothing changed for the others that day
+  for (const text of ["26 December 2026", '"dateModified":"2026-12-26"']) assert.ok(without.text.includes(text), text);
 });
 
 test("an instance that does not say who runs it has none of the pages", async () => {

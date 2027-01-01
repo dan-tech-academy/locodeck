@@ -128,7 +128,12 @@ passwordRoutes.post("/reset", async (c) => {
     .first<{ id: string; email: string; name: string }>();
   if (!user) throw linkExpired();
   const passwordHash = await hashPassword(password);
-  const [changed] = await db.batch([
+  const [, changed] = await db.batch([
+    // Until now nobody had shown that the address is theirs, so somebody else may have asked for news. Google or
+    // GitHub showed it for an account without a password.
+    db
+      .prepare(`UPDATE notification_settings SET news_at = NULL WHERE user_id = (SELECT id FROM users WHERE id = ${LINK_OWNER} AND email_confirmed_at IS NULL AND password_hash <> '')`)
+      .bind(hash, now),
     // the link came by email, so whoever has it reads the mail of this address
     db.prepare(`UPDATE users SET password_hash = ?3, email_confirmed_at = ?2 WHERE id = ${LINK_OWNER}`).bind(hash, now, passwordHash),
     ...endAccess(db, LINK_OWNER, hash, now),

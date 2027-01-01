@@ -48,6 +48,9 @@ function expectError(res, status, code, what = "") {
 }
 
 const addressOf = (name) => `sign-in-${name}-${RUN}@example.com`;
+const SETTINGS = "/v1/notifications/settings";
+const wantNews = (token) => call("PATCH", SETTINGS, { token, body: { email: { news: true } } });
+const getsNews = async (token) => expectStatus(await get(SETTINGS, token), 200).email.news;
 const works = async (token) => (await get("/v1/me", token)).status === 200;
 
 async function passwordUser(name) {
@@ -116,6 +119,7 @@ test("asking for a code answers the same for every address, and only an account'
 
 test("the first code asks about the other ways in; keeping them keeps the password", { skip: SKIP }, async () => {
   const user = await passwordUser("keeper");
+  expectStatus(await wantNews(user.token), 200);
   const { request, code } = await newCode(user.email);
   const question = expectError(await verify(request, code), 409, "confirm_access");
   assert.equal(question.details.password, true);
@@ -130,6 +134,7 @@ test("the first code asks about the other ways in; keeping them keeps the passwo
   assert.equal(session.created, false);
   assert.ok((await works(session.token)) && (await works(user.token)));
   expectStatus(await logIn(user.email), 200, "the password stays");
+  assert.equal(await getsNews(session.token), true, "and so does what its person asked for");
   expectError(await verify(request, code, { other_access: "keep" }), 410, "expired", "a code works once");
 
   // from now on the address is proved
@@ -144,6 +149,7 @@ test("someone who waited in an account with another person's address is out once
   const verifier = newVerifier();
   expectStatus(await post("/v1/auth/methods/github", grant("github", mallory, verifier), squatter.token), 200);
   const script = expectStatus(await post("/v1/auth/tokens", { name: "script" }, squatter.token), 201).token;
+  expectStatus(await wantNews(squatter.token), 200);
 
   // the owner of the address comes with Google, which joins nothing
   const google = googlePerson("Victim", squatter.email);
@@ -160,6 +166,7 @@ test("someone who waited in an account with another person's address is out once
   assert.ok(await works(token));
   for (const old of [squatter.token, script]) assert.equal(await works(old), false);
   expectError(await logIn(squatter.email), 401, "unauthorized");
+  assert.equal(await getsNews(token), false, "nobody gets news that somebody else asked for");
   assert.equal(expectStatus(await signIn("github", mallory), 200).created, true, "GitHub now makes an account of its own");
   const methods = expectStatus(await get("/v1/auth/methods", token), 200);
   assert.deepEqual(methods, { email: squatter.email, password: false, email_code: true, providers: [], can_connect: true });
@@ -482,6 +489,7 @@ test("a password reset disconnects every provider, and proves the address", { sk
   const user = await passwordUser("reset");
   const github = githubPerson("reset-me", addressOf("reset-github"));
   expectStatus(await post("/v1/auth/methods/github", grant("github", github), user.token), 200);
+  expectStatus(await wantNews(user.token), 200);
   const linkFor = async () => {
     const before = emailsTo(user.email).length;
     expectStatus(await post("/v1/auth/password/forgot", { email: user.email }), 200);
@@ -489,17 +497,20 @@ test("a password reset disconnects every provider, and proves the address", { sk
   };
   const { token } = expectStatus(await post("/v1/auth/password/reset", { token: await linkFor(), password: "new-password-1" }), 200);
   assert.deepEqual(expectStatus(await get("/v1/auth/methods", token), 200).providers, []);
+  assert.equal(await getsNews(token), false, "nobody had shown that the address is theirs");
   assert.equal(expectStatus(await signIn("github", github), 200).created, true);
   const { request, code } = await newCode(user.email);
   expectStatus(await verify(request, code), 200, "no question");
 });
 
 test("an account without a password gets one from a reset link", { skip: SKIP }, async () => {
-  const { user } = expectStatus(await signIn("google", googlePerson("Later", addressOf("later"))), 200);
+  const { user, token: before } = expectStatus(await signIn("google", googlePerson("Later", addressOf("later"))), 200);
+  expectStatus(await wantNews(before), 200);
   expectStatus(await post("/v1/auth/password/forgot", { email: user.email }), 200);
   const token = /token=([\w-]+)/.exec((await waitForEmails(user.email, 1))[0].text)[1];
   expectStatus(await post("/v1/auth/password/reset", { token, password: "first-password" }), 200);
-  expectStatus(await logIn(user.email, "first-password"), 200);
+  const session = expectStatus(await logIn(user.email, "first-password"), 200);
+  assert.equal(await getsNews(session.token), true, "Google vouched for the address, so its person asked");
 });
 
 // ---------- deleting the account ----------

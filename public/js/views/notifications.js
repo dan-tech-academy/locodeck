@@ -27,14 +27,14 @@ const GUIDES = [
 
 /**
  * Why no email about comments comes, and what helps; nothing while they do come. Either way proves the address. Where
- * other emails have switches beside it, it says which ones it means.
+ * other emails have switches beside it, some of them may come already.
  */
 export function emailHint(status, { email = "", email_code: code = false, guide_emails: guides = false } = {}) {
   if (status === "unavailable") return t(guides ? "notices.comments.noEmails" : "notices.noEmails");
   if (status !== "unconfirmed") return "";
-  if (!code) return t(guides ? "notices.comments.byPassword" : "notices.byPassword");
-  if (!email) return t(guides ? "notices.comments.byCodeToYou" : "notices.byCodeToYou");
-  return t(guides ? "notices.comments.byCode" : "notices.byCode", { email });
+  if (!code) return t(guides ? "notices.all.byPassword" : "notices.byPassword");
+  if (!email) return t(guides ? "notices.all.byCodeToYou" : "notices.byCodeToYou");
+  return t(guides ? "notices.all.byCode" : "notices.byCode", { email });
 }
 
 const flip = ({ label, checked, attrs, note = "" }) =>

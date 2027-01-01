@@ -27,11 +27,11 @@ test("the settings say why no email comes, and what helps on this server", () =>
   assert.equal(emailHint("unconfirmed", { email: "a@b.example", email_code: true }), "To get them, log in once with a code sent to a@b.example.");
   assert.equal(emailHint("unconfirmed", { email: "a@b.example", email_code: false }), "To get them, set a new password by email.");
   assert.match(emailHint("unavailable"), /^No emails are sent from here/);
-  // where other emails have switches beside it, it names the ones it is about
+  // where other emails have switches beside it, some may come already
   const others = { email: "a@b.example", guide_emails: true };
   assert.equal(emailHint("on", { ...others, email_code: true }), "");
-  assert.equal(emailHint("unconfirmed", { ...others, email_code: true }), "For emails about comments, log in once with a code sent to a@b.example.");
-  assert.equal(emailHint("unconfirmed", { ...others, email_code: false }), "For emails about comments, set a new password by email.");
+  assert.equal(emailHint("unconfirmed", { ...others, email_code: true }), "To get all of them, log in once with a code sent to a@b.example.");
+  assert.equal(emailHint("unconfirmed", { ...others, email_code: false }), "To get all of them, set a new password by email.");
   assert.match(emailHint("unavailable", others), /^No emails about comments are sent from here/);
 });
 
@@ -354,7 +354,7 @@ test("somebody chooses which emails come and which projects tell of anything", {
 
   status = "unconfirmed";
   await s.page.reload();
-  await s.page.locator(".told__hint").getByText("For emails about comments").waitFor();
+  await s.page.locator(".told__hint").getByText("To get all of them").waitFor();
   assert.equal(await named.count(), 1);
   assert.equal(await emails.count(), 4);
   // without emails about comments the others keep their switches

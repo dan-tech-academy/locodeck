@@ -508,6 +508,14 @@ test("a tick for one address does not count for the code of another", { skip: SK
   await page.getByRole("button", { name: "Didn’t get it?" }).click();
   await newsBox(page).waitFor();
   assert.deepEqual([await page.locator('input[name="email"]').inputValue(), await newsBox(page).isChecked()], [ana, false]);
+  // the same address in other letters is the same one
+  await page.locator('input[name="email"]').fill(ana.toUpperCase());
+  await tick(page);
+  await page.reload();
+  await page.getByRole("button", { name: "Didn’t get it?" }).click();
+  await newsBox(page).waitFor();
+  assert.equal(await newsBox(page).isChecked(), true);
+  await tick(page);
   await page.reload();
   await typeCode(page, codeIn((await waitForEmails(ana, 1))[0]));
   await at(page, "#/projects/new");
@@ -544,12 +552,62 @@ test("an account that is there already gets news when its person asks, and else 
   assert.equal(await getsNews(token), true);
 });
 
+test("a tick goes with its address to the log-in, and no further", { skip: SKIP }, async (t) => {
+  // from the sign-up form to "You're here already" for the account of `email`
+  const joining = async (email) => {
+    standIn.next = { google: googlePerson("Go", email) };
+    const page = await open(t, "#/signup");
+    const sent = settingsSent(page);
+    await newsBox(page).waitFor();
+    await tick(page);
+    await page.locator('[data-door="google"]').click();
+    await page.getByRole("heading", { name: "You’re here already." }).waitFor();
+    return { page, sent };
+  };
+  const [{ user }, { user: other }] = [await signUp("news-mine"), await signUp("news-other")];
+  d1(`UPDATE users SET email_confirmed_at = created_at WHERE id = '${user.id}'`);
+
+  // whoever logs in to another account there ticked nothing for that one
+  const a = await joining(user.email);
+  await a.page.locator('input[name="email"]').fill(other.email);
+  await a.page.locator('input[name="password"]').fill(PASSWORD);
+  await a.page.locator('button[type="submit"]').click();
+  await at(a.page, "#/sign-in");
+  await a.page.waitForLoadState("networkidle");
+  assert.equal((await me(a.page)).email, other.email);
+  assert.deepEqual(a.sent, []);
+
+  // with a code, for which a phone may load the page anew
+  const b = await joining(user.email);
+  await b.page.locator("[data-by]").click();
+  await b.page.locator('button[type="submit"]').click();
+  const [sent] = await waitForEmails(user.email, 1);
+  await b.page.getByRole("heading", { name: "Check your email." }).waitFor();
+  await b.page.goto(`${BASE}/#/login`);
+  await b.page.reload();
+  await typeCode(b.page, codeIn(sent));
+  await at(b.page, "#/projects");
+  assert.equal(await waitForNews(await tokenOf(b.page)), true);
+  assert.deepEqual(b.sent, [NEWS]);
+
+  // the next person at the same form finds the box empty
+  const page = await open(t, "#/signup");
+  await newsBox(page).waitFor();
+  await tick(page);
+  await page.getByRole("link", { name: "Log in" }).click();
+  await page.locator("[data-forgot]").waitFor();
+  await page.getByRole("link", { name: "New here" }).click();
+  await newsBox(page).waitFor();
+  assert.equal(await newsBox(page).isChecked(), false);
+});
+
 test("a sign-up waits for no answer about news, and does not fail with it", { skip: SKIP }, async (t) => {
   const answers = {
-    never: () => {},
-    broken: (route) => route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } }),
+    never: [() => {}, 1],
+    // tried once more, and then left
+    broken: [(route) => route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } }), 2],
   };
-  for (const [name, answer] of Object.entries(answers)) {
+  for (const [name, [answer, times]] of Object.entries(answers)) {
     const page = await open(t, "#/signup");
     await page.route(`**${SETTINGS}`, (route) => (route.request().method() === "PATCH" ? answer(route) : route.continue()));
     const sent = settingsSent(page);
@@ -558,7 +616,8 @@ test("a sign-up waits for no answer about news, and does not fail with it", { sk
     await WAYS_IN.password(page, addressOf(`news-${name}`));
     await at(page, "#/projects/new");
     await page.getByRole("heading", { level: 1 }).waitFor();
-    assert.deepEqual(sent, [NEWS], name);
+    if (times > 1) await page.waitForLoadState("networkidle");
+    assert.deepEqual(sent, Array(times).fill(NEWS), name);
     assert.equal(await page.locator(".toast").count(), 0, name);
   }
 });

@@ -10,9 +10,9 @@ import { icon } from "../ui/icons.js";
 import { enter, retell } from "../ui/motion.js";
 import { wave } from "../ui/look.js";
 
-// the day each was last changed, as the sitemap writes it
-export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2027-01-01" };
-const dayOf = (path) => formatter(Intl.DateTimeFormat, dateLocale(), { dateStyle: "long", timeZone: "UTC" }).format(new Date(LEGAL_UPDATED[path]));
+/** The day each was last changed, as the sitemap writes it. The last change is for instances that write to new people. */
+export const legalUpdated = (path, { guide_emails: guides = true } = {}) => (path === "/terms" ? "2026-12-22" : guides ? "2027-01-01" : "2026-12-26");
+const dayOf = (path, ways) => formatter(Intl.DateTimeFormat, dateLocale(), { dateStyle: "long", timeZone: "UTC" }).format(new Date(legalUpdated(path, ways)));
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, t("legal.gap.contact")));
@@ -125,7 +125,7 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
       ${clause({ span: doors ? last : 6, big: false, palette: "coral", shape: mark("gem", "search"), title: t("privacy.views.title"), body: html`<p>${t("privacy.views.text")}</p>` })}
       ${clause({ span: last, big: false, palette: "violet", shape: mark("clover", "mail"), title: t("privacy.comments.title"), body: html`<p>${t("privacy.comments.text")} ${ways.email_code ? t("privacy.comments.toldByEmail") : t("privacy.comments.told")}</p>` })}
       ${guides ? clause({ span: last, big: false, palette: "pink", shape: mark("flower", "send"), title: t("privacy.guides.title"), body: html`<p>${t("privacy.guides.text")}</p>` }) : ""}
-      ${clause({ span: last, title: t("legal.runner.title"), body: html`<p>${runBy(site)}<br>${dayOf("/privacy")}</p>` })}
+      ${clause({ span: last, title: t("legal.runner.title"), body: html`<p>${runBy(site)}<br>${dayOf("/privacy", { guide_emails: guides })}</p>` })}
     </div>`;
 }
 

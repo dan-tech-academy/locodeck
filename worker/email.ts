@@ -31,7 +31,7 @@ export async function sendEmail(mail: Mailer, to: string, email: Email): Promise
 }
 
 // Errors that are not about who gets the email and say that Cloudflare did not take it, so that it can be sent
-// again. After any other, such as a connection that broke, it may be on its way.
+// again (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-codes).
 const NOT_TAKEN = new Set([
   "E_RATE_LIMIT_EXCEEDED",
   "E_DAILY_LIMIT_EXCEEDED",
@@ -41,10 +41,15 @@ const NOT_TAKEN = new Set([
   "E_SENDER_DOMAIN_NOT_CONFIGURED",
   "E_ACCOUNT_SUSPENDED",
 ]);
-/** What to note of an error of sendEmail, never an address, and whether the email surely did not go out. */
-export function sendingError(e: unknown): { code: string; notTaken: boolean } {
+// Cloudflare names these for what went wrong on its own side or on the way, so the email may have gone out.
+const MAY_BE_OUT = new Set(["E_INTERNAL_SERVER_ERROR", "E_DELIVERY_FAILED"]);
+/**
+ * What to note of an error of sendEmail, never an address. `refused` is whether the email surely did not go out,
+ * and `notTaken` whether that is also not about its words or who gets it, so that the same one may pass later.
+ */
+export function sendingError(e: unknown): { code: string; refused: boolean; notTaken: boolean } {
   const code = e !== null && typeof e === "object" && "code" in e ? String(e.code) : e instanceof Error ? e.name : "unknown";
-  return { code, notTaken: NOT_TAKEN.has(code) };
+  return { code, refused: code.startsWith("E_") && !MAY_BE_OUT.has(code), notTaken: NOT_TAKEN.has(code) };
 }
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);

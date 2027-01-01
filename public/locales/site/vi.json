@@ -163,7 +163,7 @@
   "privacy.gone.projects": "Project và mọi thứ trong đó",
   "privacy.gone.title": "Hết hạn là xóa.",
   "privacy.gone.yours": "tùy bạn",
-  "privacy.guides.text": "Người mới nhận tối đa 3 email hướng dẫn, dựa vào việc họ đã có project, chuỗi và bản dịch hay chưa. Email nào cũng có link tắt. Người vận hành locodeck xem được ai mới đăng ký và có thể tự viết cho bạn. Tin mới và ưu đãi chỉ gửi cho ai đã chọn nhận.",
+  "privacy.guides.text": "Người mới nhận tối đa 3 email hướng dẫn, dựa vào việc họ đã có project, chuỗi và bản dịch hay chưa. Email nào cũng có link tắt. Người vận hành locodeck xem được ai đã đăng ký và có bao nhiêu chuỗi, và có thể tự viết cho bạn. Tin mới và ưu đãi chỉ gửi cho ai đã chọn nhận.",
   "privacy.guides.title": "Vài email lúc đầu.",
   "privacy.note.cloudflare": "Host locodeck, gửi email của locodeck, đếm lượt xem trang và chạy phần AI dịch. Nội dung của bạn không được dùng để huấn luyện AI này.",
   "privacy.note.loco": "Để vận hành dịch vụ và biết trang nào được đọc, ngoài ra không để làm gì khác.",

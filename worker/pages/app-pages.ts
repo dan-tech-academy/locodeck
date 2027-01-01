@@ -4,7 +4,7 @@ import "../i18n.ts";
 import { language, numberLocale, t } from "../../public/js/i18n.js";
 import { hrefIn } from "../../public/js/site.js";
 import { homeFaq, landingPage } from "../../public/js/views/landing.js";
-import { LEGAL_UPDATED, legalPage } from "../../public/js/views/legal.js";
+import { legalPage, legalUpdated } from "../../public/js/views/legal.js";
 import { pricingFaq, pricingPage } from "../../public/js/views/pricing.js";
 import { WELCOME_CREDITS, decimalAmount, priceLabel, priceList } from "../../public/js/plans.js";
 import type { AuthConfig } from "../routes/auth.ts";
@@ -26,11 +26,11 @@ const ENTRIES: Record<string, Entry> = {
   },
   "/terms": {
     path: "/terms",
-    updated: LEGAL_UPDATED["/terms"],
+    updated: legalUpdated("/terms"),
   },
   "/privacy": {
     path: "/privacy",
-    updated: LEGAL_UPDATED["/privacy"],
+    updated: legalUpdated("/privacy"),
   },
 };
 export const APP_PAGES = Object.keys(ENTRIES);
@@ -60,6 +60,7 @@ function offersOf(catalog: PlanCatalog | null): Offer[] {
 // handed to the browser, which then asks for it itself.
 export function appPageDocument(path: string, owner: Owner, config: AuthConfig, catalog: PlanCatalog | null = null): string {
   const entry = appPage(path);
+  if (path === "/privacy") entry.updated = legalUpdated(path, config);
   const { title, description } = entry;
   const data: object[] = [organization(owner), website(owner)];
   if (path === "/") {

@@ -103,13 +103,12 @@ export async function sendSummary(env: Bindings, now = Date.now()): Promise<bool
     await sendEmail(mail, to, email);
     return true;
   } catch (e) {
-    // the next try starts anew, unless this one may have gone out
-    if (!handedOver || sendingError(e).notTaken) {
-      await db.batch([
-        sql`DELETE FROM summary_people WHERE named_at = ${isoAt(now)} AND EXISTS (SELECT 1 FROM summaries WHERE ${mine})`.on(db),
-        sql`DELETE FROM summaries WHERE ${mine}`.on(db),
-      ]);
-    }
+    // The next try starts anew, unless this one may have gone out. The people in it are named again either way:
+    // twice is better than never.
+    await db.batch([
+      sql`DELETE FROM summary_people WHERE named_at = ${isoAt(now)} AND EXISTS (SELECT 1 FROM summaries WHERE ${mine})`.on(db),
+      ...(!handedOver || sendingError(e).refused ? [sql`DELETE FROM summaries WHERE ${mine}`.on(db)] : []),
+    ]);
     throw e;
   }
 }

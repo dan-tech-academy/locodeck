@@ -25,7 +25,7 @@ export async function doors() {
 export const providerName = (id) => ({ google: "Google", github: "GitHub" })[id] || t("door.other");
 
 // `purpose` is what coming back does: login, connect or delete (views/continue.js); `next` is where it
-// leads then. `email` is the account to suggest to Google, and `news` whether the account gets news then.
+// leads then. `email` is the account to suggest to Google, and `news` who gets news then (newsFor in session.js).
 export async function leaveFor(id, { purpose = "login", next = "", email = "", news = false } = {}) {
   const provider = (await doors()).find((p) => p.id === id);
   if (!provider) throw new Error(t("door.notHere", { name: providerName(id) }));

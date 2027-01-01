@@ -343,6 +343,12 @@ export function forgetPlaces() {
   localStorage.removeItem(COMMENTS_KEY);
 }
 
+/**
+ * Whether a tick for news is for the account of `address`. `news` is true from the sign-up form, whose person it is,
+ * and the one address it counts for once that form is gone.
+ */
+export const newsFor = (news, address) => news === true || (Boolean(news) && news.toLowerCase() === address.toLowerCase());
+
 // Signs in here with a new token. The one this browser had ends, since nobody holds it any more. `news` is whether
 // somebody ticked the box for it on the way in. Without that the account keeps what it has.
 export function startSession(token, { news = false } = {}) {
@@ -351,8 +357,10 @@ export function startSession(token, { news = false } = {}) {
   setToken(token);
   // what was chosen before signing in, also on a page that leads to no other one of the app
   if (isUntold()) tellLanguage(readerLanguage());
-  // nobody waits for it, and signing in goes on without it: the notification settings have the same switch
-  if (news) api("/v1/notifications/settings", { method: "PATCH", body: { email: { news: true } }, keepalive: true }).catch((err) => console.warn(err));
+  // Nobody waits for it, and signing in goes on without it: the notification settings have the same switch. It is
+  // tried twice, but never for somebody who signed in here meanwhile.
+  const ask = () => api("/v1/notifications/settings", { method: "PATCH", body: { email: { news: true } }, keepalive: true });
+  if (news) ask().catch((err) => (getToken() === token ? ask() : Promise.reject(err))).catch((err) => console.warn(err));
   if (before) fetch("/v1/auth/logout", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${before}` } }).catch(() => {});
 }
 

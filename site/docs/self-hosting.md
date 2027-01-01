@@ -178,9 +178,9 @@ They go only to addresses that are [proven](/docs/comments#emails) or come from 
 | `GUIDE_EMAIL_NAME` | Your first name. The last email says "I'm … I make locodeck", and is not sent without it |
 | `SITE_URL` | The address of your instance, where the links lead |
 
-With the first two and `SITE_URL` they are on. Answers go to `SITE_CONTACT` when that is an email address. Sign-up then also asks, with a box nobody ticked, who wants news and offers. locodeck keeps the answer and sends neither: `news_at` in the table `notification_settings` says since when somebody wants them.
+With the first two and `SITE_URL` they are on. Answers go to `SITE_CONTACT` when that is an email address. Sign-up then also asks, with a box nobody ticked, who wants news and offers. locodeck keeps the answer and sends neither: `news_at` in the table `notification_settings` says since when somebody wants them. Write to proven addresses only, since a sign-up with a password takes any address.
 
-The privacy page says that you send these emails, see who is new and may write to them yourself.
+The privacy page says that you send these emails, see who signed up and how many strings they have, and may write to them yourself.
 
 ### A summary each morning
 

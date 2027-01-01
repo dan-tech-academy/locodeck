@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { doorButton, doors, leaveBy } from "../providers.js";
 import { currentHash, navigate, safeNext } from "../router.js";
-import { getAuthConfig, startSession } from "../session.js";
+import { getAuthConfig, newsFor, startSession } from "../session.js";
 import { brand } from "../site.js";
 import { isDark } from "../theme.js";
 import { langLine } from "../ui/ask.js";
@@ -148,15 +148,16 @@ const newsBox = (on) =>
 
 // Draws the form into `container` and puts the cursor into it. `title` stands above it, unless the page
 // around it has one. `next` is where Google and GitHub lead afterwards, and `only` the ones of
-// them to offer, if not all. `news` is what was ticked before a log-in that a sign-up led to. `onSuccess` gets
-// the new session, which is stored by then.
+// them to offer, if not all. `news` is the address that gets news, when a sign-up with a tick led to this log-in.
+// `onSuccess` gets the new session, which is stored by then.
 export function authForm(container, { mode = "login", title = "", next = currentHash(), only = null, news = false, onSuccess, onName = null, signal }) {
   const isNew = mode === "signup";
   const heading = (text) => (title ? html`<h1 class="t-display">${text}</h1>` : html`<h2 class="t-head">${text}</h2>`);
-  // the log-in has no box, so a tick that the sign-up form still has is not meant for it
-  const wantsNews = () => (isNew ? typed.news : news);
+  // The log-in has no box. A tick of the sign-up form is not meant for it, nor for whoever signs up next.
+  if (!isNew) typed.news = false;
+  const ticked = () => (isNew ? typed.news : news);
   const done = (session) => {
-    startSession(session.token, { news: wantsNews() });
+    startSession(session.token, { news: newsFor(ticked(), session.user.email) });
     forgetCode();
     // the next person on this computer starts with an empty form
     Object.assign(typed, { email: "", byCode: false, news: false });
@@ -218,7 +219,7 @@ export function authForm(container, { mode = "login", title = "", next = current
       "click",
       (e) => {
         const door = e.target.closest("[data-door]");
-        if (door) leaveBy(door, { next, news: wantsNews() }, now).catch((err) => refuse(formError, err));
+        if (door) leaveBy(door, { next, news: ticked() }, now).catch((err) => refuse(formError, err));
       },
       { signal: now },
     );
@@ -234,7 +235,9 @@ export function authForm(container, { mode = "login", title = "", next = current
     // taken back counts for no address.
     const keepNews = (address = typed.email) => {
       const asked = keptCode(mode);
-      if (asked && (!typed.news || asked.email === address)) keepCode({ ...asked, news: typed.news });
+      if (!asked) return;
+      const wanted = newsFor(ticked(), asked.email);
+      if (!wanted || newsFor(address, asked.email)) keepCode({ ...asked, news: wanted });
     };
     box?.addEventListener(
       "change",
@@ -317,7 +320,8 @@ export function authForm(container, { mode = "login", title = "", next = current
   if (asked && (!typed.email || typed.email === asked.email)) {
     // a page that was loaded anew has both only there
     typed.email = asked.email;
-    typed.news ||= asked.news === true;
+    if (isNew) typed.news ||= asked.news === true;
+    else if (asked.news) news = asked.email;
     waitForCode(asked);
   } else drawForm();
 }

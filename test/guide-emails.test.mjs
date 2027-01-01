@@ -472,25 +472,61 @@ test("a summary that fails is tried again in the same hour, and leaves nothing b
   assert.match(sent[1].text, /^2 new people\n\nSigned up: 4, 2 more\n/);
   run("UPDATE summaries SET totals = '{}' WHERE day = '2027-01-07'");
   assert.equal(await sendSummary(env, MORNING + 2 * DAY + HOUR / 6), true);
-  // one that may have gone out does not go out again
-  state.failing = { code: undefined };
-  await assert.rejects(sendSummary(env, MORNING + 3 * DAY));
-  state.failing = null;
-  assert.equal(await sendSummary(env, MORNING + 3 * DAY + HOUR / 6), false);
-  // one that took so long that another run made it stays at home
-  const batch = env.DB.batch;
-  let first = true;
-  env.DB.batch = async (statements) => {
-    const results = await batch.call(env.DB, statements);
-    if (first) {
-      first = false;
-      assert.equal(await sendSummary(env, MORNING + 4 * DAY + HOUR / 6), true);
-    }
-    return results;
-  };
+  // one that may have gone out does not go out again, and the next day names its people once more
+  for (const [day, failing] of [[3, { code: undefined }], [4, "E_DELIVERY_FAILED"], [5, "E_INTERNAL_SERVER_ERROR"]]) {
+    join(`dee-${day}`, MORNING + (day - 1) * DAY + HOUR, { email: `dee-${day}@firm.example` });
+    state.failing = failing;
+    await assert.rejects(sendSummary(env, MORNING + day * DAY));
+    state.failing = null;
+    assert.equal(await sendSummary(env, MORNING + day * DAY + HOUR / 6), false, String(day));
+  }
+  // one that Cloudflare refused goes out, whatever for, since it is no email to a stranger
   sent.length = 0;
-  assert.equal(await sendSummary(env, MORNING + 4 * DAY), false);
+  state.failing = "E_RECIPIENT_SUPPRESSED";
+  await assert.rejects(sendSummary(env, MORNING + 6 * DAY));
+  state.failing = null;
+  assert.equal(await sendSummary(env, MORNING + 6 * DAY + HOUR / 6), true);
+  for (const day of [3, 4, 5]) assert.match(sent[0].text, new RegExp(`dee-${day}@firm\\.example: 0 strings`));
+});
+
+test("of two runs that make the same summary, the slow one leaves the other alone", { skip: NO_SQLITE }, async () => {
+  const { env, sent, run, all, join } = instance({ SUMMARY_TO: "hello@locodeck.example.com" });
+  const batch = env.DB.batch;
+  // the next time the database answers a batch, it took so long that `between` came first
+  const slow = (between) => {
+    env.DB.batch = async (statements) => {
+      env.DB.batch = batch;
+      const results = await batch.call(env.DB, statements);
+      await between();
+      return results;
+    };
+  };
+  // somebody who turned the emails off meanwhile stands in neither
+  join("ana", SINCE, { email: "ana@firm.example" });
+  join("ben", SINCE, { email: "ben@firm.example" });
+  slow(async () => {
+    run("INSERT INTO notification_settings (user_id, guide_off_at) VALUES ('ben', ?)", iso(MORNING));
+    assert.equal(await sendSummary(env, MORNING + HOUR / 6), true);
+  });
+  assert.equal(await sendSummary(env, MORNING), false);
   assert.equal(sent.length, 1);
+  assert.deepEqual(all("SELECT user_id FROM summary_people"), [{ user_id: "ana" }]);
+
+  // and when the slow one fails, what the other made stays
+  join("cam", MORNING + HOUR, { email: "cam@firm.example" });
+  slow(async () => {
+    assert.equal(await sendSummary(env, MORNING + DAY + HOUR / 6), true);
+    throw new Error("the connection is gone");
+  });
+  await assert.rejects(sendSummary(env, MORNING + DAY), /the connection is gone/);
+  assert.equal(all("SELECT day FROM summaries WHERE totals <> '{}'").length, 2);
+  assert.equal(await sendSummary(env, MORNING + DAY + HOUR / 3), false);
+
+  // one that fails before it goes out is made again, also when its numbers were stored by then
+  slow(async () => slow(() => Promise.reject(new Error("the connection is gone"))));
+  await assert.rejects(sendSummary(env, MORNING + 2 * DAY), /the connection is gone/);
+  assert.equal(await sendSummary(env, MORNING + 2 * DAY + HOUR / 6), true);
+  assert.equal(sent.length, 3);
 });
 
 test("an account that goes takes all of it along", { skip: NO_SQLITE }, async () => {

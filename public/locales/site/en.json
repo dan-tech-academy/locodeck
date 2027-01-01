@@ -163,7 +163,7 @@
   "privacy.gone.projects": "Projects and everything in them",
   "privacy.gone.title": "Then it’s gone.",
   "privacy.gone.yours": "your call",
-  "privacy.guides.text": "New people get up to 3 emails that help them start, based on whether they have a project, strings and a translation yet. Each has a link that turns them off. Whoever runs locodeck sees who is new and may write to you personally. News and offers go only to those who asked for them.",
+  "privacy.guides.text": "New people get up to 3 emails that help them start, based on whether they have a project, strings and a translation yet. Each has a link that turns them off. Whoever runs locodeck sees who signed up and how many strings they have, and may write to you personally. News and offers go only to those who asked for them.",
   "privacy.guides.title": "A few emails at the start.",
   "privacy.note.cloudflare": "Hosts locodeck, sends its emails, counts page views and runs the AI translation. Your words don’t train it.",
   "privacy.note.loco": "To run the service and see which pages are read, and for nothing else.",

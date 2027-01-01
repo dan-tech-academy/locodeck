@@ -5,7 +5,7 @@ import { api, enc, getToken } from "../api.js";
 import { rich, t } from "../i18n.js";
 import { comeBack, confirmWith, leaveBy, providerName } from "../providers.js";
 import { navigate, safeNext } from "../router.js";
-import { startSession } from "../session.js";
+import { newsFor, startSession } from "../session.js";
 import { html } from "../ui/dom.js";
 import { toast } from "../ui/toast.js";
 import { bones, errorBox, refuse } from "../ui/widgets.js";
@@ -57,8 +57,8 @@ export async function render(ctx) {
       toast(t("continue.connected", { name }));
       return navigate(next || SIGN_IN, { replace: true });
     }
-    const { token, created } = await api(`/v1/auth/providers/${provider}`, { method: "POST", body: proof });
-    startSession(token, { news });
+    const { user, token, created } = await api(`/v1/auth/providers/${provider}`, { method: "POST", body: proof });
+    startSession(token, { news: newsFor(news, user.email) });
     if (!ctx.signal.aborted) navigate(next || (created ? "#/projects/new" : "#/projects"), { replace: true });
   } catch (err) {
     if (ctx.signal.aborted) return;
@@ -66,7 +66,7 @@ export async function render(ctx) {
       // an address alone joins nothing: whoever can open the account already does so once
       const { email, open } = err.details;
       const words = html`<h1 class="t-display">${t("continue.here.title")}</h1><p class="t-sub">${rich("continue.here.text", { email, name, b: (words) => html`<strong>${words}</strong>` })}</p>`;
-      logInFirst(ctx, { provider, words, email, open, next, news, foot });
+      logInFirst(ctx, { provider, words, email, open, next, news: newsFor(news, email), foot });
     } else if (err.code === "sign_in_again") navigate(`#/connect/${provider}`, { replace: true });
     else if (err.code === "email_unverified") say(t("continue.noEmail", { name }), err.message);
     else failed(err.message);
