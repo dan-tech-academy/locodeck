@@ -434,6 +434,9 @@
 @media (min-width: 600px) and (max-width: 920px) {
   .legal > .tile { grid-column: span 6; }
   .legal > .is-7 { grid-column: 1 / -1; }
+  /* with an odd number of halves the last has a row of its own, and none of the others stands alone */
+  .legal--odd { grid-auto-flow: dense; }
+  .legal--odd > :last-child { grid-column: 1 / -1; }
 }
 @media (min-width: 700px) and (max-width: 920px) {
   .plans { grid-template-columns: repeat(3, minmax(0, 1fr)); }

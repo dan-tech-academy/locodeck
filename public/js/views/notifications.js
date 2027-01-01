@@ -1,5 +1,5 @@
-// What the signed-in person hears about: the emails for being named and for answers, and the projects the
-// bell and the emails tell of (worker/routes/notifications.ts).
+// What the signed-in person hears about: the emails for being named and for answers, those that help somebody
+// start and the news, and the projects the bell and the emails tell of (worker/routes/notifications.ts).
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { getAuthConfig, getMe } from "../session.js";
@@ -14,17 +14,27 @@ import { notStored } from "./shared.js";
 const SETTINGS = "/v1/notifications/settings";
 const LIST = "/v1/projects";
 
+// about comments
 const EMAILS = [
   ["mention", "notices.named"],
   ["reply", "notices.answered"],
 ];
+// from an instance that writes to people who are new
+const GUIDES = [
+  ["guide", "notices.guide"],
+  ["news", "notices.news"],
+];
 
-/** Why no email comes, and what helps; nothing while they do come. Either way proves the address. */
-export function emailHint(status, { email = "", email_code: code = false } = {}) {
-  if (status === "unavailable") return t("notices.noEmails");
+/**
+ * Why no email about comments comes, and what helps; nothing while they do come. Either way proves the address. Where
+ * other emails have switches beside it, it says which ones it means.
+ */
+export function emailHint(status, { email = "", email_code: code = false, guide_emails: guides = false } = {}) {
+  if (status === "unavailable") return t(guides ? "notices.comments.noEmails" : "notices.noEmails");
   if (status !== "unconfirmed") return "";
-  if (!code) return t("notices.byPassword");
-  return email ? t("notices.byCode", { email }) : t("notices.byCodeToYou");
+  if (!code) return t(guides ? "notices.comments.byPassword" : "notices.byPassword");
+  if (!email) return t(guides ? "notices.comments.byCodeToYou" : "notices.byCodeToYou");
+  return t(guides ? "notices.comments.byCode" : "notices.byCode", { email });
 }
 
 const flip = ({ label, checked, attrs, note = "" }) =>
@@ -47,13 +57,14 @@ export async function render(ctx) {
   if (signal.aborted) return;
 
   const hint = emailHint(settings.email_status, { email: me.email, ...config });
+  const emails = [...(settings.email_status === "unavailable" ? [] : EMAILS), ...(config.guide_emails ? GUIDES : [])];
   setHtml(
     ctx.root,
     html`${pageBar({ title: t("toast.label") })}
     <div class="set">
       <section class="tile tile--lang l-peri told" data-emails><h2 class="t-head">${t("word.email")}</h2>
         ${hint ? html`<p class="told__hint">${hint}</p>` : ""}
-        ${settings.email_status === "unavailable" ? "" : html`<div class="set__flips">${EMAILS.map(([kind, label]) => flip({ label: t(label), checked: settings.email[kind], attrs: `data-email="${kind}"` }))}</div>`}
+        ${emails.length ? html`<div class="set__flips">${emails.map(([kind, label]) => flip({ label: t(label), checked: settings.email[kind], attrs: `data-email="${kind}"` }))}</div>` : ""}
       </section>
       ${heard.length ? html`<section class="tile tile--lang l-mint told" data-projects><h2 class="t-head">${t("word.projects")}</h2><div class="set__flips">${heard.map((p, i) => flip({ label: p.name, note: twinId(p, heard), checked: settings.projects[p.slug] === "all", attrs: `data-project="${i}"` }))}</div></section>` : ""}
     </div>`,

@@ -1552,6 +1552,27 @@ test("Privacy names the makers whose models read what AI translates, and no othe
   assert.doesNotMatch(without, /cache/);
 });
 
+test("Privacy tells of the emails for people who are new only where there are any, and its tiles fill every row", async () => {
+  const { privacy } = await import("../public/js/views/legal.js");
+  const site = { operator: "Ana Example", contact: "ana@example.com", country: "Portugal" };
+  for (const guide_emails of [true, false]) {
+    for (const providers of [[], [{ id: "google", name: "Google" }]]) {
+      const page = String(privacy(site, { email_code: true, providers, guide_emails }));
+      const says = (text) => page.includes(text);
+      assert.equal(says("A few emails at the start."), guide_emails);
+      assert.equal(says("Each has a link that turns them off."), guide_emails);
+      assert.equal(says("News and offers go only to those who asked for them."), guide_emails);
+      // what the data is used for is true on both kinds of instance
+      assert.equal(says("To run the service, help people start and see which pages are read, and for nothing else."), guide_emails);
+      assert.equal(says("To run the service and see which pages are read, and for nothing else."), !guide_emails);
+      // a row has twelve columns, and a tile that does not fit into it any more leaves a hole
+      const widths = [...page.slice(page.indexOf('<div class="legal')).matchAll(/<section class="tile([^"]*)"/g)].map(([, names]) => Number(/ is-(\d)/.exec(names)?.[1] ?? 4));
+      const left = widths.reduce((row, width) => (row + width === 12 ? 0 : row + width), 0);
+      assert.equal(left, 0, widths.join(" "));
+    }
+  }
+});
+
 test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());
