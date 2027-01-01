@@ -859,7 +859,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AuthConfig: {
     type: "object",
-    required: ["turnstile_site_key", "billing", "password_reset", "email_code", "providers", "ai_makers", "site"],
+    required: ["turnstile_site_key", "billing", "password_reset", "email_code", "guide_emails", "providers", "ai_makers", "site"],
     properties: {
       turnstile_site_key: {
         type: ["string", "null"],
@@ -882,6 +882,10 @@ const schemas: Record<SchemaName, JsonObject> = {
       email_code: {
         type: "boolean",
         description: "Whether people can sign in and sign up with a code sent by email (POST /v1/auth/code).",
+      },
+      guide_emails: {
+        type: "boolean",
+        description: "Whether new people get a few emails that help them start, and can ask for news. PATCH /v1/notifications/settings turns either on or off.",
       },
       providers: {
         type: "array",
@@ -3255,16 +3259,18 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       email: {
         type: "object",
-        required: ["mention", "reply"],
+        required: ["mention", "reply", "guide", "news"],
         properties: {
           mention: { type: "boolean", description: "An email when somebody names the caller." },
           reply: { type: "boolean", description: "An email for an answer in a thread that the caller wrote in." },
+          guide: { type: "boolean", description: "The few emails that help somebody who is new to start. On until the caller turns them off." },
+          news: { type: "boolean", description: "News of locodeck and offers. Off until the caller asks for them." },
         },
       },
       email_status: {
         type: "string",
         enum: ["on", "unconfirmed", "unavailable"],
-        description: "Whether these emails reach the caller. unconfirmed: nobody has shown yet that the address is theirs, which signing in with a login code or resetting the password does. unavailable: this instance sends none.",
+        description: "Whether the emails about comments reach the caller. unconfirmed: nobody has shown yet that the address is theirs, which signing in with a login code or resetting the password does. unavailable: this instance sends none.",
       },
       projects: {
         type: "object",
@@ -3279,7 +3285,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     minProperties: 1,
     description: "What is left out stays as it is.",
     properties: {
-      email: { type: "object", additionalProperties: false, properties: { mention: { type: "boolean" }, reply: { type: "boolean" } } },
+      email: { type: "object", additionalProperties: false, properties: { mention: { type: "boolean" }, reply: { type: "boolean" }, guide: { type: "boolean" }, news: { type: "boolean" } } },
       projects: { type: "object", additionalProperties: { type: "string", enum: ["all", "none"] } },
     },
   },
@@ -4869,7 +4875,7 @@ const LIMIT_100: JsonObject = {
   description: "Rows per page.",
   schema: { type: "integer", minimum: 1, maximum: 100, default: 50 },
 };
-const EXAMPLE_NOTIFICATION_SETTINGS: JsonObject = { email: { mention: true, reply: false }, email_status: "on", projects: { "demo-app": "all", "old-app": "none" } };
+const EXAMPLE_NOTIFICATION_SETTINGS: JsonObject = { email: { mention: true, reply: false, guide: true, news: false }, email_status: "on", projects: { "demo-app": "all", "old-app": "none" } };
 const htmlPage = (description: string): JsonObject => ({ description, content: { "text/html": { schema: { type: "string" } } } });
 const OK_RESPONSE: JsonObject = { "200": responseRef("Ok") };
 const slugParameter = parameterRef("ProjectSlug");
@@ -4990,7 +4996,7 @@ const paths: JsonObject = {
       description: text(
         "Tells the pages before sign-in whether this instance asks for a Cloudflare Turnstile browser check at",
         "sign-up, and with which site key, whether it sells plans (billing), whether it can email a password reset",
-        "link and a login code, which providers people can sign in with, whose models AI translation asks, and who",
+        "link and a login code, whether new people get emails that help them start, which providers people can sign in with, whose models AI translation asks, and who",
         "runs it. No side effects.",
       ),
       access: PUBLIC,
@@ -5000,6 +5006,7 @@ const paths: JsonObject = {
           billing: false,
           password_reset: true,
           email_code: true,
+          guide_emails: true,
           providers: [
             {
               id: "github",
@@ -8108,7 +8115,7 @@ const paths: JsonObject = {
       operationId: "getNotificationSettings",
       tag: "Notifications",
       summary: "Get what the caller wants to hear of",
-      description: "Returns which emails about comments the caller gets, and which projects they hear of. An app connected through OAuth needs the read scope. No side effects.",
+      description: "Returns which emails the caller gets, and which projects they hear of. An app connected through OAuth needs the read scope. No side effects.",
       access: USER_ONLY,
       errors: [403],
       responses: { "200": jsonResponse("The settings.", schemaRef("NotificationSettings"), EXAMPLE_NOTIFICATION_SETTINGS) },
@@ -8118,8 +8125,8 @@ const paths: JsonObject = {
       tag: "Notifications",
       summary: "Change what the caller wants to hear of",
       description: text(
-        "Turns the emails about comments on or off, and the comments of a project altogether: with none, they are no",
-        "notification either. Apps connected through OAuth cannot call this operation. Idempotent.",
+        "Turns the emails about comments, those that help somebody start and the news on or off, and the comments of a",
+        "project altogether: with none, they are no notification either. Apps connected through OAuth cannot call this operation. Idempotent.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("NotificationSettingsRequest", { email: { reply: false }, projects: { "old-app": "none" } }),

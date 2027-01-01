@@ -16,6 +16,9 @@ const PROVIDERS_URL = `http://127.0.0.1:${PROVIDERS_PORT}`;
 // It has moved: pages asked for at its old host go to its new address, which nothing here serves.
 const VARS = {
   EMAIL_FROM: "no-reply@locodeck.example.com",
+  // it helps new people start, by email too: nobody here is new for a day, so none goes out by itself
+  GUIDE_EMAIL_FROM: "hello@mail.locodeck.example.com",
+  GUIDE_EMAILS_SINCE: "2026-12-01T00:00:00Z",
   SITE_URL: "https://locodeck.example.com",
   SITE_OLD_HOSTS: "old.locodeck.example.com",
   GOOGLE_CLIENT_ID: CLIENTS.google.id,

@@ -1,0 +1,33 @@
+-- Emails that help somebody start, which people can turn off, and news of locodeck, which they have to ask for
+-- (worker/guide-emails.ts). And the summary of both that whoever runs the instance gets (worker/summary.ts).
+-- Everything here is new, so apply it before deploying the Worker that reads it: the one before keeps working on it.
+
+-- When somebody turned the emails that help them start off. NULL while they are on.
+ALTER TABLE notification_settings ADD COLUMN guide_off_at TEXT;
+-- When somebody asked for news and offers. NULL for everybody who did not, and then there are none.
+ALTER TABLE notification_settings ADD COLUMN news_at TEXT;
+
+-- The emails that help somebody start, each of which goes to them once at most.
+CREATE TABLE guide_emails (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- start, language or stuck
+  kind TEXT NOT NULL,
+  sent_at TEXT NOT NULL,
+  -- the code of the error when it could not be sent, and is not tried again
+  error TEXT,
+  PRIMARY KEY (user_id, kind)
+) WITHOUT ROWID;
+CREATE INDEX idx_guide_emails_sent ON guide_emails(sent_at);
+
+-- One summary for each UTC day: its numbers, which the one after it is compared with.
+CREATE TABLE summaries (
+  day TEXT PRIMARY KEY,
+  totals TEXT NOT NULL,
+  sent_at TEXT
+) WITHOUT ROWID;
+
+-- Who stood in a summary as somebody worth a personal email. Nobody does twice.
+CREATE TABLE summary_people (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  named_at TEXT NOT NULL
+) WITHOUT ROWID;

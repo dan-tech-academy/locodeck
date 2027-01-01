@@ -78,6 +78,7 @@ test("this instance says who runs it, and that it sends no email", { skip: SKIP 
     billing: true,
     password_reset: false,
     email_code: false,
+    guide_emails: false,
     ai_makers: [],
     site: { operator: "Ana Example", contact: "hello@locodeck.example.com", country: null, status_url: null },
   });

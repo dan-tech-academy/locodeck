@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { LANGUAGES, isLanguage } from "../../public/js/languages.js";
 import { checkPassword, hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { frontierMakers } from "../frontier.ts";
+import { guideMailer } from "../guide-emails.ts";
 import { ownLanguageOf } from "../i18n.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
 import { codeMailer } from "../login-code.ts";
@@ -17,8 +18,8 @@ type Env = { Bindings: Bindings; Variables: Variables };
 export const authRoutes = new Hono<Env>();
 
 // What the pages before sign-in need to know: the Turnstile site key when sign-ups need a browser
-// check, whether the instance sells plans, whether it can email a password reset link and a login code,
-// which of Google and GitHub it has and where they start, whose models beside those at Cloudflare read what AI
+// check, whether the instance sells plans, whether it can email a password reset link and a login code, whether
+// new people get emails that help them start, which of Google and GitHub it has and where they start, whose models beside those at Cloudflare read what AI
 // translates, and who runs it, for the public pages (null on an instance without them). The public pages carry the
 // same (worker/pages/app-pages.ts).
 export const authConfig = (env: Bindings, requestUrl: string) => ({
@@ -26,6 +27,7 @@ export const authConfig = (env: Bindings, requestUrl: string) => ({
   billing: billingEnabled(env),
   password_reset: resetMailer(env) !== null,
   email_code: codeMailer(env) !== null,
+  guide_emails: guideMailer(env) !== null,
   providers: providerLinks(env, webOrigin(requestUrl)),
   ai_makers: frontierMakers(env),
   site: siteOf(env),

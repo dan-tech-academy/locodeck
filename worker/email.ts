@@ -12,7 +12,8 @@ import { EMAIL_RE, cleanName } from "./util.ts";
 
 const SENDER_NAME = "locodeck";
 
-export type Mailer = { sender: EmailSender; from: { email: string; name: string } };
+// `replyTo` is where answers go, when that is another address than the one the email comes from
+export type Mailer = { sender: EmailSender; from: { email: string; name: string }; replyTo?: string };
 export type Email = { subject: string; text: string; html: string; headers?: Record<string, string> };
 
 export function mailer(env: Bindings): Mailer | null {
@@ -24,7 +25,7 @@ export function mailer(env: Bindings): Mailer | null {
 // Sends one email. A failure throws the binding's error, whose `code` (such as
 // E_SENDER_DOMAIN_NOT_AVAILABLE) says what is wrong.
 export async function sendEmail(mail: Mailer, to: string, email: Email): Promise<void> {
-  await mail.sender.send({ to, from: mail.from, ...email });
+  await mail.sender.send({ to, from: mail.from, ...(mail.replyTo ? { replyTo: mail.replyTo } : {}), ...email });
 }
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
