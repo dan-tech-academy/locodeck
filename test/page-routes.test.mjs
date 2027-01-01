@@ -107,7 +107,7 @@ test("the privacy policy tells of the emails for people who are new where the in
   const silent = { SITE_OPERATOR: "Ana Example", SITE_URL: NOW };
   const writes = { ...silent, EMAIL: { send() {} }, GUIDE_EMAIL_FROM: "hello@mail.locodeck.example.com", GUIDE_EMAILS_SINCE: "2026-12-01T00:00:00Z" };
   const [without, page] = [await get("/privacy", silent), await get("/privacy", writes)];
-  for (const text of ["A few emails at the start.", "To run the service, help people start"]) {
+  for (const text of ["A few emails at the start.", "To run the service, send the emails named below"]) {
     assert.deepEqual([without.text.includes(text), page.text.includes(text)], [false, true], text);
   }
 });

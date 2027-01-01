@@ -1563,7 +1563,7 @@ test("Privacy tells of the emails for people who are new only where there are an
       assert.equal(says("Each has a link that turns them off."), guide_emails);
       assert.equal(says("News and offers go only to those who asked for them."), guide_emails);
       // what the data is used for is true on both kinds of instance
-      assert.equal(says("To run the service, help people start and see which pages are read, and for nothing else."), guide_emails);
+      assert.equal(says("To run the service, send the emails named below and see which pages are read, and for nothing else."), guide_emails);
       assert.equal(says("To run the service and see which pages are read, and for nothing else."), !guide_emails);
       // a row has twelve columns, and a tile that does not fit into it any more leaves a hole
       const widths = [...page.slice(page.indexOf('<div class="legal')).matchAll(/<section class="tile([^"]*)"/g)].map(([, names]) => Number(/ is-(\d)/.exec(names)?.[1] ?? 4));
