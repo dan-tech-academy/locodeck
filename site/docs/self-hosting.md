@@ -180,7 +180,7 @@ They go only to addresses that are [proven](/docs/comments#emails) or come from 
 
 With the first two and `SITE_URL` they are on. Answers go to `SITE_CONTACT`. Sign-up then also asks, with a box nobody ticked, who wants news and offers. locodeck keeps the answer and sends neither: `news_at` in the table `notification_settings` says since when somebody wants them.
 
-The privacy page says that you send these emails, and that you may write to people yourself.
+The privacy page says that you send these emails, see who is new and may write to them yourself.
 
 ### A summary each morning
 
