@@ -31,7 +31,7 @@ test("the settings say why no email comes, and what helps on this server", () =>
   const others = { email: "a@b.example", guide_emails: true };
   assert.equal(emailHint("on", { ...others, email_code: true }), "");
   assert.equal(emailHint("unconfirmed", { ...others, email_code: true }), "To get all of them, log in once with a code sent to a@b.example.");
-  assert.equal(emailHint("unconfirmed", { ...others, email_code: false }), "To get all of them, set a new password by email.");
+  assert.equal(emailHint("unconfirmed", { ...others, email_code: false }), "To get all of them, set a new password by email. Then look at these switches again.");
   assert.match(emailHint("unavailable", others), /^No emails about comments are sent from here/);
 });
 

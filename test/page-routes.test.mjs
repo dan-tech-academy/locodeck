@@ -112,6 +112,7 @@ test("the privacy policy tells of the emails for people who are new where the in
   }
   // nothing changed for the others that day
   for (const text of ["26 December 2026", '"dateModified":"2026-12-26"']) assert.ok(without.text.includes(text), text);
+  for (const [env, day] of [[silent, "2026-12-26"], [writes, "2027-01-01"]]) assert.ok((await get("/sitemap.xml", env)).text.includes(`/privacy</loc><lastmod>${day}<`), day);
 });
 
 test("an instance that does not say who runs it has none of the pages", async () => {

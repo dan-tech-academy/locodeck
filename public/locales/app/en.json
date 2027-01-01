@@ -793,7 +793,7 @@
   "newProject.otherBase": "Another language",
   "notices.all.byCode": "To get all of them, log in once with a code sent to {email}.",
   "notices.all.byCodeToYou": "To get all of them, log in once with a code sent to your address.",
-  "notices.all.byPassword": "To get all of them, set a new password by email.",
+  "notices.all.byPassword": "To get all of them, set a new password by email. Then look at these switches again.",
   "notices.answered": "When I’m answered",
   "notices.byCode": "To get them, log in once with a code sent to {email}.",
   "notices.byCodeToYou": "To get them, log in once with a code sent to your address.",

@@ -184,7 +184,7 @@ The privacy page says that you send these emails, see who signed up and how many
 
 ### A summary each morning
 
-With `SUMMARY_TO`, an address of yours, you get an email at 01:00 UTC: how many people signed up, have a project, strings and a translation, came back 12 hours after sign-up or later, and pay, and how many more than the day before. It names those who may be worth a personal email, by address and number of strings, each of them once: people with 300 strings or more, or with the address of a company. They have to have a proven address, get the emails above and not have turned them off. It never has a string in it.
+With `SUMMARY_TO`, an address of yours, you get an email at 01:00 UTC: how many people signed up, have a project, strings and a translation, came back 12 hours after sign-up or later, and pay, and how many more than the day before. It names those who may be worth a personal email, by address and number of strings: people with 300 strings or more, or with the address of a company. They have to have a proven address, get the emails above and not have turned them off. Nobody is named twice, unless the first email may not have arrived. No string is ever in it.
 
 `SUMMARY_LANGUAGE`, such as `vi`, is its language, and `SUMMARY_WITHOUT` has the IDs of accounts that do not count, such as your own, with commas between.
 

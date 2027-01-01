@@ -793,7 +793,7 @@
   "newProject.otherBase": "Ngôn ngữ khác",
   "notices.all.byCode": "Để nhận đủ các email này, hãy đăng nhập một lần bằng mã gửi đến {email}.",
   "notices.all.byCodeToYou": "Để nhận đủ các email này, hãy đăng nhập một lần bằng mã gửi đến email của bạn.",
-  "notices.all.byPassword": "Để nhận đủ các email này, hãy đặt mật khẩu mới qua email.",
+  "notices.all.byPassword": "Để nhận đủ các email này, hãy đặt mật khẩu mới qua email. Sau đó xem lại các công tắc này.",
   "notices.answered": "Khi có người trả lời tôi",
   "notices.byCode": "Để nhận email, hãy đăng nhập một lần bằng mã gửi đến {email}.",
   "notices.byCodeToYou": "Để nhận email, hãy đăng nhập một lần bằng mã gửi đến email của bạn.",

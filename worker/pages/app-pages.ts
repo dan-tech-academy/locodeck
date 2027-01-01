@@ -35,9 +35,10 @@ const ENTRIES: Record<string, Entry> = {
 };
 export const APP_PAGES = Object.keys(ENTRIES);
 // With what search results and link previews show of the page.
-export function appPage(path: string): Entry & Pick<Head, "title" | "description"> {
+export function appPage(path: string, config?: AuthConfig): Entry & Pick<Head, "title" | "description"> {
   const name = `head.${path === "/" ? "home" : path.slice(1)}`;
-  return { ...ENTRIES[path], title: t(`${name}.title`), description: t(`${name}.description`) };
+  const updated = path === "/privacy" ? legalUpdated(path, config) : ENTRIES[path].updated;
+  return { ...ENTRIES[path], updated, title: t(`${name}.title`), description: t(`${name}.description`) };
 }
 
 const VIEWS: Record<string, string> = { "/": "landing", "/pricing": "pricing", "/terms": "legal", "/privacy": "legal" };
@@ -59,8 +60,7 @@ function offersOf(catalog: PlanCatalog | null): Offer[] {
 // `catalog` is what GET /v1/billing/plans answers, for the pricing page. One that lacks a price is not
 // handed to the browser, which then asks for it itself.
 export function appPageDocument(path: string, owner: Owner, config: AuthConfig, catalog: PlanCatalog | null = null): string {
-  const entry = appPage(path);
-  if (path === "/privacy") entry.updated = legalUpdated(path, config);
+  const entry = appPage(path, config);
   const { title, description } = entry;
   const data: object[] = [organization(owner), website(owner)];
   if (path === "/") {
