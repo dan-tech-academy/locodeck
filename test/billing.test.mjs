@@ -1119,6 +1119,8 @@ test("a plan paid by the year gets its credits month by month, the first request
   const first = periodFrom(paid.current_period_start, "month");
   const second = periodFrom(first.current_period_end, "month");
   const month = [second.current_period_start, second.current_period_end];
+  // the account is as old as its plan: early in a month, one made today has a month that began after the plan's
+  setAccount(u, { period_start: paid.current_period_start });
   const sub = subscription(u, { product_id: "prod_plus_yearly", ...paid });
   await webhook("subscription.active", sub);
   let view = await billing(u);
