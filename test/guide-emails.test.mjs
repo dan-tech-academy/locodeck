@@ -1,15 +1,19 @@
 // Emails that help somebody start (worker/guide-emails.ts) and the summary for whoever runs the instance
-// (worker/summary.ts). All in process (test/sqlite-d1.mjs), where the clock can be moved and an email can fail
-// to go out.
+// (worker/summary.ts). Most of it in process (test/sqlite-d1.mjs), where the clock can be moved and an email can
+// fail to go out; the last test has the jobs of the server send them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { d1 } from "./local-d1.mjs";
+import { emailsTo, waitForEmails } from "./local-emails.mjs";
 import { BILLING, NO_SQLITE, database, mounted } from "./sqlite-d1.mjs";
+import { BASE, signUp } from "./strings-api.mjs";
 
 const { sendGuideEmails } = NO_SQLITE ? {} : await import("../worker/guide-emails.ts");
 const { sendSummary } = NO_SQLITE ? {} : await import("../worker/summary.ts");
 const { notificationRoutes } = NO_SQLITE ? {} : await import("../worker/routes/notifications.ts");
 const { forgetNotificationsOf } = NO_SQLITE ? {} : await import("../worker/notifications.ts");
+const { deleteProjects, deleteTrashed, emptyTrash, forgetLanguage } = NO_SQLITE ? {} : await import("../worker/deletion.ts");
 
 const SINCE = Date.parse("2027-01-04T00:00:00Z");
 const MORNING = Date.parse("2027-01-05T01:00:00Z");
@@ -32,7 +36,7 @@ function instance(vars = {}) {
     ASSETS,
     EMAIL: {
       async send(message) {
-        if (state.failing) throw Object.assign(new Error("no"), { code: state.failing });
+        if (state.failing) throw Object.assign(new Error("no"), typeof state.failing === "string" ? { code: state.failing } : state.failing);
         sent.push(message);
         return { messageId: "1" };
       },
@@ -134,8 +138,14 @@ test("who gets none", { skip: NO_SQLITE }, async () => {
   const slug = project(join("tidy"));
   run("INSERT INTO trashed_keys (id, project_id, namespace, key, created_at, deleted_at, actor_type) VALUES ('t', ?, 'default', 'a', ?, ?, 'user')", slug, iso(SINCE), iso(SINCE));
   assert.equal(await at(DAY), 0);
-  for (const unset of [{ GUIDE_EMAIL_FROM: undefined }, { GUIDE_EMAILS_SINCE: undefined }, { GUIDE_EMAILS_SINCE: "soon" }, { SITE_URL: undefined }, { EMAIL: undefined }, { GUIDE_EMAIL_DAILY_LIMIT: "0" }]) {
+  for (const unset of [{ GUIDE_EMAIL_FROM: undefined }, { GUIDE_EMAILS_SINCE: undefined }, { GUIDE_EMAILS_SINCE: "1" }, { GUIDE_EMAILS_SINCE: "4 Jan" }, { GUIDE_EMAILS_SINCE: "1/4/2027" }, { GUIDE_EMAILS_SINCE: "2027-13-04" }, { SITE_URL: undefined }, { EMAIL: undefined }, { GUIDE_EMAIL_DAILY_LIMIT: "0" }]) {
     assert.equal(await at(2 * DAY, unset), 0, JSON.stringify(unset));
+  }
+  // the day where the clock is ahead of UTC, and the ways to write a time
+  for (const [since, n] of [["2027-01-04T07:00:00+07:00", 1], [" 2027-01-04 ", 1], ["2027-01-04t00:00z", 1], ["2027-01-04T00:00:00.001Z", 0], ["2027-01-04T00:00:00-01:00", 0]]) {
+    const one = instance({ GUIDE_EMAILS_SINCE: since });
+    one.join("ana");
+    assert.equal(await one.at(DAY), n, since);
   }
   // the address is proven later, with a code or a link that sets the password
   run("UPDATE users SET email_confirmed_at = ? WHERE id = 'unproven'", iso(SINCE));
@@ -213,12 +223,101 @@ test("one that fails goes out with the next run, or never when it is about the p
   assert.equal(await at(DAY + 2 * HOUR), 0);
   assert.equal(got().length, 1);
 
-  join("ben", SINCE + DAY);
-  state.failing = "E_RECIPIENT_SUPPRESSED";
-  assert.equal(await at(2 * DAY + HOUR), 0);
-  state.failing = null;
-  assert.equal(await at(2 * DAY + 2 * HOUR), 0);
-  assert.equal(await at(3 * DAY), 0);
+  // a last email, and one that may have gone out, such as when the connection broke
+  for (const [i, code] of ["E_RECIPIENT_SUPPRESSED", "E_DELIVERY_FAILED", "E_INTERNAL_SERVER_ERROR", undefined].entries()) {
+    const one = instance();
+    one.join("ben");
+    one.state.failing = { code };
+    assert.equal(await one.at(DAY), 0);
+    one.state.failing = null;
+    for (let hour = 25; hour < 9 * 24; hour += 1 + i) assert.equal(await one.at(hour * HOUR), 0, `${code}, hour ${hour}`);
+  }
+  // somebody who waits does not keep others from theirs, and not for more than a day
+  const long = instance();
+  long.join("cam");
+  long.state.failing = "E_SENDER_DOMAIN_NOT_AVAILABLE";
+  for (let hour = 24; hour < 60; hour++) await long.at(hour * HOUR);
+  assert.deepEqual(long.all("SELECT again, tries FROM guide_emails"), [{ again: 0, tries: 24 }]);
+  long.state.failing = null;
+  assert.equal(await long.at(7 * DAY), 0);
+  // what fails before Cloudflare has it did not go out
+  const early = instance(BILLING);
+  early.strings(early.project(early.join("dan")), 1, SINCE, 7);
+  const prepare = early.db.prepare;
+  early.db.prepare = (statement) => {
+    if (/account_plans/.test(statement)) throw new Error("the database is busy");
+    return prepare(statement);
+  };
+  assert.equal(await early.at(DAY), 0);
+  early.db.prepare = prepare;
+  assert.equal(await early.at(DAY + HOUR), 1);
+});
+
+test("a translation ends them, also when it is gone", { skip: NO_SQLITE }, async () => {
+  const gone = {
+    "the project": ({ db }) => db.batch(deleteProjects(db, { projectId: "ana-app" })),
+    "the language": ({ db, run }) => db.batch(forgetLanguage(db, { id: "ana-app-vi", project_id: "ana-app" })).then(() => run("DELETE FROM translations WHERE language_id = 'ana-app-vi'")),
+    "the text, seen by a run of the job": async ({ at, run }) => {
+      assert.equal(await at(HOUR), 0);
+      run("DELETE FROM translations WHERE language_id = 'ana-app-vi'");
+    },
+    "the string, in the trash": (made) => trash(made),
+    "the string, deleted in the trash": async (made) => {
+      trash(made);
+      assert.equal(await deleteTrashed(made.db, "ana-app", ["ana-app-0"]), 1);
+    },
+    "the string, in a trash that was emptied": async (made) => {
+      trash(made);
+      assert.equal(await emptyTrash(made.db, "ana-app"), 1);
+    },
+  };
+  function trash({ run }) {
+    const at = new Date().toISOString();
+    run("INSERT INTO trashed_keys (id, project_id, namespace, key, created_at, deleted_at, actor_type) VALUES ('ana-app-0', 'ana-app', 'default', 'k0', ?, ?, 'user')", at, at);
+    run("INSERT INTO trashed_translations (key_id, language_id, id, text, state, mt, updated_at) SELECT key_id, language_id, id, text, state, mt, updated_at FROM translations WHERE key_id = 'ana-app-0'");
+    run("DELETE FROM translations WHERE key_id = 'ana-app-0'");
+    run("DELETE FROM keys WHERE id = 'ana-app-0'");
+  }
+  for (const [what, go] of Object.entries(gone)) {
+    for (const done of [true, false]) {
+      const made = instance();
+      made.strings(made.project(made.join("ana")), 2);
+      if (done) made.translate("ana-app");
+      await go(made);
+      let sent = 0;
+      for (let hour = 24; hour < 10 * 24; hour += 6) sent += await made.at(hour * HOUR);
+      assert.equal(sent > 0, !done, `${what} ${done}`);
+    }
+  }
+  // strings that went with their project after the email about them: no way back to the first
+  const made = instance();
+  made.strings(made.project(made.join("ana")), 2);
+  assert.equal(await made.at(DAY), 1);
+  await made.db.batch(deleteProjects(made.db, { projectId: "ana-app" }));
+  for (let hour = 48; hour < 10 * 24; hour += 6) assert.equal(await made.at(hour * HOUR), 0);
+});
+
+test("a day lies between two emails, and one turned off a moment ago does not go out", { skip: NO_SQLITE }, async () => {
+  const { run, join, at } = instance();
+  join("ana", SINCE, { password: "x" });
+  // proven so late that the last one is due too
+  assert.equal(await at(7 * DAY), 0);
+  run("UPDATE users SET email_confirmed_at = ?", iso(SINCE));
+  const hours = [];
+  for (let hour = 7 * 24; hour < 10 * 24; hour++) if (await at(hour * HOUR)) hours.push(hour);
+  assert.deepEqual(hours, [7 * 24, 8 * 24]);
+
+  const late = instance();
+  late.join("ben");
+  let batches = 0;
+  const batch = late.db.batch.bind(late.db);
+  late.db.batch = (statements) => {
+    // after the count of the day, before the row of the email
+    if (++batches === 2) late.run("INSERT INTO notification_settings (user_id, guide_off_at) VALUES ('ben', ?)", iso(SINCE));
+    return batch(statements);
+  };
+  assert.equal(await late.at(DAY), 0);
+  assert.deepEqual(late.all("SELECT * FROM guide_emails"), []);
 });
 
 test("the limit of a day, and more people than go out at once", { skip: NO_SQLITE }, async (t) => {
@@ -281,6 +380,8 @@ test("the summary: how far people get, and who is worth an email", { skip: NO_SQ
   join("cam", evening, { email: "cam@firm.example", password: "x" });
   join("dan", evening, { email: "dan@uni.edu.vn" });
   join("eve", evening, { email: "eve@firm.example" });
+  join("gus", evening, { email: "gus@firm.example" });
+  run("INSERT INTO team_members (owner_id, user_id, seat_order) VALUES ('ana', 'gus', 1)");
   run("INSERT INTO notification_settings (user_id, guide_off_at) VALUES ('eve', ?)", iso(MORNING - HOUR));
   run("INSERT INTO guide_emails (user_id, kind, sent_at) VALUES ('ana', 'start', ?)", iso(MORNING - HOUR));
   run("INSERT INTO guide_emails (user_id, kind, sent_at, error) VALUES ('dan', 'start', ?, 'E_X')", iso(MORNING - HOUR));
@@ -291,9 +392,9 @@ test("the summary: how far people get, and who is worth an email", { skip: NO_SQ
   const first = await summary(MORNING);
   assert.equal(first.to, "hello@locodeck.example.com");
   assert.equal(first.from.email, "no-reply@locodeck.example.com");
-  assert.equal(first.subject, "locodeck 5/1: 5 người mới, 2 người đáng nhắn");
+  assert.equal(first.subject, "locodeck 5/1: 6 người mới, 2 người đáng nhắn");
   assert.deepEqual(lines(first), [
-    "Đăng ký: 6",
+    "Đăng ký: 7",
     "Có project: 2",
     "Có chuỗi: 2",
     "Có bản dịch: 1",
@@ -309,10 +410,10 @@ test("the summary: how far people get, and who is worth an email", { skip: NO_SQ
   // the day after: what is new, and nobody is named twice
   project("dan", MORNING);
   join("fay", MORNING + HOUR, { email: "fay@other.example" });
-  run("DELETE FROM users WHERE id IN ('cam', 'eve')");
+  run("DELETE FROM users WHERE id IN ('cam', 'eve', 'gus')");
   const second = await summary(MORNING + DAY);
   assert.equal(second.subject, "locodeck 6/1: 1 người mới, 1 người đáng nhắn");
-  assert.deepEqual(lines(second), ["Đăng ký: 5, bớt 1", "Có project: 3, thêm 1", "Có chuỗi: 2", "Có bản dịch: 1", "Quay lại ngày khác: 1", "Trả tiền: 0", "fay@other.example: 0 chuỗi"]);
+  assert.deepEqual(lines(second), ["Đăng ký: 5, bớt 2", "Có project: 3, thêm 1", "Có chuỗi: 2", "Có bản dịch: 1", "Quay lại ngày khác: 1", "Trả tiền: 0", "fay@other.example: 0 chuỗi"]);
 
   // in English, where no plans are sold and no emails help people start
   const quiet = await summary(MORNING + 2 * DAY, { SUMMARY_LANGUAGE: undefined, GUIDE_EMAIL_FROM: undefined, POLAR_ACCESS_TOKEN: undefined });
@@ -322,7 +423,7 @@ test("the summary: how far people get, and who is worth an email", { skip: NO_SQ
 });
 
 test("a summary that fails is tried again in the same hour, and leaves nothing behind", { skip: NO_SQLITE }, async () => {
-  const { env, sent, state, all, join } = instance({ SUMMARY_TO: "hello@locodeck.example.com" });
+  const { env, sent, state, run, all, join } = instance({ SUMMARY_TO: "hello@locodeck.example.com" });
   join("ana", SINCE, { email: "ana@firm.example" });
   state.failing = "E_RATE_LIMIT_EXCEEDED";
   await assert.rejects(sendSummary(env, MORNING));
@@ -331,6 +432,15 @@ test("a summary that fails is tried again in the same hour, and leaves nothing b
   state.failing = null;
   assert.equal(await sendSummary(env, MORNING + HOUR / 6), true);
   assert.match(sent[0].text, /ana@firm\.example: 0 strings/);
+  // one that Cloudflare ended on the way: the same hour makes it again, and the next day is compared with the last that came
+  join("ben", MORNING + HOUR);
+  run("INSERT INTO summaries (day, sent_at) VALUES ('2027-01-06', ?)", iso(MORNING + DAY));
+  assert.equal(await sendSummary(env, MORNING + DAY), false, "still being made");
+  join("cam", MORNING + DAY + HOUR);
+  assert.equal(await sendSummary(env, MORNING + 2 * DAY), true);
+  assert.match(sent[1].text, /^2 new people\n\nSigned up: 4, 2 more\n/);
+  run("UPDATE summaries SET totals = '{}' WHERE day = '2027-01-07'");
+  assert.equal(await sendSummary(env, MORNING + 2 * DAY + HOUR / 6), true);
 });
 
 test("an account that goes takes all of it along", { skip: NO_SQLITE }, async () => {
@@ -341,4 +451,24 @@ test("an account that goes takes all of it along", { skip: NO_SQLITE }, async ()
   run("INSERT INTO summary_people (user_id, named_at) VALUES ('ana', ?)", iso(SINCE));
   await db.batch(forgetNotificationsOf(db, "ana"));
   for (const table of ["notification_settings", "guide_emails", "summary_people"]) assert.deepEqual(all(`SELECT * FROM ${table}`), [], table);
+});
+
+test("the jobs of the server send them", { skip: !process.env.LOCODECK_TEST_BASE && "needs the server of test/run.mjs" }, async () => {
+  const job = async (cron, time = Date.now()) => assert.equal((await fetch(`${BASE}/cdn-cgi/handler/scheduled?cron=${encodeURIComponent(cron)}&time=${time}`)).status, 200);
+  const user = await signUp("newcomer");
+  d1(`UPDATE users SET email_confirmed_at = created_at, created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-25 hours') WHERE id = '${user.id}'`);
+  await job("23 * * * *");
+  const [email] = await waitForEmails(user.email, 1);
+  assert.equal(email.subject, NEW);
+  assert.match(email.from, /hello@mail\.locodeck\.example\.com/);
+  const off = new URL(/https:\S+unsubscribe\S+/.exec(email.text)[0]);
+  const done = await fetch(`${BASE}${off.pathname}${off.search}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click" });
+  assert.equal(done.status, 200);
+  assert.equal(d1(`SELECT guide_off_at IS NOT NULL AS off FROM notification_settings WHERE user_id = '${user.id}'`)[0].off, 1);
+
+  const to = "operator@locodeck.example.com";
+  await job("* * * * *", MORNING + 60_000);
+  assert.deepEqual(emailsTo(to), []);
+  await job("* * * * *", MORNING);
+  assert.match((await waitForEmails(to, 1))[0].subject, /^locodeck 05\/01: \d+ new pe/);
 });

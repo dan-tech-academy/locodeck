@@ -19,6 +19,7 @@ const VARS = {
   // it helps new people start, by email too: nobody here is new for a day, so none goes out by itself
   GUIDE_EMAIL_FROM: "hello@mail.locodeck.example.com",
   GUIDE_EMAILS_SINCE: "2026-12-01T00:00:00Z",
+  SUMMARY_TO: "operator@locodeck.example.com",
   SITE_URL: "https://locodeck.example.com",
   SITE_OLD_HOSTS: "old.locodeck.example.com",
   GOOGLE_CLIENT_ID: CLIENTS.google.id,

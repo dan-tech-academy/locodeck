@@ -4,8 +4,9 @@
 // They are off until the instance has GUIDE_EMAIL_FROM, GUIDE_EMAILS_SINCE and SITE_URL. Only accounts made since
 // then get them, as the privacy policy said something else to those before.
 //
-// The hourly job sends them. An email has its row in guide_emails before it goes out, so when Cloudflare ends the
-// job between the two, it never goes out. The other order would send some twice.
+// The hourly job sends them. An email has its row in guide_emails before it goes out, and goes out again only after
+// an error that says for certain that it did not. So one that broke off midway may never arrive, and none arrives
+// twice.
 import { languageEmail, mailer, sendEmail, startEmail, stuckEmail, type Mailer } from "./email.ts";
 import { inLanguage } from "./i18n.ts";
 import { addToday, guideEmailLimit, recordWrites } from "./limits.ts";
@@ -14,6 +15,8 @@ import { siteOf, webAddress } from "./site.ts";
 import { inList, raw, sql, type Sql } from "./sql.ts";
 import type { Bindings } from "./types.ts";
 import { isoAt, randomSecret } from "./util.ts";
+
+const TIME = /^\d{4}-\d{2}-\d{2}(t\d{2}:\d{2}(:\d{2}(\.\d+)?)?(z|[+-]\d{2}:\d{2}))?$/i;
 
 export type GuideMailer = Mailer & {
   // accounts made before it get none
@@ -27,7 +30,9 @@ export function guideMailer(env: Bindings): GuideMailer | null {
   // An address of their own. Cloudflare stops sending to whoever marks an email as spam by the domain it came
   // from, and a login code still has to reach them.
   const mail = mailer(env, env.GUIDE_EMAIL_FROM ?? "");
-  const since = Date.parse(String(env.GUIDE_EMAILS_SINCE ?? "").trim());
+  const time = String(env.GUIDE_EMAILS_SINCE ?? "").trim();
+  // Date.parse makes some time out of almost anything, and an early one would write to people from before
+  const since = TIME.test(time) ? Date.parse(time) : NaN;
   const address = webAddress(env.SITE_URL);
   if (!mail || Number.isNaN(since) || address?.protocol !== "https:" || guideEmailLimit(env) === 0) return null;
   return { ...mail, replyTo: siteOf(env)?.contact ?? undefined, since: isoAt(since), origin: address.origin };
@@ -48,39 +53,67 @@ const NEW_DAYS = 14;
 
 // emails that go out side by side, and how often a run goes on with the next ones
 const PEOPLE_AT_ONCE = 10;
-const ROUNDS = 30;
+const ROUNDS = 10;
 const METRIC = "guide_emails";
 
-// What Cloudflare answers about the person or the email, which another try does not change. After any other error
-// the next run of the job tries again.
-const FINAL = inList(["E_RECIPIENT_SUPPRESSED", "E_RECIPIENT_NOT_ALLOWED", "E_VALIDATION_ERROR", "E_DELIVERY_FAILED"]);
+// Errors of Cloudflare that are not about the person and say that it did not take the email: the next run tries
+// again, for a day. After any other, such as a connection that broke, the email may be on its way.
+const NOT_TAKEN = new Set([
+  "E_RATE_LIMIT_EXCEEDED",
+  "E_DAILY_LIMIT_EXCEEDED",
+  "E_EMAIL_SENDING_NOT_READY",
+  "E_SENDER_NOT_VERIFIED",
+  "E_SENDER_DOMAIN_NOT_AVAILABLE",
+  "E_SENDER_DOMAIN_NOT_CONFIGURED",
+  "E_ACCOUNT_SUSPENDED",
+]);
+const TRIES = 24;
 
 type Kind = "start" | "language" | "stuck";
 type Due = { id: string; kind: Kind };
 
+// Whether the project `p` has a translation, in the trash or not.
+const translated = raw(`(EXISTS (SELECT 1 FROM languages l JOIN translations t ON t.language_id = l.id AND t.text <> ''
+    WHERE l.project_id = p.id AND l.is_base = 0)
+  OR EXISTS (SELECT 1 FROM trashed_keys k JOIN trashed_translations t ON t.key_id = k.id AND t.text <> ''
+    JOIN languages l ON l.id = t.language_id AND l.is_base = 0 WHERE k.project_id = p.id))`);
+
+/** Before something of a project is deleted for good: remembers that its owner had a translation. */
+export const noteTranslated = (projectId: string): Sql =>
+  sql`UPDATE users SET translated_at = ${isoAt(Date.now())} WHERE translated_at IS NULL
+    AND id IN (SELECT p.owner_id FROM projects p WHERE p.id = ${projectId} AND ${translated})`;
+
+const newSince = (since: string, now: number): Sql => sql`u.created_at >= ${since} AND u.created_at > ${isoAt(now - NEW_DAYS * DAY_MS)}`;
+
+// The same for everybody who is new.
+const noteNewcomers = (since: string, now: number): Sql =>
+  sql`UPDATE users AS u SET translated_at = ${isoAt(now)} WHERE ${newSince(since, now)} AND u.translated_at IS NULL
+    AND EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND ${translated})`;
+
 // Who is to get which email now. Members of a team have somebody who shows them around.
 function dueNow(since: string, now: number, signed: boolean): Sql {
   const dayAgo = isoAt(now - DAY_MS);
-  const open = (kind: Kind) =>
-    sql`NOT EXISTS (SELECT 1 FROM guide_emails g WHERE g.user_id = n.id AND g.kind = ${kind} AND (g.error IS NULL OR g.error IN ${FINAL}))`;
+  const open = (kind: Kind) => sql`NOT EXISTS (SELECT 1 FROM guide_emails g WHERE g.user_id = n.id AND g.kind = ${kind} AND g.again = 0)`;
   return sql`WITH newcomers AS (
       SELECT u.id, u.created_at FROM users u LEFT JOIN notification_settings s ON s.user_id = u.id
-      WHERE u.created_at >= ${since} AND u.created_at > ${isoAt(now - NEW_DAYS * DAY_MS)} AND u.created_at <= ${dayAgo}
-        AND ${provenAddress} AND s.guide_off_at IS NULL
+      WHERE ${newSince(since, now)} AND u.created_at <= ${dayAgo} AND ${provenAddress}
+        AND u.translated_at IS NULL AND s.guide_off_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.user_id = u.id)
-        -- the last one is the last, no two come within a day, and one that failed waits for the next run
-        AND NOT EXISTS (SELECT 1 FROM guide_emails g WHERE g.user_id = u.id AND (
-          (g.error IS NULL AND (g.kind = 'stuck' OR g.sent_at > ${dayAgo})) OR g.sent_at > ${isoAt(now - HOUR_MS / 2)}))
+        -- the last one is the last, and so is one that failed for good. No two come within a day, and one that is
+        -- to be tried again waits for the next run
+        AND NOT EXISTS (SELECT 1 FROM guide_emails g WHERE g.user_id = u.id AND CASE g.again
+          WHEN 0 THEN g.kind = 'stuck' OR g.error IS NOT NULL OR g.sent_at > ${dayAgo}
+          ELSE g.sent_at > ${isoAt(now - HOUR_MS / 2)} END)
     ), due AS (
       SELECT n.id, n.created_at, CASE
-        WHEN EXISTS (SELECT 1 FROM projects p JOIN languages l ON l.project_id = p.id AND l.is_base = 0
-          JOIN translations t ON t.language_id = l.id AND t.text <> '' WHERE p.owner_id = n.id) THEN NULL
         WHEN EXISTS (SELECT 1 FROM projects p JOIN keys k ON k.project_id = p.id WHERE p.owner_id = n.id) THEN
           CASE WHEN ${open("language")} AND EXISTS (SELECT 1 FROM projects p JOIN keys k ON k.project_id = p.id
             WHERE p.owner_id = n.id AND k.created_at <= ${dayAgo}) THEN 'language' END
         -- they had strings, which are in the trash now
         WHEN EXISTS (SELECT 1 FROM projects p JOIN trashed_keys k ON k.project_id = p.id WHERE p.owner_id = n.id) THEN NULL
         WHEN EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = n.id AND p.created_at > ${dayAgo}) THEN NULL
+        -- or went with their project
+        WHEN EXISTS (SELECT 1 FROM guide_emails g WHERE g.user_id = n.id AND g.kind = 'language') THEN NULL
         WHEN ${open("start")} THEN 'start'
         WHEN ${Number(signed)} AND n.created_at <= ${isoAt(now - STUCK_DAYS * DAY_MS)} AND ${open("stuck")} THEN 'stuck'
       END AS kind FROM newcomers n
@@ -91,6 +124,7 @@ function dueNow(since: string, now: number, signed: boolean): Sql {
 /** Hourly (the scheduled handler in index.ts). Returns how many went out. */
 export async function sendGuideEmails(env: Bindings, now = Date.now()): Promise<number> {
   const mail = guideMailer(env);
+  if (mail) await noteNewcomers(mail.since, now).on(env.DB).run();
   let sent = 0;
   for (let round = 0; mail && round < ROUNDS; round++) {
     const done = await sendRound(env, mail, now);
@@ -129,7 +163,7 @@ async function sendRound(env: Bindings, mail: GuideMailer, now: number): Promise
     sql`INSERT INTO guide_emails (user_id, kind, sent_at)
       SELECT s.user_id, json_extract(j.value, '$.kind'), ${isoAt(now)} FROM json_each(${JSON.stringify(allowed)}) j
         JOIN notification_settings s ON s.user_id = json_extract(j.value, '$.id') WHERE s.guide_off_at IS NULL
-      ON CONFLICT (user_id, kind) DO UPDATE SET sent_at = excluded.sent_at, error = NULL WHERE error IS NOT NULL
+      ON CONFLICT (user_id, kind) DO UPDATE SET sent_at = excluded.sent_at, error = NULL, again = 0, tries = tries + 1 WHERE again = 1
       RETURNING user_id AS id`.on(db),
     sql`SELECT u.id, u.email, u.language, s.unsubscribe FROM users u JOIN notification_settings s ON s.user_id = u.id WHERE u.id IN ${ids}`.on(db),
     // the one with the most strings first, and of those without any the newest
@@ -141,6 +175,7 @@ async function sendRound(env: Bindings, mail: GuideMailer, now: number): Promise
 
   const sent = await Promise.all(
     going.map(async ({ id, kind }) => {
+      let handedOver = false;
       try {
         const person = (people.results as Person[]).find((row) => row.id === id)!;
         const project = (projects.results as Project[]).find((row) => row.owner_id === id);
@@ -152,13 +187,15 @@ async function sendRound(env: Bindings, mail: GuideMailer, now: number): Promise
           if (kind === "start") return startEmail({ project: project?.name ?? null, url, off });
           return languageEmail({ strings: project?.strings ?? 0, cost, url, off });
         });
+        handedOver = true;
         await sendEmail(mail, person.email, email);
         return 1;
       } catch (e) {
         // never an address
         const code = e !== null && typeof e === "object" && "code" in e ? String(e.code) : e instanceof Error ? e.name : "unknown";
         console.error(JSON.stringify({ level: "error", message: "an email that helps somebody start could not be sent", kind, code }));
-        await sql`UPDATE guide_emails SET error = ${code} WHERE user_id = ${id} AND kind = ${kind}`.on(db).run();
+        const again = !handedOver || NOT_TAKEN.has(code);
+        await sql`UPDATE guide_emails SET error = ${code}, again = ${Number(again)} AND tries < ${TRIES} WHERE user_id = ${id} AND kind = ${kind}`.on(db).run();
         return 0;
       }
     }),

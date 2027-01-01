@@ -9,9 +9,11 @@ import { inList, raw, sql, type Sql } from "./sql.ts";
 import type { Bindings } from "./types.ts";
 import { EMAIL_RE, isoAt } from "./util.ts";
 
-// 08:00 in Vietnam, where the hosted instance is run. An email that cannot be sent is tried again in the same hour.
+// 08:00 in Vietnam, where the hosted instance is run. An email that cannot be sent is tried again in the same hour,
+// and so is one that Cloudflare ended while it was being made.
 const HOUR_UTC = 1;
 const TRY_EVERY_MINUTES = 10;
+const MAKING_MS = 300_000;
 
 const DAY_MS = 86_400_000;
 // strings of somebody who means it
@@ -50,10 +52,11 @@ export async function sendSummary(env: Bindings, now = Date.now()): Promise<bool
   if (!mail || !EMAIL_RE.test(to)) return false;
   const db = env.DB;
   const day = isoAt(now).slice(0, 10);
-  const taken = await sql`INSERT INTO summaries (day, sent_at) VALUES (${day}, ${isoAt(now)}) ON CONFLICT DO NOTHING`.on(db).run();
+  const taken = await sql`INSERT INTO summaries (day, sent_at) VALUES (${day}, ${isoAt(now)})
+    ON CONFLICT (day) DO UPDATE SET sent_at = excluded.sent_at WHERE totals = '{}' AND sent_at < ${isoAt(now - MAKING_MS)}`.on(db).run();
   if (!taken.meta.changes) return false;
   try {
-    const last = await sql`SELECT totals, sent_at FROM summaries WHERE day < ${day} ORDER BY day DESC LIMIT 1`.on(db).first<{ totals: string; sent_at: string }>();
+    const last = await sql`SELECT totals, sent_at FROM summaries WHERE day < ${day} AND totals <> '{}' ORDER BY day DESC LIMIT 1`.on(db).first<{ totals: string; sent_at: string }>();
     const then: Partial<Totals> = last ? JSON.parse(last.totals) : {};
     const since = last?.sent_at ?? isoAt(now - DAY_MS);
     const ids = String(env.SUMMARY_WITHOUT ?? "").split(",").map((id) => id.trim());
@@ -70,6 +73,7 @@ export async function sendSummary(env: Bindings, now = Date.now()): Promise<bool
         FROM users u LEFT JOIN notification_settings s ON s.user_id = u.id
         WHERE ${Number(guide !== null)} AND u.created_at >= ${guide?.since ?? ""} AND ${provenAddress} AND s.guide_off_at IS NULL
           AND u.id NOT IN ${without} AND NOT EXISTS (SELECT 1 FROM summary_people n WHERE n.user_id = u.id)
+          AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.user_id = u.id)
         ORDER BY strings DESC, u.created_at`.on(db),
     ]);
     const { newPeople, ...totals } = counted.results[0] as Totals & { newPeople: number };
@@ -84,15 +88,19 @@ export async function sendSummary(env: Bindings, now = Date.now()): Promise<bool
         emails: guide ? (emailed.results[0] as { sent: number; failed: number; off: number }) : null,
       }),
     );
-    await sendEmail(mail, to, email);
+    // before it goes out, so that nothing can fail after that and send it again
     await db.batch([
       sql`UPDATE summaries SET totals = ${JSON.stringify(totals)} WHERE day = ${day}`.on(db),
       sql`INSERT INTO summary_people (user_id, named_at) SELECT id, ${isoAt(now)} FROM users WHERE id IN ${inList(people.map(({ id }) => id))} ON CONFLICT DO NOTHING`.on(db),
     ]);
+    await sendEmail(mail, to, email);
     return true;
   } catch (e) {
     // the next try starts anew
-    await sql`DELETE FROM summaries WHERE day = ${day} AND totals = '{}'`.on(db).run();
+    await db.batch([
+      sql`DELETE FROM summaries WHERE day = ${day}`.on(db),
+      sql`DELETE FROM summary_people WHERE named_at = ${isoAt(now)}`.on(db),
+    ]);
     throw e;
   }
 }

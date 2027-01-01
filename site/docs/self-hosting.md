@@ -174,7 +174,7 @@ They go only to addresses that are [proven](/docs/comments#emails) or come from 
 | Setting | What it is |
 |---|---|
 | `GUIDE_EMAIL_FROM` | The address these emails come from, such as `hello@start.example.com` |
-| `GUIDE_EMAILS_SINCE` | A time such as `2027-01-04T00:00:00Z`. Only accounts made then or later get them |
+| `GUIDE_EMAILS_SINCE` | A time, written like `2027-01-04T00:00:00Z`. Only accounts made then or later get them |
 | `GUIDE_EMAIL_NAME` | Your first name. The last email says "I'm … I make locodeck", and is not sent without it |
 | `SITE_URL` | The address of your instance, where the links lead |
 

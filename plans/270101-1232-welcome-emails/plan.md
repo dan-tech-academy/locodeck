@@ -24,7 +24,7 @@ Not part of it: an email about translations nobody took out, offers, a newslette
 | `language` | a day after the first string | there are strings, and no translation |
 | `stuck` | 7 days after sign-up | still no string: words only, signed by a person, the last one |
 
-Each kind goes out once at most, and none later than 14 days after sign-up. A first translation ends them, and so does the link. Members of somebody's team get none. The hourly job sends them, at most `GUIDE_EMAIL_DAILY_LIMIT` in a UTC day, so that login codes keep their share of the daily quota.
+Each kind goes out once at most, and none later than 14 days after sign-up. A first translation ends them, also when it is deleted later (`users.translated_at`), and so does the link. One goes out again only after an error that says for certain that Cloudflare did not take it, for a day at most; after any other error that person gets no more. Members of somebody's team get none. The hourly job sends them, at most `GUIDE_EMAIL_DAILY_LIMIT` in a UTC day, so that login codes keep their share of the daily quota.
 
 They come from an address on a domain of their own: Cloudflare stops sending to whoever marks an email as spam, by sending domain, and login codes must still reach them.
 

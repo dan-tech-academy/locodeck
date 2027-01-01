@@ -260,7 +260,6 @@ export default {
     ];
     const tasks: [name: string, run: () => Promise<unknown>][] = controller.cron === EACH_MINUTE ? each : [
       ["emails about comments", () => sendDueEmails(env)],
-      ["emails that help people start", () => sendGuideEmails(env)],
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
       ["password reset cleanup", () => cleanupPasswordResets(env.DB)],
@@ -279,6 +278,7 @@ export default {
       ["billing event pruning", () => pruneBillingEvents(env.DB)],
       ["unreported plan finding", () => findUnreportedPlans(env)],
       ["unreported credit pack finding", () => findUnreportedPacks(env)],
+      ["emails that help people start", () => sendGuideEmails(env)],
       // last, since counting is what may take a run to its limits, and then only the recount waits
       ["word counting", () => (billing ? countUncountedWords(env.DB, wordsPerRun(env)) : forgetWordsCursor(env.DB))],
       ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
