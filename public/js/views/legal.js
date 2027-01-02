@@ -11,7 +11,7 @@ import { enter, retell } from "../ui/motion.js";
 import { wave } from "../ui/look.js";
 
 /** The day each was last changed, as the sitemap writes it. The last change is for instances that write to new people. */
-export const legalUpdated = (path, { guide_emails: guides = true } = {}) => (path === "/terms" ? "2026-12-22" : guides ? "2027-01-01" : "2026-12-26");
+export const legalUpdated = (path, { guide_emails: guides = true } = {}) => (path === "/terms" ? "2027-01-02" : guides ? "2027-01-01" : "2026-12-26");
 const dayOf = (path, ways) => formatter(Intl.DateTimeFormat, dateLocale(), { dateStyle: "long", timeZone: "UTC" }).format(new Date(legalUpdated(path, ways)));
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
